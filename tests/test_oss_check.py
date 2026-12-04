@@ -1,0 +1,335 @@
+import os
+import shutil
+from unittest.mock import patch
+
+from kit import config, names, oss_check, readme
+from kit.util import tracked_files
+
+from helpers import NON_PLACEHOLDER_DOMAIN, PackageTestCase, put, replace
+
+WORKFLOW = ".github/workflows/ci.yml"
+LIB = "crates/laravel-rust-demo/src/lib.rs"
+MANIFEST = "crates/laravel-rust-demo/Cargo.toml"
+ADDRESS = "@".join(("contact", NON_PLACEHOLDER_DOMAIN))
+
+
+class Checks(PackageTestCase):
+    def check(self, check, *args):
+        report = oss_check.Report()
+        check(self.root, config.load(self.root), report, *args)
+        return report.errors
+
+    def assertFinding(self, findings, rule, pattern, where=None):
+        matching = [f for f in findings if f.rule == rule and (where is None or f.where == where)]
+        self.assertRegex("\n".join(f.message for f in matching), pattern, [str(f) for f in findings])
+
+
+class PrivacyTests(Checks):
+    def setUp(self):
+        super().setUp()
+        self.root, _ = self.package()
+
+    def scan(self):
+        with patch.object(names, "blocked", return_value=frozenset()):
+            return self.check(oss_check.check_privacy, tracked_files(self.root))
+
+    def test_publisher_copy_in_readme_docs_metadata_and_comments(self):
+        for path, prefix in (("README.md", "Contact "), ("docs/contact.md", "# Contact "),
+                             ("Cargo.toml", "# Contact "), (LIB, "// Contact ")):
+            put(self.root, path, f"{prefix}{ADDRESS}\n")
+        errors = self.scan()
+        self.assertEqual({(f.rule, f.where, f.message) for f in errors}, {
+            ("privacy", f"{path}:1", "an email address in publisher copy")
+            for path in ("README.md", "docs/contact.md", "Cargo.toml", LIB)
+        })
+
+    def test_excludes_notices_locks_fixtures_vendored_skills_and_configured_paths(self):
+        put(self.root, "kit.toml", (self.root / "kit.toml").read_text() +
+            '\n[oss_check]\nthird_party = ["bundled/**"]\n')
+        for path in ("NOTICE", "Cargo.lock", "crates/demo/Cargo.lock", "go.sum",
+                     "conformance/tables/fixtures/rows.json", "conformance/fixtures/data.json",
+                     ".agents/skills/extra/SKILL.md", "bundled/source.rs"):
+            put(self.root, path, ADDRESS)
+        self.assertEqual(self.scan(), [])
+
+    def test_placeholder_domains_and_retina_image_pass(self):
+        lines = ["@".join(("demo", domain)) for domain in
+                 ("example.com", "sub.example.com", "service.test", "some.invalid")]
+        put(self.root, "README.md", "\n".join([*lines, "![Logo](logo@2x.png)"]))
+        self.assertEqual(self.scan(), [])
+
+    def test_mailto_fails_even_for_placeholder_address(self):
+        put(self.root, "README.md", f"[Contact](mailto:{'@'.join(('contact', 'example.com'))})")
+        errors = self.scan()
+        self.assertEqual(len(errors), 1)
+        self.assertFinding(errors, "privacy", "mailto:", "README.md:1")
+
+    def test_domains_that_only_resemble_exclusions_are_flagged(self):
+        lines = ["@".join(("contact", domain)) for domain in ("notexample.com", "site.css", "site.png")]
+        put(self.root, "README.md", "\n".join(lines))
+        self.assertEqual([f.where for f in self.scan()], [f"README.md:{n}" for n in range(1, 4)])
+
+    def test_binary_and_oversized_files_are_skipped_with_bounded_reads(self):
+        binary = self.root / "binary.txt"
+        binary.write_bytes(ADDRESS.encode() + b"x" * 4096 + b"\0")
+        put(self.root, "large.txt", ADDRESS + "x" * 2_000_000)
+        with patch("pathlib.Path.read_bytes", side_effect=AssertionError("unbounded read")):
+            self.assertEqual(self.scan(), [])
+
+
+class ContentTests(Checks):
+    def setUp(self):
+        super().setUp()
+        self.root, _ = self.package()
+
+    def test_licence_requirements(self):
+        path = self.root / "LICENSE"
+        original = path.read_text()
+        path.unlink()
+        self.assertFinding(self.check(oss_check.check_licence, False), "licence", "LICENSE is missing")
+        path.write_text("Another licence\nCopyright (c) 2026 Bowerbird SI\n")
+        self.assertFinding(self.check(oss_check.check_licence, False), "licence", "must be the MIT licence")
+        for holder in ("Example Project", "Bowerbird SI Foundation"):
+            with self.subTest(holder=holder):
+                path.write_text(original.replace("Bowerbird SI", holder))
+                self.assertFinding(self.check(oss_check.check_licence, False), "licence", "copyright line")
+        path.write_text(original)
+        replace(self.root, "Cargo.toml", 'license = "MIT"', 'license = "BSD-2-Clause"')
+        replace(self.root, "Cargo.toml", 'authors = ["Bowerbird SI"]', 'authors = ["Example Project"]')
+        errors = self.check(oss_check.check_licence, False)
+        self.assertFinding(errors, "licence", 'license = "MIT" is required', MANIFEST)
+        self.assertFinding(errors, "licence", "authors must be", MANIFEST)
+
+    def test_disclaimer_required_in_readme_docs_index_and_crate_description(self):
+        for rel in ("README.md", "docs/index.md"):
+            replace(self.root, rel, oss_check.DISCLAIMER, "")
+            self.assertFinding(self.check(oss_check.check_wording), "wording", "must say", rel)
+        replace(self.root, MANIFEST, oss_check.DISCLAIMER, "")
+        self.assertFinding(self.check(oss_check.check_manifest_metadata), "wording", "description", MANIFEST)
+
+    def test_trust_line_follows_opt_in(self):
+        path = self.root / "README.md"
+        text = path.read_text()
+        path.write_text(text + "\n" + oss_check.TRUST_LINE)
+        self.assertFinding(self.check(oss_check.check_wording), "wording", "trust line is opt-in")
+        path.write_text(text)
+        replace(self.root, "kit.toml", "trust_line = false", "trust_line = true")
+        self.assertFinding(self.check(oss_check.check_wording), "wording", "README lacks the trust line")
+        path.write_text(text + "\n" + oss_check.TRUST_LINE)
+        self.assertEqual(self.check(oss_check.check_wording), [])
+
+    def test_voice_preserves_prose_and_ignores_code_quotations_and_destinations(self):
+        put(self.root, "docs/voice.md", (
+            "# Heading 😀\n"
+            "[A robust label](guide.md)\n"
+            "````rust\n~~~\n```\nrobust\n````\n"
+            "~~~\n```rust\nrobust\n~~~\n"
+            "``robust with ` embedded`` and `seamless`\n"
+            "> Robust is an upstream quote.\n"
+            "[Read it](../robust_(Bowerbird).md) and https://example.com/robust/Bowerbird\n"
+            "[Read it](https://example.com/info?utm_source=guide)\n"
+        ))
+        errors = self.check(oss_check.check_wording)
+        self.assertEqual([(f.rule, f.where) for f in errors],
+                         [("voice", "docs/voice.md:1"), ("voice", "docs/voice.md:2"),
+                          ("wording", "docs/voice.md:15")])
+        self.assertFinding(errors, "voice", "emoji")
+        self.assertFinding(errors, "voice", "banned word 'robust'")
+        self.assertFinding(errors, "wording", "UTM")
+
+    def test_bowerbird_product_name_requires_opt_in(self):
+        put(self.root, "docs/project.md", "Bowerbird SI, bowerbird-si and https://example.com/Bowerbird\n"
+            "Bowerbird uses the package.\n")
+        errors = self.check(oss_check.check_wording)
+        self.assertEqual([f.where for f in errors], ["docs/project.md:2"])
+        self.assertFinding(errors, "wording", "name Bowerbird only")
+        replace(self.root, "kit.toml", "used_in_bowerbird = false", "used_in_bowerbird = true")
+        self.assertEqual(self.check(oss_check.check_wording), [])
+
+
+class BadgeTests(Checks):
+    def setUp(self):
+        super().setUp()
+        self.root, cfg = self.package()
+        self.badges = readme.badges(self.root, cfg).splitlines()
+        self.readme = (self.root / "README.md").read_text()
+
+    def row(self, badges):
+        put(self.root, "README.md", self.readme.replace("\n".join(self.badges), "\n".join(badges), 1))
+        return self.check(oss_check.check_badges)
+
+    def test_generated_badges_pass(self):
+        self.assertEqual(self.row(self.badges), [])
+
+    def test_row_size_order_unknown_and_required_badges(self):
+        unknown = "[![Status](https://example.com/status.svg)](https://example.com/status)"
+        ci, msrv, licence, safety = self.badges
+        for row, pattern in (([msrv, ci, licence, safety], "follow the order"),
+                             ([*self.badges, unknown], "not one of the seven"),
+                             (self.badges * 2, "at most seven badges"),
+                             ([msrv, licence, safety], "ci badge is required")):
+            with self.subTest(pattern=pattern):
+                self.assertFinding(self.row(row), "badges", pattern)
+
+    def test_toolchain_badges_match_rust_and_go_manifests(self):
+        replace(self.root, "Cargo.toml", 'rust-version = "1.99"', 'rust-version = "1.100"')
+        self.assertFinding(self.check(oss_check.check_badges), "badges", r"toolchain badge must show 1\.100")
+        self.root, _ = self.package("go", "original")
+        version = oss_check.go_version(self.root)
+        replace(self.root, "go.mod", f"go {version}", "go 9.99 // minimum toolchain")
+        self.assertFinding(self.check(oss_check.check_badges), "badges", r"toolchain badge must show 9\.99")
+
+    def test_unsafe_badge_requires_evidence_and_is_disallowed_on_security_packages(self):
+        replace(self.root, LIB, "#![forbid(unsafe_code)]", "")
+        replace(self.root, "Cargo.toml", 'unsafe_code = "forbid"', 'unsafe_code = "warn"')
+        self.assertFinding(self.check(oss_check.check_badges), "badges", "needs forbid")
+        replace(self.root, "kit.toml", "security_sensitive = false", "security_sensitive = true")
+        self.assertFinding(self.check(oss_check.check_badges), "badges", "security-sensitive packages")
+
+    def test_parity_badge_required_exactly_when_port_opts_in(self):
+        replace(self.root, "kit.toml", "parity_badge = false", "parity_badge = true")
+        self.assertFinding(self.check(oss_check.check_badges), "badges", "README lacks the parity badge")
+        cfg = config.load(self.root)
+        row = readme.badges(self.root, cfg).splitlines()
+        self.assertEqual(self.row(row), [])
+        replace(self.root, "kit.toml", "parity_badge = true", "parity_badge = false")
+        self.assertFinding(self.row(row), "badges", "parity_badge = false")
+        replace(self.root, "kit.toml", 'kind = "port"', 'kind = "original"')
+        self.assertFinding(self.row(row), "badges", "parity badge is for ports")
+        replace(self.root, "kit.toml", "parity_badge = false", "parity_badge = true")
+        self.assertNotIn("PHP parity", readme.badges(self.root, config.load(self.root)))
+
+
+class RustTests(Checks):
+    def setUp(self):
+        super().setUp()
+        self.root, _ = self.package()
+
+    def test_rust_lints_can_be_declared_in_library_or_inherited_workspace(self):
+        lib = (self.root / LIB).read_text()
+        manifest = (self.root / "Cargo.toml").read_text()
+        for lint, level in (("unsafe_code", "forbid"), ("missing_docs", "deny")):
+            with self.subTest(lint=lint):
+                attr = f"#![{level}({lint})]"
+                setting = f'{lint} = "{level}"'
+                put(self.root, LIB, lib.replace(attr, ""))
+                put(self.root, "Cargo.toml", manifest)
+                self.assertEqual(self.check(oss_check.check_rust_code), [])
+                replace(self.root, "Cargo.toml", setting, "")
+                self.assertFinding(self.check(oss_check.check_rust_code), "code", lint, LIB)
+                put(self.root, LIB, lib)
+                self.assertEqual(self.check(oss_check.check_rust_code), [])
+
+    def test_rust_workspace_lints_must_apply_and_attributes_must_be_active(self):
+        replace(self.root, LIB, "#![forbid(unsafe_code)]", "// #![forbid(unsafe_code)]")
+        replace(self.root, MANIFEST, "[lints]\nworkspace = true", "")
+        self.assertFinding(self.check(oss_check.check_rust_code), "code", "unsafe_code", LIB)
+
+    def test_rust_clippy_denies_unwrap_and_expect(self):
+        for lint in ("unwrap_used", "expect_used"):
+            replace(self.root, "Cargo.toml", f'{lint} = "deny"', f'{lint} = "warn"')
+        errors = self.check(oss_check.check_rust_code)
+        self.assertEqual(len(errors), 2)
+        for lint in ("unwrap_used", "expect_used"):
+            self.assertFinding(errors, "code", lint, "Cargo.toml")
+
+    def test_rust_registry_urls(self):
+        replace(self.root, "Cargo.toml", "https://oss.bowerbird.si/demo/", "https://example.com/")
+        replace(self.root, "Cargo.toml", "https://github.com/bowerbird-si/laravel-rust-demo", "https://example.com/")
+        replace(self.root, MANIFEST, "https://docs.rs/laravel-rust-demo", "https://example.com/")
+        errors = self.check(oss_check.check_manifest_metadata)
+        self.assertEqual(len(errors), 3)
+        for field in ("homepage", "documentation", "repository"):
+            self.assertFinding(errors, "metadata", field, MANIFEST)
+
+
+class WorkflowTests(Checks):
+    def setUp(self):
+        super().setUp()
+        self.root, cfg = self.package()
+        self.pin = cfg.kit_commit
+        self.workflow = (self.root / WORKFLOW).read_text()
+
+    def test_action_pins_require_full_sha_and_version_comment(self):
+        for ref, pattern in (("actions/checkout@v4", "pin actions/checkout by full"),
+                             ("actions/checkout@" + "a" * 40, "add the version as a comment"),
+                             ("actions/checkout@" + "a" * 40 + " #", "add the version as a comment")):
+            with self.subTest(ref=ref):
+                put(self.root, WORKFLOW, self.workflow +
+                    f"  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: {ref}\n")
+                self.assertFinding(self.check(oss_check.check_workflows), "workflows", pattern)
+
+    def test_missing_permissions_inherit_and_kit_pin_mismatch(self):
+        replace(self.root, WORKFLOW, "permissions:\n  contents: read\n\n", "")
+        replace(self.root, WORKFLOW, self.pin, "b" * 40)
+        path = self.root / WORKFLOW
+        path.write_text(path.read_text() + '    secrets: "inherit"\n')
+        errors = self.check(oss_check.check_workflows)
+        self.assertFinding(errors, "workflows", "top-level `permissions:`", WORKFLOW)
+        self.assertFinding(errors, "workflows", "secrets: inherit", WORKFLOW)
+        self.assertFinding(errors, "pin", "but kit.toml pins")
+
+    def test_forbidden_events_in_common_yaml_forms(self):
+        for event, pattern in (("schedule", "no scheduled workflows"),
+                               ("pull_request_target", "pull_request_target is not allowed")):
+            for triggers in (f"on: {event}", f"on: [push, '{event}']", f"'on':\n  {event}:"):
+                with self.subTest(triggers=triggers):
+                    self.with_triggers(triggers)
+                    self.assertFinding(self.check(oss_check.check_workflows), "workflows", pattern)
+
+    def with_triggers(self, triggers, extra=""):
+        start, tail = self.workflow.split("on:\n  push:", 1)
+        put(self.root, WORKFLOW, start + triggers + "\n\npermissions:" + tail.split("permissions:", 1)[1] + extra)
+
+    def test_secrets_in_pull_request_workflows(self):
+        for triggers in ("on: [push, pull_request]", "on: pull_request", "on:\n  pull_request:",
+                         '"on": "pull_request"', "on:\n  - push\n  - pull_request # fork checks",
+                         "on:\n- push\n- 'pull_request'"):
+            for ref in ("secrets.DEMO", "secrets['DEMO']"):
+                with self.subTest(triggers=triggers, ref=ref):
+                    self.with_triggers(triggers, f"    with:\n      demo: ${{{{ {ref} }}}}\n")
+                    self.assertFinding(self.check(oss_check.check_workflows), "workflows",
+                                       "no secrets in workflows that run on pull requests", WORKFLOW)
+
+    def test_push_only_secrets_and_event_names_in_comments_pass(self):
+        self.with_triggers("on: push # pull_request, pull_request_target, schedule:", (
+            "    with:\n      demo: ${{ secrets.DEMO }}\n"
+            "      # secrets: inherit\n"
+        ))
+        self.assertEqual(self.check(oss_check.check_workflows), [])
+
+    def test_dependency_bots_are_rejected(self):
+        for name in ("renovate.json", ".github/dependabot.yml"):
+            put(self.root, name, "")
+        errors = self.check(oss_check.check_workflows)
+        for name in ("renovate.json", ".github/dependabot.yml"):
+            self.assertFinding(errors, "workflows", "no dependency bots", name)
+
+
+class LayoutTests(Checks):
+    def setUp(self):
+        super().setUp()
+        self.root, _ = self.package("go", "original")
+
+    def test_agents_link_and_required_layout(self):
+        put(self.root, "CLAUDE.md", "Keep a separate copy of the instructions.")
+        shutil.rmtree(self.root / ".agents")
+        self.assertTrue((self.root / ".claude/skills").is_symlink())
+        self.assertEqual(os.readlink(self.root / ".claude/skills"), "../.agents/skills")
+        (self.root / "docs/index.md").unlink()
+        shutil.rmtree(self.root / "design")
+        errors = self.check(oss_check.check_agents)
+        self.assertFinding(errors, "agents", "contain only", "CLAUDE.md")
+        self.assertFinding(errors, "agents", "symlink", ".claude/skills")
+        self.assertFinding(errors, "layout", "docs/index.md is missing")
+        self.assertFinding(errors, "layout", "original packages.*design/")
+
+    def test_vendored_skill_edits_and_extra_files_fail_but_package_skill_passes(self):
+        put(self.root, ".agents/skills/demo/SKILL.md", "# Demo\n")
+        self.assertEqual(self.check(oss_check.check_vendored), [])
+        put(self.root, ".agents/skills/readme/SKILL.md", "# Changed\n")
+        put(self.root, ".agents/skills/readme/extra.md", "# Extra\n")
+        errors = self.check(oss_check.check_vendored)
+        self.assertEqual(len(errors), 2)
+        self.assertFinding(errors, "skills", "readme/SKILL.md differs")
+        self.assertFinding(errors, "skills", "readme/extra.md is not in the pinned kit")

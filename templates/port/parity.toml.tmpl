@@ -30,7 +30,10 @@ source = "self"
 level = "partial"
 verified = {{today}}
 
-# One row per upstream ability, all `planned` at first. See the php-parity skill.
+# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
+# A covered ability names specific tests or cases, for example:
+# tests = ["tests/limit.rs::multibyte_ellipsis", "conformance/cases/str.json#limit-multibyte"]
+# See the php-parity skill.
 [[ability]]
 id = "example"
 upstream = "Replace with the first ability of {{upstream_package}}"

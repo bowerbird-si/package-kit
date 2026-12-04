@@ -63,12 +63,12 @@ class Parity:
         return self.path.parent
 
     def computed_level(self) -> str:
-        if not self.abilities:
+        core = [a for a in self.abilities if a.core]
+        if not core:
             return "partial"
         if all(a.status != "planned" for a in self.abilities):
             return "full"
-        core = [a for a in self.abilities if a.core]
-        if core and all(a.status != "planned" for a in core):
+        if all(a.status != "planned" for a in core):
             return "core"
         return "partial"
 
@@ -102,10 +102,9 @@ def load(root: Path) -> Parity:
     unknown = set(data) - TOP_KEYS
     if unknown:
         raise KitError(f"parity.toml: unknown keys {sorted(unknown)}")
-    if data.get("schema") != 1:
+    if type(data.get("schema")) is not int or data["schema"] != 1:
         raise KitError("parity.toml: `schema = 1` is required")
     up = _need(data, "upstream", dict, "")
-    env = data.get("environment", {})
     regen = _need(data, "regenerate", dict, "")
     fixtures = _need(data, "fixtures", dict, "")
     par = _need(data, "parity", dict, "")
@@ -116,9 +115,6 @@ def load(root: Path) -> Parity:
     url = _need(up, "url", str, "[upstream]")
     if not url.startswith("https://"):
         raise KitError("parity.toml [upstream] url must be https")
-    image = env.get("image", "")
-    if image and not IMAGE_RE.match(image):
-        raise KitError("parity.toml [environment] image must be pinned by digest: name:tag@sha256:<64 hex>")
     level = _need(par, "level", str, "[parity]")
     if level not in LEVELS:
         raise KitError(f"parity.toml [parity] level must be one of {LEVELS}")
@@ -129,15 +125,25 @@ def load(root: Path) -> Parity:
     if not isinstance(count, int) or isinstance(count, bool) or count < 0:
         raise KitError("parity.toml [fixtures] count must be a whole number")
     source = fixtures.get("source", "self")
-    if source != "self" and not SOURCE_RE.match(source):
+    if not isinstance(source, str) or (source != "self" and not SOURCE_RE.fullmatch(source)):
         raise KitError('parity.toml [fixtures] source must be "self" or '
                        '"github.com/bowerbird-si/<repo>@<40-hex sha>:<path>"')
+    if source == "self" or "environment" in data:
+        env = _need(data, "environment", dict, "")
+        image = _need(env, "image", str, "[environment]")
+        if not IMAGE_RE.fullmatch(image):
+            raise KitError("parity.toml [environment] image must be pinned by digest: name:tag@sha256:<64 hex>")
+    else:
+        env, image = {}, ""
     outputs = _need(regen, "outputs", list, "[regenerate]") if source == "self" else regen.get("outputs", [])
     command = _need(regen, "command", str, "[regenerate]") if source == "self" else regen.get("command", "")
 
     abilities = []
     seen = set()
-    for i, row in enumerate(data.get("ability", [])):
+    rows = data.get("ability", [])
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise KitError("parity.toml: abilities must be written as [[ability]] rows")
+    for i, row in enumerate(rows):
         where = f"[[ability]] #{i + 1}"
         aid = _need(row, "id", str, where)
         if not ID_RE.match(aid):
@@ -153,9 +159,12 @@ def load(root: Path) -> Parity:
             raise KitError(f"parity.toml ability {aid}: status must be one of {sorted(STATUSES)}")
         tests = row.get("tests", [])
         if not isinstance(tests, list) or not all(isinstance(t, str) for t in tests):
-            raise KitError(f"parity.toml ability {aid}: tests must be a list of paths")
+            raise KitError(f"parity.toml ability {aid}: tests must be a list of test references")
+        core = row.get("core", False)
+        if not isinstance(core, bool):
+            raise KitError(f"parity.toml ability {aid}: core must be a boolean")
         abilities.append(Ability(id=aid, upstream=_need(row, "upstream", str, f"ability {aid}"), status=status,
-                                 core=bool(row.get("core", False)), tests=tests,
+                                 core=core, tests=tests,
                                  reason=str(row.get("reason", ""))))
     return Parity(
         path=path, package=_need(up, "package", str, "[upstream]"), version=_need(up, "version", str, "[upstream]"),
@@ -172,14 +181,23 @@ def validate(p: Parity) -> list[str]:
     problems = []
     if not p.abilities:
         problems.append("parity.toml has no [[ability]] rows: list every upstream ability, `planned` at first")
+    elif not any(a.core for a in p.abilities):
+        problems.append("parity.toml must have at least one ability with core = true")
     for a in p.abilities:
         if a.status == "covered":
             if not a.tests:
                 problems.append(f"ability {a.id} is covered but names no tests")
             for t in a.tests:
-                target = p.root / t.split("::")[0]
-                if not target.exists():
-                    problems.append(f"ability {a.id}: test path {t} does not exist")
+                path, *selector = re.split(r"::|#", t, maxsplit=1)
+                if not path.strip() or not selector or not selector[0].strip():
+                    problems.append(f"ability {a.id}: {t!r} must name a specific test or case "
+                                    "(path::test_name or path#case-id)")
+                    continue
+                target = (p.root / path).resolve()
+                if Path(path).is_absolute() or not target.is_relative_to(p.root.resolve()):
+                    problems.append(f"ability {a.id}: test path {path} must be a relative path inside the package")
+                elif not target.is_file():
+                    problems.append(f"ability {a.id}: test path {path} does not exist or is not a file")
         if a.status == "diverged" and len(a.reason.strip()) < 15:
             problems.append(f"ability {a.id} is diverged: give the reason in a sentence (`reason`)")
     computed = p.computed_level()

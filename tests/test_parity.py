@@ -1,0 +1,124 @@
+import json
+import re
+
+from kit import parity
+from kit.util import KitError
+
+from helpers import PackageTestCase, put, replace
+
+
+class ParityTests(PackageTestCase):
+    def setUp(self):
+        super().setUp()
+        self.root, _ = self.package()
+        self.path = self.root / "parity.toml"
+
+    def test_missing_sections(self):
+        original = self.path.read_text()
+        for section in ("upstream", "environment", "regenerate", "fixtures", "parity"):
+            with self.subTest(section=section):
+                pattern = rf"(?ms)^\[{section}\].*?(?=^\[(?!{section}\.)|\Z)"
+                self.path.write_text(re.sub(pattern, "", original))
+                with self.assertRaisesRegex(KitError, rf"`{section}` is required"):
+                    parity.load(self.root)
+
+    def test_invalid_schema_values(self):
+        original = self.path.read_text()
+        changes = (
+            (f'commit = "{"a" * 40}"', 'commit = "abc"', "full 40-character commit SHA"),
+            (next(line for line in original.splitlines() if line.startswith("image = ")),
+             'image = "php:8.4"', "image must be pinned by digest"),
+            ("schema = 1", "schema = true", "schema = 1"),
+            ("schema = 1", "schema = 1\nunknown = 1", "unknown keys"),
+            ("\ncore = true", "\ncore = true\nunknown = 1", "unknown keys"),
+            ("\ncore = true", '\ncore = "true"', "core.*boolean"),
+            ("\ncore = true", "\ncore = true\n" + original[original.index("[[ability]]"):], "duplicate ability id"),
+        )
+        for before, after, error in changes:
+            with self.subTest(error=error):
+                self.path.write_text(original)
+                replace(self.root, self.path.name, before, after)
+                with self.assertRaisesRegex(KitError, error):
+                    parity.load(self.root)
+
+    def test_covered_requires_named_tests_with_existing_files(self):
+        p = parity.load(self.root)
+        row = p.abilities[0]
+        row.status = "covered"
+        self.assertIn("ability example is covered but names no tests", parity.validate(p))
+
+        put(self.root, "tests/api.rs", "#[test]\nfn matches_php() {}\n")
+        put(self.root, "conformance/cases/api.json", '[{"id": "empty-input"}]')
+        for entry in ("tests/api.rs::matches_php", "conformance/cases/api.json#empty-input"):
+            with self.subTest(entry=entry):
+                row.tests = [entry]
+                self.assertEqual(parity.validate(p), [])
+
+        for entry, error in (("tests/api.rs", "specific test or case"),
+                             ("tests/api.rs::", "specific test or case"),
+                             ("tests/api.rs#", "specific test or case"),
+                             ("tests/missing.rs::matches_php", "does not exist"),
+                             ("tests::matches_php", "does not exist"),
+                             ("../outside.rs::matches_php", "relative path")):
+            with self.subTest(entry=entry):
+                row.tests = [entry]
+                self.assertRegex("\n".join(parity.validate(p)), error)
+
+    def test_diverged_requires_a_reason_and_claim_cannot_exceed_matrix(self):
+        p = parity.load(self.root)
+        p.abilities[0].status = "diverged"
+        self.assertRegex("\n".join(parity.validate(p)), r"ability example is diverged: give the reason")
+        p.abilities[0].status = "planned"
+        p.level = "core"
+        self.assertIn("parity.toml claims level 'core' but the matrix supports 'partial'", parity.validate(p))
+
+    def test_level_computation(self):
+        p = parity.load(self.root)
+        put(self.root, "tests/api.rs", "#[test]\nfn matches_php() {}\n")
+        core = p.abilities[0]
+        extra = parity.Ability("extra", "Optional helper", "planned", False, [], "")
+        p.abilities.append(extra)
+        self.assertEqual(p.computed_level(), "partial")
+        core.tests = ["tests/api.rs::matches_php"]
+        core.status = "covered"
+        self.assertEqual(p.computed_level(), "core")
+        extra.status = "diverged"
+        extra.reason = "The optional helper uses typed options."
+        self.assertEqual(p.computed_level(), "full")
+        self.assertEqual(parity.validate(p), [])
+
+    def test_requires_at_least_one_core_ability(self):
+        p = parity.load(self.root)
+        p.abilities[0].core = False
+        for status in ("planned", "diverged"):
+            with self.subTest(status=status):
+                p.abilities[0].status = status
+                p.abilities[0].reason = "This feature uses a native data type."
+                self.assertEqual(p.computed_level(), "partial")
+                self.assertRegex("\n".join(parity.validate(p)), "at least one.*core = true")
+
+    def test_fixture_follower_uses_local_copy_instead_of_regeneration_outputs(self):
+        source = f"github.com/bowerbird-si/laravel-go-demo@{'b' * 40}:conformance/fixtures"
+        replace(self.root, self.path.name, 'source = "self"', f'source = "{source}"\npath = "shared"')
+        replace(self.root, self.path.name, 'outputs = ["conformance/fixtures"]', "")
+        replace(self.root, self.path.name, 'command = "conformance/generate.sh"', "")
+        p = parity.load(self.root)
+        self.assertEqual(p.fixture_source, source)
+        self.assertEqual(p.command, "")
+        self.assertEqual(parity.validate(p), ["[fixtures] path must name the local copy of the shared fixtures"])
+        put(self.root, "shared/cases.json", "[]")
+        self.assertEqual(parity.validate(p), [])
+        replace(self.root, self.path.name, "b" * 40, "main")
+        with self.assertRaisesRegex(KitError, r"\[fixtures\] source must be"):
+            parity.load(self.root)
+
+    def test_badge_and_readme_table_show_the_claim_and_counts(self):
+        p = parity.load(self.root)
+        p.fixture_count = 1204
+        self.assertEqual(json.loads(parity.badge_json(p)), {
+            "schemaVersion": 1, "label": "PHP parity", "message": "partial · 1,204 fixtures", "color": "yellow",
+        })
+        lines = parity.table(p).splitlines()
+        self.assertEqual(lines[0], f"Follows [mews/captcha]({p.url}) 3.5.1 (commit `{'a' * 12}`).")
+        self.assertIn(f"| partial | 1 | 0 | 0 | 1 | 1,204 | {p.verified} |", lines)
+        self.assertIn("Fixtures are generated by PHP itself: PHP 8.4, mews/captcha 3.5.1.", lines)
