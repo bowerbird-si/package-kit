@@ -1,0 +1,172 @@
+"""Move a package to the running kit or adopt the kit in an existing repository."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import tomllib
+from argparse import Namespace
+from pathlib import Path
+
+from . import config, new, skills
+from .util import KIT_ROOT, KitError, git, kit_commit, kit_version
+
+WORKFLOW = ".github/workflows/ci.yml"
+WORKFLOW_PIN = re.compile(
+    r"(?m)^(?P<uses>[ \t]*uses:[ \t]+bowerbird-si/\.github/\.github/workflows/package\.yml@)"
+    r"[^\s#]+[ \t]*(?:#[^\n]*)?$"
+)
+ADOPT_FILES = (
+    "kit.toml", "scripts/kit", WORKFLOW, "CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md",
+    "CHANGELOG.md", "docs/index.md", "design/README.md",
+)
+SKILLS_LINK = ".claude/skills"
+SKILLS_TARGET = "../.agents/skills"
+
+
+def _exists(path: Path) -> bool:
+    return path.exists() or path.is_symlink()
+
+
+def _write_template(root: Path, rel: str, ctx: dict, layer: str = "common") -> None:
+    src = new.TEMPLATES / layer / rel
+    target = root / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_file():
+        shutil.copyfile(src, target)
+    else:
+        target.write_text(new.render(src.with_name(src.name + ".tmpl").read_text(), ctx))
+    if rel in new.EXECUTABLE:
+        target.chmod(0o755)
+
+
+def _ensure_skill_link(root: Path) -> None:
+    link = root / SKILLS_LINK
+    if link.is_symlink() and os.readlink(link) == SKILLS_TARGET:
+        return
+    if link.is_symlink():
+        link.unlink()
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(SKILLS_TARGET)
+
+
+def _old_skills(commit: str) -> set[str]:
+    try:
+        paths = git(["ls-tree", "-r", "--name-only", commit, "--", "skills/"], KIT_ROOT)
+    except KitError:
+        print(f"Previous kit commit {commit[:12]} is unavailable; existing skill directories will be kept.")
+        return set()
+    return {match[1] for path in paths.splitlines() if (match := re.fullmatch(r"skills/([^/]+)/SKILL\.md", path))}
+
+
+def _print_changelog(old: str, new_version: str) -> None:
+    path = KIT_ROOT / "CHANGELOG.md"
+    if not path.is_file():
+        return
+    sections = re.split(r"(?m)(?=^## )", path.read_text())
+    version_re = re.compile(r"## \[(?:kit-v|v)?(\d+\.\d+\.\d+)\]")
+    old_parts, new_parts = (tuple(map(int, v.split("."))) for v in (old, new_version))
+    relevant = []
+    for section in sections:
+        if match := version_re.match(section):
+            parts = tuple(map(int, match[1].split(".")))
+            if old_parts < parts <= new_parts:
+                relevant.append(section.strip())
+    if not any((match := version_re.match(section)) and match[1] == new_version for section in sections):
+        relevant[:0] = [section.strip() for section in sections if section.startswith("## [Unreleased]")]
+    if relevant:
+        print("\n" + "\n\n".join(relevant))
+
+
+def _upgrade(root: Path) -> int:
+    cfg = config.load(root)
+    commit, version = kit_commit(), kit_version()
+    if not commit:
+        raise KitError("run kit upgrade from a git checkout of the kit")
+    # Python may regenerate bytecode when importing the command itself.
+    dirty = git(["status", "--porcelain", "--untracked-files=all", "--", ".",
+                 ":(exclude,glob)**/__pycache__/**"], KIT_ROOT)
+    if dirty and os.environ.get("KIT_ALLOW_DIRTY") != "1":
+        raise KitError("the kit checkout has uncommitted changes; use a clean checkout or set KIT_ALLOW_DIRTY=1")
+
+    workflow = root / WORKFLOW
+    if not workflow.is_file():
+        raise KitError(f"{WORKFLOW} is missing; install the kit workflow wrapper before upgrading")
+    wrapper, count = WORKFLOW_PIN.subn(lambda m: f"{m['uses']}{commit} # kit-v{version}", workflow.read_text())
+    if count != 1:
+        raise KitError(f"{WORKFLOW} must contain one call to the kit's reusable workflow")
+    link = root / SKILLS_LINK
+    if link.exists() and not link.is_symlink():
+        raise KitError(f"move {SKILLS_LINK} before upgrading so the kit can install its symlink")
+
+    removed = sorted(_old_skills(cfg.kit_commit) - set(skills.kit_skills()))
+    config.set_pin(cfg.path, version, commit)
+    workflow.write_text(wrapper)
+    skills.vendor(root, remove=removed)
+    _write_template(root, "scripts/kit", {})
+    _write_template(root, "CLAUDE.md", {})
+    _ensure_skill_link(root)
+    print(f"Updated the kit from v{cfg.kit_version} to v{version} ({commit[:12]}).")
+    _print_changelog(cfg.kit_version, version)
+    print("\nRun scripts/kit ci and commit as:")
+    print(f"  chore: upgrade the package kit to v{version}")
+    return 0
+
+
+def _adopt(root: Path, args) -> int:
+    if not args.lang or not args.kind:
+        raise KitError("kit upgrade --adopt needs --lang and --kind")
+    name = args.name or root.name
+    args_for_context = Namespace(name=name, lang=args.lang, kind="original", upstream=None, slug=args.slug,
+                                 description="", security_sensitive=False,
+                                 no_laravel=not name.startswith(f"laravel-{args.lang}-"))
+    ctx = new.context(args_for_context)
+    files = [(rel, "common") for rel in ADOPT_FILES]
+    if args.kind == "port":
+        # The adopt CLI has no upstream flag. Supply a valid scaffold for the
+        # maintainer to complete without requesting a placeholder from Packagist.
+        ctx.update(kind="port", port=True, original=False, upstream_package="vendor/package",
+                   upstream_version="0.0.0", upstream_commit="0" * 40, upstream_license="MIT",
+                   upstream_url="https://packagist.org/packages/vendor/package")
+        files.append(("parity.toml", "port"))
+
+    skipped = []
+    for rel, layer in files:
+        if _exists(root / rel):
+            skipped.append(rel)
+        else:
+            _write_template(root, rel, ctx, layer)
+
+    target = root / ".agents" / "skills"
+    target.mkdir(parents=True, exist_ok=True)
+    for name in skills.kit_skills():
+        if _exists(target / name):
+            skipped.append(f".agents/skills/{name}")
+        else:
+            shutil.copytree(skills.SKILLS / name, target / name)
+    if _exists(target / skills.INDEX):
+        skipped.append(f".agents/skills/{skills.INDEX}")
+    else:
+        skills.write_index(target)
+    if _exists(root / SKILLS_LINK):
+        skipped.append(SKILLS_LINK)
+    else:
+        _ensure_skill_link(root)
+
+    if skipped:
+        print("Skipped existing paths:\n  " + "\n  ".join(skipped))
+    print("Next steps")
+    print("  1. Run scripts/kit oss-check. Fix the licence and copyright, then the README and wording.")
+    print("  2. Install the thin CI wrapper, remove scheduled workflows and bots, and link every docs page.")
+    if args.kind == "port":
+        print("  3. Fill in the upstream, coverage matrix and fixture regeneration in parity.toml.")
+    print("  Merge the package AGENTS.md with the kit template, then run scripts/kit ci before committing.")
+    return 0
+
+
+def main(root: Path, args) -> int:
+    try:
+        return _adopt(root, args) if args.adopt else _upgrade(root)
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise KitError(f"kit upgrade: {error}") from error

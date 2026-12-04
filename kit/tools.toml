@@ -1,0 +1,15 @@
+# Verified release assets for Linux x86_64.
+[cargo-deny]
+version = "0.22.3"
+url = "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz"
+sha256 = "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+
+[cargo-semver-checks]
+version = "0.52.0"
+url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.52.0/cargo-semver-checks-x86_64-unknown-linux-musl.tar.gz"
+sha256 = "4fc67b86b97db25d0bb8b0b0b90210cdf59289c19af5b2ab75e1f6b6c2afc771"
+
+[cargo-machete]
+version = "0.10.1"
+url = "https://github.com/bnjbvr/cargo-machete/releases/download/v0.10.1/cargo-machete-v0.10.1-x86_64-unknown-linux-musl.tar.gz"
+sha256 = "785d381985140ffa172246d82089adeb7f2eb9c774d961c48f77a4494023afb5"

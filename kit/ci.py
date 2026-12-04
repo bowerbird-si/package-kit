@@ -1,0 +1,497 @@
+"""Run package checks. On a shared box, use `nice -n 10 scripts/kit ci`."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import sys
+import tarfile
+import tempfile
+import time
+import tomllib
+import urllib.error
+import urllib.request
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+
+from . import config, oss_check, parity, readme
+from .util import KitError, end_heading, git, heading, in_ci, run
+
+STATICCHECK = "honnef.co/go/tools/cmd/staticcheck@v0.8.2"
+GOVULNCHECK = "golang.org/x/vuln/cmd/govulncheck@v1.10.0"
+GORELEASE = "golang.org/x/exp/cmd/gorelease@v0.0.0-20261201173642-769317750722"
+STABLE_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+BUMP_ORDER = {None: 0, "patch": 1, "minor": 2, "major": 3}
+DEPENDENCY_FLAGS = ["--workspace", "--all-features", "--locked"]
+SERVICE_REF = re.compile(r"\{((?:postgres|redis|mysql)_url)\}")
+
+
+class SkipStep(KitError):
+    """The check has no work to do in this environment."""
+
+
+def latest_tag(root: Path, prefix: str = "") -> str | None:
+    """Highest stable version reachable from HEAD, ignoring tags on other branches."""
+    if not git(["rev-parse", "--verify", "HEAD"], root, check=False):
+        return None
+    tags = git(["tag", "--merged", "HEAD", "--list", f"{prefix}v*", "--sort=-version:refname"], root)
+    return next((tag for tag in tags.splitlines() if STABLE_VERSION.fullmatch(tag[len(prefix) + 1:])), None)
+
+
+def go_modules(root: Path) -> list[Path]:
+    modules = []
+    for directory, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")) and d not in {"vendor", "testdata"})
+        if "go.mod" in files:
+            modules.append(Path(directory))
+    return modules
+
+
+def go_tag_prefix(root: Path, module: Path) -> str:
+    relative = module.relative_to(root)
+    # Go permits a physical vN directory for a major-version module. Its tag
+    # prefix omits that component when the module path ends in the same suffix.
+    major = re.search(r"/(v[2-9]|v[1-9][0-9]+)$", oss_check.go_module(module).strip('"'))
+    if relative.parts and major and relative.name == major[1]:
+        relative = relative.parent
+    return relative.as_posix() + "/" if relative.parts else ""
+
+
+def event_range() -> str | None:
+    event_path = os.environ.get("GITHUB_EVENT_PATH")
+    if not event_path:
+        return None
+    try:
+        event = json.loads(Path(event_path).read_text())
+        if os.environ.get("GITHUB_EVENT_NAME") == "push":
+            start, end = event["before"], event["after"]
+        elif os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+            pr = event["pull_request"]
+            start, end = pr["base"]["sha"], pr["head"]["sha"]
+        else:
+            return None
+        if all(isinstance(s, str) and config.SHA_RE.fullmatch(s) and s != "0" * 40 for s in (start, end)):
+            return f"{start}..{end}"
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def pinned_tool(name: str) -> str:
+    if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
+        if installed := shutil.which(name):
+            return installed
+        raise SkipStep(f"{name} has no kit binary for this platform and is unavailable on PATH")
+
+    spec = tomllib.loads(Path(__file__).with_name("tools.toml").read_text())[name]
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "bowerbird-kit" / "tools"
+    dest = cache / f"{name}-{spec['version']}"
+    binary = dest / name
+    if binary.is_file() and os.access(binary, os.X_OK):
+        return str(binary)
+
+    dest.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest) as tmp:
+        archive = Path(tmp) / "download.tar.gz"
+        print(f"Downloading {name} {spec['version']}")
+        with urllib.request.urlopen(spec["url"], timeout=60) as response, archive.open("wb") as file:
+            shutil.copyfileobj(response, file)
+        with archive.open("rb") as file:
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        if digest != spec["sha256"]:
+            raise KitError(f"{name}: downloaded archive failed SHA-256 verification")
+        with tarfile.open(archive, "r:gz") as tar:
+            members = [member for member in tar if member.isfile() and Path(member.name).name == name]
+            if len(members) != 1:
+                raise KitError(f"{name}: expected one executable in the release archive")
+            # Write just the executable at a known path, without extracting archive paths.
+            extracted = Path(tmp) / name
+            with tar.extractfile(members[0]) as source, extracted.open("wb") as target:
+                shutil.copyfileobj(source, target)
+            extracted.chmod(0o755)
+            extracted.replace(binary)
+    return str(binary)
+
+
+def registry_version(crate: str) -> str | None:
+    request = urllib.request.Request(f"https://crates.io/api/v1/crates/{crate}",
+                                     headers={"User-Agent": "bowerbird-kit (https://github.com/bowerbird-si/.github)"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            version = json.load(response)["crate"]["max_stable_version"]
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+    if version is not None and (not isinstance(version, str) or not STABLE_VERSION.fullmatch(version)):
+        raise KitError(f"crates.io returned an invalid stable version for {crate}: {version!r}")
+    return version
+
+
+def _rust_compare(root: Path, version: str, baseline: list[str]) -> str:
+    # Force the patch-level checks even after the manifest has been bumped.
+    command = [pinned_tool("cargo-semver-checks"), "semver-checks", "check-release",
+               "--color", "never", "--release-type", "patch", *baseline]
+    result = run(command, root, capture=True, check=False)
+    print(result.stdout, end="")
+    print(result.stderr, end="", file=sys.stderr)
+    if result.returncode == 0:
+        return "patch"
+    if result.returncode != 100:
+        raise KitError("cargo-semver-checks could not complete the comparison")
+    bumps = re.findall(r"semver requires new (major|minor) version", result.stderr)
+    if not bumps:
+        raise KitError("cargo-semver-checks reported violations without a required bump")
+    if version.startswith("0."):
+        return "minor" if "major" in bumps else "patch"
+    return max(bumps, key=BUMP_ORDER.__getitem__)
+
+
+def rust_registry_baselines(root: Path) -> dict[str, str]:
+    _, members = oss_check.cargo_manifests(root)
+    baselines = {}
+    for _, manifest in members:
+        if oss_check.publishable(manifest):
+            name = manifest["package"]["name"]
+            if version := registry_version(name):
+                baselines[name] = version
+    return baselines
+
+
+def _rust_bump(root: Path, tag: str | None) -> str | None:
+    if tag:
+        return _rust_compare(root, tag[1:], ["--workspace", "--baseline-rev", tag])
+    baselines = rust_registry_baselines(root)
+    if not baselines:
+        print("first release: no baseline")
+        return None
+    return max((_rust_compare(root, version, ["-p", name, "--baseline-version", version])
+                for name, version in baselines.items()), key=BUMP_ORDER.__getitem__)
+
+
+def _go_tool(tool: str, root: Path, *args: str, capture: bool = False):
+    # Versioned 'go run' resolves in the tool's module and can select an
+    # older compiler than the checked package. Pin the launcher to a compiler
+    # new enough for both the package and these tool releases.
+    version = run(["go", "env", "GOVERSION"], root, capture=True).stdout.strip()
+    match = re.fullmatch(r"go([0-9]+)\.([0-9]+)[0-9A-Za-z.]*", version)
+    if not match:
+        raise KitError(f"go env GOVERSION returned an invalid toolchain: {version!r}")
+    toolchain = version if tuple(map(int, match.groups())) >= (1, 26) else "go1.26.0"
+    return run(["go", "run", tool, *args], root, env={"GOTOOLCHAIN": toolchain},
+               check=not capture, capture=capture)
+
+
+def _go_bump(root: Path) -> str | None:
+    bumps = []
+    for module in go_modules(root):
+        prefix = go_tag_prefix(root, module)
+        tag = latest_tag(root, prefix)
+        if not tag:
+            print(f"{module.relative_to(root)}: first release: no baseline")
+            continue
+        version = tag[len(prefix):]
+        old_manifest = (module / "go.mod").relative_to(root).as_posix()
+        original = git(["show", f"{tag}:{old_manifest}"], root, check=False)
+        if not original and re.fullmatch(r"v[0-9]+", module.name):
+            old_manifest = (module.parent / "go.mod").relative_to(root).as_posix()
+            original = git(["show", f"{tag}:{old_manifest}"], root, check=False)
+        old_module = re.search(r"(?m)^module[ \t]+([^\s]+)", original)
+        old_path = old_module[1].strip('"') if old_module else ""
+        module_path = oss_check.go_module(module).strip('"')
+        base = f"{old_path}@{version}" if old_path and old_path != module_path else version
+        result = _go_tool(GORELEASE, module, f"-base={base}", capture=True)
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
+        changed_path = bool(old_path and old_path != module_path)
+        breaking = changed_path or bool(re.search(r"(?m)^## incompatible changes$", result.stdout))
+        feature = bool(re.search(r"(?m)^## compatible changes$", result.stdout))
+        errors = re.search(r"(?m)^(?:# diagnostics|## errors in (?:base|release) version:)", result.stdout)
+        reported_break = ("Incompatible changes were detected." in result.stdout
+                          or (changed_path and "Base module path is different from release." in result.stdout))
+        if errors or (result.returncode and not (breaking and reported_break)):
+            raise KitError(f"gorelease could not complete the comparison for {module.relative_to(root)}")
+        if version.startswith("v0."):
+            bumps.append("minor" if breaking else "patch")
+        else:
+            bumps.append("major" if breaking else "minor" if feature else "patch")
+    return max(bumps, key=BUMP_ORDER.__getitem__, default=None)
+
+
+def required_bump(root: Path) -> str | None:
+    """Return the largest API bump required under the kit's 0.x policy."""
+    cfg = config.load(root)
+    try:
+        bump = _rust_bump(root, latest_tag(root)) if cfg.language == "rust" else _go_bump(root)
+    except (OSError, ValueError, KeyError, tarfile.TarError) as error:
+        raise KitError(f"semver comparison failed: {error}") from error
+    if bump:
+        print(f"Required version bump: {bump}")
+    return bump
+
+
+def _semver(root: Path) -> None:
+    try:
+        required_bump(root)
+    except SkipStep:
+        raise
+    except KitError as error:
+        if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+            raise
+        raise SkipStep(f"semver report unavailable: {error}") from error
+
+
+def _rust_msrv(root: Path) -> None:
+    version = oss_check.rust_version(root)
+    if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", version):
+        raise KitError("Cargo manifests need a rust-version for the MSRV check")
+    if version.count(".") == 1:
+        version += ".0"
+    installed = run(["rustup", "run", version, "rustc", "--version"], root, check=False, capture=True)
+    if installed.returncode != 0:
+        run(["rustup", "toolchain", "install", version, "--profile", "minimal"], root)
+    run(["cargo", f"+{version}", "check", *DEPENDENCY_FLAGS], root)
+
+
+def _rust_examples(root: Path, cfg: config.KitToml) -> None:
+    run(["cargo", "build", "--workspace", "--examples", "--locked"], root)
+    for example in cfg.run_examples:
+        if not isinstance(example, str) or not example:
+            raise KitError("[ci] run_examples entries must be example names")
+        run(["cargo", "run", "--locked", "--example", example], root)
+
+
+def _gofmt(root: Path) -> None:
+    files = []
+    for directory, dirs, names in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in {"vendor", ".git"})
+        files.extend(str((Path(directory) / name).relative_to(root)) for name in sorted(names)
+                     if name.endswith(".go") and not (Path(directory) / name).is_symlink())
+    if not files:
+        return
+    # Pass explicit paths because gofmt's directory walk includes vendor.
+    unformatted = []
+    for start in range(0, len(files), 100):
+        result = run(["gofmt", "-l", "--", *files[start:start + 100]], root, capture=True)
+        unformatted.extend(result.stdout.splitlines())
+    if unformatted:
+        raise KitError("gofmt found unformatted files:\n" + "\n".join(unformatted))
+
+
+def _go_minimum(root: Path) -> None:
+    # Ask modern Go to resolve/download the exact toolchain. Call its own binary
+    # with GOTOOLCHAIN=local so a later go.mod or go.work cannot switch compilers.
+    version = oss_check.go_version(root)
+    if not version:
+        raise KitError("go.mod needs a go directive for the minimum version check")
+    parts = version.split(".")
+    if len(parts) == 2 and (int(parts[0]), int(parts[1])) >= (1, 21):
+        version += ".0"
+    env = {"GOTOOLCHAIN": f"go{version}", "GOWORK": "off"}
+    goroot = run(["go", "env", "GOROOT"], root, env=env, capture=True).stdout.strip()
+    binary = str(Path(goroot) / "bin" / ("go.exe" if os.name == "nt" else "go"))
+    env["GOTOOLCHAIN"] = "local"
+    actual = run([binary, "version"], root, env=env, capture=True).stdout.split()
+    if len(actual) < 3 or actual[2] != f"go{version}":
+        raise KitError(f"expected exactly Go {version}, got {' '.join(actual)}")
+    run([binary, "vet", "./..."], root, env=env)
+    run([binary, "test", "./..."], root, env=env)
+
+
+def _go_examples(root: Path) -> None:
+    if not (root / "examples").is_dir():
+        raise SkipStep("no examples/ directory; Example functions run with go test")
+    run(["go", "build", "./examples/..."], root)
+
+
+def _oss(root: Path) -> None:
+    if oss_check.main(root, network=in_ci(), rev_range=event_range()):
+        raise KitError("oss-check reported errors")
+
+
+def _readme(root: Path, cfg: config.KitToml) -> None:
+    if stale := readme.stale_sections(root, cfg):
+        raise KitError(f"README sections stale or missing: {', '.join(stale)}; run scripts/kit readme")
+
+
+def _fixture_files(root: Path) -> dict[Path, Path | None]:
+    if not root.is_dir():
+        raise KitError(f"fixtures directory is missing: {root}")
+    return {path.relative_to(root): path if path.is_file() else None
+            for path in root.rglob("*")}
+
+
+def _parity(root: Path) -> None:
+    contract = parity.load(root)
+    if contract.fixture_source == "self":
+        parity.check(contract)
+        return
+    relative = Path(contract.fixture_path)
+    if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+        raise KitError("[fixtures] path must be a directory inside the package")
+    # Sync into a scratch package through the same code used by kit parity sync.
+    with tempfile.TemporaryDirectory() as tmp:
+        expected_root = Path(tmp)
+        shutil.copyfile(contract.path, expected_root / "parity.toml")
+        (expected_root / relative).parent.mkdir(parents=True, exist_ok=True)
+        parity.sync(parity.load(expected_root))
+        expected = _fixture_files(expected_root / relative)
+        actual = _fixture_files(root / relative)
+        changed = expected.keys() ^ actual.keys()
+        for name in expected.keys() & actual.keys():
+            lhs, rhs = expected[name], actual[name]
+            if ((root / relative / name).is_symlink() or (lhs is None) != (rhs is None)
+                    or (lhs is not None and rhs is not None and lhs.read_bytes() != rhs.read_bytes())):
+                changed.add(name)
+        if changed:
+            raise KitError("shared fixtures differ from the pinned owner; run scripts/kit parity sync:\n"
+                           + "\n".join(str(path) for path in sorted(changed)))
+    print("✓ shared fixtures match the pinned owner")
+
+
+# Image index digests allow Docker to select the runner's architecture.
+SERVICE_IMAGES = {
+    "postgres": ("postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73", 5432),
+    "redis": ("redis:8-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483", 6379),
+    "mysql": ("mysql:8.4@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5", 3306),
+}
+# Fixed test credentials for the disposable, loopback-only containers.
+SERVICE_OPTIONS = {
+    "postgres": ["-e", "POSTGRES_USER=kit", "-e", "POSTGRES_PASSWORD=kit", "-e", "POSTGRES_DB=kit"],
+    "redis": [],
+    "mysql": ["-e", "MYSQL_ROOT_PASSWORD=kit", "-e", "MYSQL_USER=kit", "-e", "MYSQL_PASSWORD=kit",
+              "-e", "MYSQL_DATABASE=kit"],
+}
+READY_COMMANDS = {
+    "postgres": ["env", "PGPASSWORD=kit", "psql", "-h", "127.0.0.1", "-U", "kit", "-d", "kit", "-c", "SELECT 1"],
+    "redis": ["redis-cli", "ping"],
+    "mysql": ["mysql", "-h", "127.0.0.1", "-ukit", "-pkit", "kit", "-e", "SELECT 1"],
+}
+
+
+def _start_service(root: Path, service: str, stack: ExitStack) -> str:
+    image, port = SERVICE_IMAGES[service]
+    container = run(["docker", "run", "-d", "-p", f"127.0.0.1::{port}/tcp",
+                     *SERVICE_OPTIONS[service], image], root, capture=True).stdout.strip()
+    stack.callback(run, ["docker", "rm", "-f", container], root)
+    address = run(["docker", "port", container, f"{port}/tcp"], root, capture=True).stdout.strip()
+    if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", address):
+        raise KitError(f"could not resolve the {service} service port: {address!r}")
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        status = run(["docker", "exec", container, *READY_COMMANDS[service]], root, check=False, capture=True)
+        if status.returncode == 0:
+            auth = "" if service == "redis" else "kit:kit@"
+            database = "" if service == "redis" else "/kit"
+            return f"{service}://{auth}{address}{database}"
+        time.sleep(2)
+    raise KitError(f"{service} service did not become ready in 90 seconds")
+
+
+@contextmanager
+def _environment(root: Path, cfg: config.KitToml):
+    with ExitStack() as stack:
+        urls = {}
+        if in_ci():
+            for service in dict.fromkeys(cfg.services):
+                urls[f"{service}_url"] = _start_service(root, service, stack)
+        elif cfg.services:
+            print(f"Local run: leaving {', '.join(cfg.services)} stopped; tests needing services will skip "
+                  "unless configured in your environment.")
+
+        env = dict(urls)
+        for key, value in cfg.env.items():
+            missing = set(SERVICE_REF.findall(value)) - urls.keys()
+            if missing:
+                if in_ci():
+                    raise KitError(f"[ci.env] {key} references unconfigured services: {', '.join(sorted(missing))}")
+                continue
+            env[key] = SERVICE_REF.sub(lambda match: urls[match[1]], value)
+        previous = {key: os.environ.get(key) for key in env}
+        try:
+            os.environ.update(env)
+            yield
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
+def _steps(root: Path, cfg: config.KitToml) -> dict:
+    if cfg.language == "rust":
+        steps = {
+            "fmt": ("Check Rust formatting", lambda: run(["cargo", "fmt", "--all", "--check"], root)),
+            "clippy": ("Lint all Rust targets with Clippy", lambda: run(
+                ["cargo", "clippy", *DEPENDENCY_FLAGS, "--all-targets", "--", "-D", "warnings"], root)),
+            "test": ("Run Rust tests with every feature", lambda: run(
+                ["cargo", "test", *DEPENDENCY_FLAGS], root)),
+            "doc": ("Build Rust API docs with warnings denied", lambda: run(
+                ["cargo", "doc", *DEPENDENCY_FLAGS, "--no-deps"], root, env={"RUSTDOCFLAGS": "-D warnings"})),
+            "msrv": ("Build with the manifest's minimum Rust version", lambda: _rust_msrv(root)),
+            "deny": ("Check Rust advisories, licenses, bans and sources", lambda: run(
+                [pinned_tool("cargo-deny"), "check", "advisories", "licenses", "bans", "sources"], root)),
+            "semver": ("Report the required version bump", lambda: _semver(root)),
+            "examples": ("Build Rust examples and run the configured ones", lambda: _rust_examples(root, cfg)),
+            "machete": ("Check for unused Rust dependencies (opt-in)", lambda: run(
+                [pinned_tool("cargo-machete")], root)),
+        }
+    else:
+        steps = {
+            "gofmt": ("Check Go formatting outside vendor", lambda: _gofmt(root)),
+            "vet": ("Check Go code with go vet", lambda: run(["go", "vet", "./..."], root)),
+            "tidy": ("Check that go.mod and go.sum are tidy", lambda: run(["go", "mod", "tidy", "-diff"], root)),
+            "test": ("Run Go tests with the race detector", lambda: run(["go", "test", "-race", "./..."], root)),
+            "minimum": ("Vet and test with the exact minimum Go version", lambda: _go_minimum(root)),
+            "staticcheck": ("Lint Go code with Staticcheck", lambda: _go_tool(STATICCHECK, root, "./...")),
+            "govulncheck": ("Check Go dependencies for reachable vulnerabilities", lambda: _go_tool(
+                GOVULNCHECK, root, "./...")),
+            "semver": ("Report the required version bump", lambda: _semver(root)),
+            "examples": ("Build Go examples under examples/", lambda: _go_examples(root)),
+        }
+    steps["oss-check"] = ("Check package standards", lambda: _oss(root))
+    steps["readme"] = ("Check the generated README sections", lambda: _readme(root, cfg))
+    if cfg.is_port:
+        steps["parity"] = ("Check PHP parity fixtures", lambda: _parity(root))
+    return steps
+
+
+def main(root: Path, steps: list[str], list_only: bool) -> int:
+    cfg = config.load(root)
+    available = _steps(root, cfg)
+    if unknown := (set(steps) | cfg.skip.keys()) - available.keys():
+        raise KitError(f"unknown CI steps for this package: {', '.join(sorted(unknown))}; see kit ci --list")
+    if list_only:
+        for name, (description, _) in available.items():
+            print(f"{name:<12} {description}")
+        return 0
+    selected = list(dict.fromkeys(steps)) if steps else [name for name in available if name != "machete"]
+    results = []
+    with _environment(root, cfg):
+        for name in selected:
+            start = time.monotonic()
+            heading(name)
+            state, reason = "PASS", ""
+            try:
+                if name in cfg.skip:
+                    raise SkipStep(cfg.skip[name])
+                available[name][1]()
+            except SkipStep as error:
+                state, reason = "SKIP", str(error)
+            except (KitError, OSError, ValueError, tarfile.TarError) as error:
+                state, reason = "FAIL", str(error)
+            finally:
+                end_heading()
+            if reason:
+                print(f"{state}: {reason}")
+            results.append((name, state, time.monotonic() - start, reason))
+    print("\nCI summary")
+    for name, state, elapsed, reason in results:
+        detail = f" — {reason.splitlines()[0]}" if reason else ""
+        print(f"  {state:<4}  {name:<12} {elapsed:7.2f}s{detail}")
+    return int(any(state == "FAIL" for _, state, _, _ in results))

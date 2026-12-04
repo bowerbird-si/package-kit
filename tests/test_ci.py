@@ -1,0 +1,134 @@
+import contextlib
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from argparse import Namespace
+from pathlib import Path
+from unittest.mock import patch
+
+from kit import ci, new
+from kit.util import KitError, git
+
+
+class GeneratedTestCase(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name)
+        quiet = contextlib.redirect_stdout(io.StringIO())
+        self.enterContext(quiet)
+        self.enterContext(patch.dict(os.environ, {"CI": "", "GITHUB_EVENT_NAME": "", "GITHUB_ACTIONS": ""}))
+
+    def generate(self, language="go", kind="original"):
+        root = self.scratch / language
+        args = Namespace(
+            name=f"laravel-{language}-demo", lang=language, kind=kind,
+            upstream="mews/captcha@3.5.1" if kind == "port" else None,
+            slug=None, description="A sample package.", dir=str(root),
+            security_sensitive=False, no_laravel=False,
+        )
+        with patch.object(new, "packagist", return_value={"commit": "a" * 40, "license": "MIT"}):
+            self.assertEqual(new.main(args), 0)
+        return root
+
+    def commit(self, root, message):
+        git(["add", "-A"], root)
+        with patch.dict(os.environ, {
+            "GIT_AUTHOR_NAME": "Bowerbird SI", "GIT_COMMITTER_NAME": "Bowerbird SI",
+            "GIT_AUTHOR_EMAIL": "unused", "GIT_COMMITTER_EMAIL": "unused",
+        }):
+            git(["commit", "-qm", message], root)
+
+
+class CITests(GeneratedTestCase):
+    def test_list_rust_port_and_go_original(self):
+        for language, kind, expected, absent in [
+            ("rust", "port", ["clippy", "msrv", "deny", "parity"], ["gofmt", "minimum"]),
+            ("go", "original", ["gofmt", "minimum", "staticcheck"], ["clippy", "parity"]),
+        ]:
+            with self.subTest(language=language):
+                root = self.generate(language, kind)
+                with patch.object(ci, "run") as run, contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(ci.main(root, [], list_only=True), 0)
+                names = [line.split()[0] for line in output.getvalue().splitlines()]
+                self.assertTrue(set(expected + ["readme", "oss-check"]) <= set(names))
+                self.assertTrue(set(absent).isdisjoint(names))
+                run.assert_not_called()
+
+    def test_skip_reason_and_continue_after_failure(self):
+        root = self.generate()
+        config = root / "kit.toml"
+        with config.open("a") as file:
+            file.write('vet = "This test covers explicit project skips."\n')
+        with patch.object(ci, "_gofmt", side_effect=KitError("formatting failed")), \
+             patch.object(ci, "_go_examples") as examples, \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(ci.main(root, ["gofmt", "vet", "examples"], list_only=False), 1)
+        examples.assert_called_once_with(root)
+        self.assertIn("SKIP: This test covers explicit project skips.", output.getvalue())
+        self.assertIn("FAIL  gofmt", output.getvalue())
+        self.assertIn("PASS  examples", output.getvalue())
+
+    def test_unknown_skip_is_rejected(self):
+        root = self.generate()
+        with (root / "kit.toml").open("a") as file:
+            file.write('typo = "This name should be rejected."\n')
+        with self.assertRaisesRegex(KitError, "unknown CI steps.*typo"):
+            ci.main(root, [], list_only=True)
+
+    def test_event_range_for_push_and_pr(self):
+        event = self.scratch / "event.json"
+        start, end = "a" * 40, "b" * 40
+        cases = [
+            ("push", {"before": start, "after": end}, f"{start}..{end}"),
+            ("push", {"before": "0" * 40, "after": end}, None),
+            ("pull_request", {"pull_request": {"base": {"sha": start}, "head": {"sha": end}}}, f"{start}..{end}"),
+            ("workflow_dispatch", {}, None),
+        ]
+        for name, payload, expected in cases:
+            with self.subTest(event=name, payload=payload):
+                event.write_text(json.dumps(payload))
+                with patch.dict(os.environ, {"GITHUB_EVENT_PATH": str(event), "GITHUB_EVENT_NAME": name}):
+                    self.assertEqual(ci.event_range(), expected)
+
+    def test_service_url_and_cleanup_after_failed_step(self):
+        root = self.generate()
+        cfg = root / "kit.toml"
+        cfg.write_text(cfg.read_text().replace('services = []', 'services = ["redis"]')
+                       .replace('[ci.env]', '[ci.env]\nTEST_URL = "{redis_url}/1"'))
+
+        def command(args, _root, **kwargs):
+            stdout = {"run": "container-id\n", "port": "127.0.0.1:32888\n"}.get(args[1], "")
+            return subprocess.CompletedProcess(args, 0, stdout, "")
+
+        def failing_test(_root):
+            self.assertEqual(os.environ["redis_url"], "redis://127.0.0.1:32888")
+            self.assertEqual(os.environ["TEST_URL"], "redis://127.0.0.1:32888/1")
+            raise KitError("the check failed")
+
+        with patch.dict(os.environ, {"CI": "true"}), \
+             patch.object(ci, "run", side_effect=command) as run, \
+             patch.object(ci, "_go_examples", side_effect=failing_test):
+            self.assertEqual(ci.main(root, ["examples"], list_only=False), 1)
+        calls = [call.args[0] for call in run.call_args_list]
+        self.assertIn("@sha256:", calls[0][-1])
+        self.assertEqual(calls[-1], ["docker", "rm", "-f", "container-id"])
+        self.assertNotIn("TEST_URL", os.environ)
+
+    def test_gorelease_reports_zero_major_breaks_without_failing(self):
+        root = self.generate()
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v0.1.0"], root)
+        report = "# example.test/mod\n## incompatible changes\nExample: removed\n"
+        with patch.object(ci, "_go_tool", return_value=subprocess.CompletedProcess([], 0, report, "")):
+            self.assertEqual(ci.required_bump(root), "minor")
+
+    def test_unavailable_semver_report_is_advisory_only_on_prs(self):
+        root = self.generate()
+        with patch.object(ci, "required_bump", side_effect=KitError("baseline unavailable")):
+            with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}):
+                self.assertEqual(ci.main(root, ["semver"], list_only=False), 0)
+            self.assertEqual(ci.main(root, ["semver"], list_only=False), 1)

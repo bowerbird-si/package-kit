@@ -1,0 +1,385 @@
+"""Prepare the package version, changelog and tag plan."""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+import shlex
+import tomllib
+from collections import defaultdict
+from pathlib import Path
+
+from . import ci, config, oss_check
+from .util import KitError, git, run
+
+GROUPS = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
+HEADLINE = re.compile(r"([a-z][a-z-]*)(?:\(([^\n()]+)\))?(!)?: (.+)")
+BREAKING_FOOTER = re.compile(r"(?m)^(?:BREAKING CHANGE|BREAKING-CHANGE):[ \t]+\S")
+UNRELEASED = re.compile(r"(?ms)^## \[Unreleased\][ \t]*\n(.*?)(?=^## |\Z)")
+DEPENDENCIES = {"dependencies", "dev-dependencies", "build-dependencies",
+                "dev_dependencies", "build_dependencies"}
+
+
+def _version(value: str) -> tuple[int, int, int]:
+    if not isinstance(value, str) or not (match := ci.STABLE_VERSION.fullmatch(value)):
+        raise KitError(f"expected a version in X.Y.Z form, got {value!r}")
+    return tuple(map(int, match.groups()))
+
+
+def bump_version(base: str, bump: str) -> str:
+    major, minor, patch = _version(base)
+    if bump == "major":
+        return f"{major + 1}.0.0"
+    if bump == "minor":
+        return f"{major}.{minor + 1}.0"
+    return f"{major}.{minor}.{patch + 1}"
+
+
+def _commit_bump(base: str, breaking: bool, feature: bool) -> str:
+    major, _, _ = _version(base)
+    if breaking:
+        return "major" if major else "minor"
+    return "minor" if major and feature else "patch"
+
+
+def _draft(root: Path, tag: str | None) -> tuple[dict[str, list[str]], bool, bool]:
+    groups = defaultdict(list)
+    breaking = feature = False
+    if not git(["rev-parse", "--verify", "HEAD"], root, check=False):
+        return groups, breaking, feature
+    args = ["log", "-z", "--format=%B"]
+    if tag:
+        args.append(f"{tag}..HEAD")
+    for message in git(args, root).split("\0"):
+        subject, _, body = message.strip().partition("\n")
+        header = HEADLINE.fullmatch(subject)
+        is_breaking = bool((header and header[3]) or BREAKING_FOOTER.search(body))
+        if not header and not is_breaking:
+            continue
+        kind, scope, _, description = header.groups() if header else ("", "", "", subject)
+        breaking |= is_breaking
+        feature |= kind == "feat"
+        if kind in {"security", "sec"} or scope == "security":
+            group = "Security"
+        elif kind in {"deprecate", "deprecated"}:
+            group = "Deprecated"
+        elif kind in {"remove", "removed"}:
+            group = "Removed"
+        elif kind == "feat":
+            group = "Added"
+        elif kind == "fix":
+            group = "Fixed"
+        elif is_breaking or kind in {"perf", "refactor", "revert"}:
+            group = "Changed"
+        else:
+            continue
+        entry = "- " + ("**Breaking:** " if is_breaking else "") + description
+        if entry not in groups[group]:
+            groups[group].append(entry)
+    return groups, breaking, feature
+
+
+def _changelog_body(existing: str, draft: dict[str, list[str]]) -> str:
+    head, *sections = re.split(r"(?m)(?=^### )", existing)
+    known = {}
+    other = []
+    for section in sections:
+        title, _, body = section.partition("\n")
+        group = title[4:].strip()
+        if group in GROUPS:
+            known[group] = "\n\n".join(filter(None, (known.get(group), body.strip())))
+        else:
+            other.append(section.strip())
+    result = [head.strip()] if head.strip() else []
+    for group in GROUPS:
+        body = known.get(group, "")
+        new_entries = [entry for entry in draft.get(group, []) if entry not in body.splitlines()]
+        if body or new_entries:
+            content = "\n".join(filter(None, (body, "\n".join(new_entries))))
+            result.append(f"### {group}\n\n{content}")
+    return "\n\n".join(result + other)
+
+
+def _changelog(original: str, target: str, draft: dict[str, list[str]]) -> tuple[str, str]:
+    if re.search(rf"(?m)^## \[{re.escape(target)}\](?:[ \t]|$)", original):
+        raise KitError(f"CHANGELOG.md already has a section for {target}")
+    unreleased = UNRELEASED.search(original)
+    if unreleased:
+        before, after = original[:unreleased.start()], original[unreleased.end():]
+    else:
+        section = re.search(r"(?m)^## ", original)
+        start = section.start() if section else len(original)
+        before, after = original[:start], original[start:]
+    body = _changelog_body(unreleased[1] if unreleased else "", draft)
+    entry = f"## [{target}] - {dt.date.today().isoformat()}"
+    if body:
+        entry += "\n\n" + body
+    updated = before.rstrip() + "\n\n## [Unreleased]\n\n" + entry + "\n"
+    if after:
+        updated += "\n" + after.lstrip("\n")
+    return entry, updated
+
+
+# tomllib validates the manifest. These tokens locate values for edits that
+# preserve comments, quoted keys and Cargo's table and inline dependency forms.
+STRING = (r'"{3}(?:\\[\s\S]|"(?!"")|[^"\\])*?"{3,5}(?!")|'
+          r"\x27{3}[\s\S]*?\x27{3,5}(?!\x27)|"
+          r'"(?:\\.|[^"\\])*"|\x27[^\x27]*\x27')
+TOKEN = re.compile(STRING + r"|\#[^\n]*|[\[\]{}=.,\n]|[^\s\[\]{}=.,#\"']+")
+
+
+def _manifest_spans(contents: str) -> tuple[dict, dict, dict]:
+    """Offsets for values, inline table endings, and assignment keys."""
+    tokens = [match for match in TOKEN.finditer(contents) if not match[0].startswith("#")]
+    values, inline_ends, assignments = {}, {}, {}
+    cursor = 0
+
+    def token():
+        return tokens[cursor][0] if cursor < len(tokens) else ""
+
+    def key_path():
+        nonlocal cursor
+        parts = []
+        while token():
+            key = token()
+            if key.startswith(("'", '"')):
+                key = tomllib.loads(f"{key} = 0").popitem()[0]
+            parts.append(key)
+            cursor += 1
+            if token() != ".":
+                break
+            cursor += 1
+        return tuple(parts)
+
+    def value(path):
+        nonlocal cursor
+        start = tokens[cursor].start()
+        if token() == "{":
+            cursor += 1
+            while token() and token() != "}":
+                child = key_path()
+                cursor += 1  # =
+                value(path + child)
+                if token() == ",":
+                    cursor += 1
+            inline_ends[path] = tokens[cursor].start()
+            cursor += 1
+        else:
+            depth = 0
+            while token():
+                item = token()
+                if depth == 0 and item in {",", "}", "\n"}:
+                    break
+                if item == "[":
+                    depth += 1
+                elif item == "]":
+                    depth -= 1
+                cursor += 1
+        values[path] = (start, tokens[cursor - 1].end())
+
+    table = ()
+    while token():
+        if token() == "[":
+            cursor += 1
+            array_table = token() == "["
+            if array_table:
+                cursor += 1
+            table = key_path()
+            if array_table:
+                # Array tables in manifests are unrelated to package versions.
+                table = (None, *table)
+            while token() and token() != "\n":
+                cursor += 1
+        elif token() == "\n":
+            cursor += 1
+        else:
+            start = tokens[cursor].start()
+            field = key_path()
+            equals = tokens[cursor].start()
+            cursor += 1
+            path = table + field
+            value(path)
+            assignments[path] = (start, equals)
+    return values, inline_ends, assignments
+
+
+def _update_manifest(contents: str, edits: dict[tuple[str, ...], tuple], version: str) -> str:
+    spans, inline_ends, assignments = _manifest_spans(contents)
+    replacements = []
+    quoted = f'"{version}"'
+    for field, where in edits.items():
+        if field in spans:
+            start, end = spans[field]
+            replacements.append((start, end, quoted))
+        elif (parent := field[:-1]) in inline_ends:
+            start = inline_ends[parent]
+            while contents[start - 1] in " \t":
+                start -= 1
+            replacements.append((start, start, f", version = {quoted}"))
+        elif where in assignments:
+            start, equals = assignments[where]
+            key = contents[start:equals].rstrip()
+            dot = key.rfind(".")
+            sibling = key[:dot + 1] + "version"
+            # Insert before the path assignment so its trailing comment stays intact.
+            replacements.append((start, start, f"{sibling} = {quoted}\n"))
+        else:
+            raise KitError(f"cannot update Cargo manifest field {'.'.join(field)}")
+    for start, end, replacement in sorted(replacements, reverse=True):
+        contents = contents[:start] + replacement + contents[end:]
+    updated = tomllib.loads(contents)
+    for field in edits:
+        value = updated
+        for key in field:
+            value = value[key]
+        if value != version:
+            raise KitError(f"could not rewrite Cargo manifest field {'.'.join(field)}")
+    return contents
+
+
+def _dependency_tables(manifest: dict):
+    parents = [((), manifest), (("workspace",), manifest.get("workspace", {}))]
+    parents.extend((("target", name), target) for name, target in manifest.get("target", {}).items())
+    for prefix, parent in parents:
+        for name, table in parent.items():
+            if name in DEPENDENCIES:
+                yield (*prefix, name), table
+
+
+def _rust_files(root: Path, target: str) -> dict[Path, str]:
+    top, members = oss_check.cargo_manifests(root)
+    top_path = root / "Cargo.toml"
+    local_names = {manifest["package"]["name"] for _, manifest in members}
+    local_paths = {path.parent.resolve() for path, _ in members}
+    updates = {}
+    for path, manifest in dict([(top_path, top), *members]).items():
+        edits = {}
+        if isinstance(manifest.get("workspace", {}).get("package", {}).get("version"), str):
+            edits["workspace", "package", "version"] = ()
+        if isinstance(manifest.get("package", {}).get("version"), str):
+            edits["package", "version"] = ()
+        for table_path, dependencies in _dependency_tables(manifest):
+            for name, dep in dependencies.items():
+                key = (*table_path, name)
+                if isinstance(dep, str):
+                    if name in local_names:
+                        edits[key] = ()
+                    continue
+                if dep.get("workspace") or dep.get("package", name) not in local_names or "git" in dep:
+                    continue
+                dep_path = dep.get("path")
+                if dep_path and (path.parent / dep_path).resolve() not in local_paths:
+                    continue
+                edits[(*key, "version")] = (*key, "path")
+        if edits:
+            original = path.read_text()
+            updated = _update_manifest(original, edits, target)
+            if updated != original:
+                updates[path] = updated
+    return updates
+
+
+def _write_release(root: Path, updates: dict[Path, str], changelog: Path, text: str) -> None:
+    lock = root / "Cargo.lock"
+    originals = {path: path.read_bytes() for path in updates}
+    if changelog.is_file():
+        originals[changelog] = changelog.read_bytes()
+    refresh_lock = bool(updates) and lock.is_file()
+    if refresh_lock:
+        originals[lock] = lock.read_bytes()
+    writing_changelog = False
+    try:
+        for path, contents in updates.items():
+            path.write_text(contents)
+        if refresh_lock:
+            run(["cargo", "update", "--workspace"], root)
+        writing_changelog = True
+        changelog.write_text(text)
+    except (OSError, KitError, KeyboardInterrupt):
+        for path, contents in originals.items():
+            path.write_bytes(contents)
+        if writing_changelog and changelog not in originals:
+            changelog.unlink(missing_ok=True)
+        raise
+
+
+def main(root: Path, apply: bool, target: str | None) -> int:
+    try:
+        return _release(root, apply, target)
+    except (OSError, ValueError, KeyError) as error:
+        raise KitError(f"kit release: {error}") from error
+
+
+def _release(root: Path, apply: bool, target: str | None) -> int:
+    cfg = config.load(root)
+    if target is not None:
+        _version(target)
+
+    modules = ci.go_modules(root) if cfg.language == "go" else []
+    if cfg.language == "go":
+        if not modules:
+            raise KitError("no go.mod files found")
+        prefixes = [ci.go_tag_prefix(root, module) for module in modules]
+        tags = [(tag, tag[len(prefix) + 1:]) for prefix in dict.fromkeys(prefixes)
+                if (tag := ci.latest_tag(root, prefix))]
+        tag, base = max(tags, key=lambda pair: _version(pair[1]), default=(None, None))
+        initial = "0.1.0"
+    else:
+        tag = ci.latest_tag(root)
+        base = tag[1:] if tag else None
+        top, members = oss_check.cargo_manifests(root)
+        initial = top.get("workspace", {}).get("package", {}).get("version")
+        if initial is None and members:
+            initial = oss_check._field(members[0][1], top, "version")
+
+    changelog = root / "CHANGELOG.md"
+    original = changelog.read_text() if changelog.is_file() else "# Changelog\n\n## [Unreleased]\n"
+    unreleased = UNRELEASED.search(original)
+    draft, breaking, feature = _draft(root, tag)
+    breaking |= bool(unreleased and re.search(r"(?m)^\s*[-*] \*\*Breaking:\*\*", unreleased[1]))
+    api_bump = ci.required_bump(root)
+    if not base and api_bump and cfg.language == "rust":
+        base = max(ci.rust_registry_baselines(root).values(), key=_version, default=None)
+    if base:
+        bump = max(_commit_bump(base, breaking, feature), api_bump, key=ci.BUMP_ORDER.__getitem__)
+        minimum = bump_version(base, bump)
+        breaking |= api_bump == ("minor" if _version(base)[0] == 0 else "major")
+    else:
+        _version(initial)
+        minimum = initial
+    proposed = target or minimum
+    if _version(proposed) < _version(minimum):
+        raise KitError(f"version {proposed} is below the required {minimum}")
+
+    entry, contents = _changelog(original, proposed, draft)
+    updates = _rust_files(root, proposed) if cfg.language == "rust" else {}
+    print(f"Release v{proposed}" + (f" (from v{base})" if base else " (first release)"))
+    print("\n" + entry)
+    if breaking:
+        print("\nAdd a migration note with before and after examples.")
+
+    print("\nFiles to update")
+    print("  CHANGELOG.md")
+    for path in updates:
+        print(f"  {path.relative_to(root)} (package versions and inter-crate dependencies)")
+    if updates and (root / "Cargo.lock").is_file():
+        print("  Cargo.lock (workspace package versions)")
+
+    if modules:
+        print("\nGo module tags")
+        for module, prefix in zip(modules, prefixes):
+            print(f"  {(module / 'go.mod').relative_to(root)} → {prefix}v{proposed}")
+        if (major := _version(proposed)[0]) >= 2:
+            incorrect = [module for module in modules
+                         if not oss_check.go_module(module).strip('"').endswith(f"/v{major}")]
+            if incorrect:
+                print(f"  Update module paths and imports to /v{major} before tagging.")
+    print("\nAfter merge, run these on the release commit")
+    tag_prefixes = dict.fromkeys(prefixes) if modules else ("",)
+    for prefix in tag_prefixes:
+        release_tag = shlex.quote(f"{prefix}v{proposed}")
+        print(f"  git tag -a {release_tag} -m {release_tag}")
+    if apply:
+        _write_release(root, updates, changelog, contents)
+        print("\nApplied the release plan.")
+    return 0
