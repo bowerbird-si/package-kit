@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import json
 import re
 import shutil
 import tomllib
@@ -23,6 +24,22 @@ ADOPT_FILES = (
 )
 SKILLS_LINK = ".claude/skills"
 SKILLS_TARGET = "../.agents/skills"
+
+
+def _attribution_off(root: Path) -> None:
+    """Claude Code's commit and PR attribution off, keeping any other settings in the file."""
+    path = root / ".claude" / "settings.json"
+    try:
+        data = json.loads(path.read_text()) if path.is_file() else {}
+    except ValueError as error:
+        raise KitError(f".claude/settings.json is not valid JSON: {error}") from error
+    if not isinstance(data, dict):
+        raise KitError(".claude/settings.json must hold a JSON object")
+    if data.get("attribution") == {"commit": "", "pr": ""}:
+        return
+    data["attribution"] = {"commit": "", "pr": ""}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n")
 
 
 def _exists(path: Path) -> bool:
@@ -107,6 +124,7 @@ def _upgrade(root: Path) -> int:
     _write_template(root, "scripts/kit", {})
     _write_template(root, "CLAUDE.md", {})
     _ensure_skill_link(root)
+    _attribution_off(root)
     print(f"Updated the kit from v{cfg.kit_version} to v{version} ({commit[:12]}).")
     _print_changelog(cfg.kit_version, version)
     print("\nRun scripts/kit ci and commit as:")
@@ -153,6 +171,7 @@ def _adopt(root: Path, args) -> int:
         skipped.append(SKILLS_LINK)
     else:
         _ensure_skill_link(root)
+    _attribution_off(root)
 
     if skipped:
         print("Skipped existing paths:\n  " + "\n  ".join(skipped))

@@ -333,23 +333,9 @@ def _parity(root: Path) -> None:
     relative = Path(contract.fixture_path)
     if not relative.parts or relative.is_absolute() or ".." in relative.parts:
         raise KitError("[fixtures] path must be a directory inside the package")
-    # Sync into a scratch package through the same code used by kit parity sync.
-    with tempfile.TemporaryDirectory() as tmp:
-        expected_root = Path(tmp)
-        shutil.copyfile(contract.path, expected_root / "parity.toml")
-        (expected_root / relative).parent.mkdir(parents=True, exist_ok=True)
-        parity.sync(parity.load(expected_root))
-        expected = _fixture_files(expected_root / relative)
-        actual = _fixture_files(root / relative)
-        changed = expected.keys() ^ actual.keys()
-        for name in expected.keys() & actual.keys():
-            lhs, rhs = expected[name], actual[name]
-            if ((root / relative / name).is_symlink() or (lhs is None) != (rhs is None)
-                    or (lhs is not None and rhs is not None and lhs.read_bytes() != rhs.read_bytes())):
-                changed.add(name)
-        if changed:
-            raise KitError("shared fixtures differ from the pinned owner; run scripts/kit parity sync:\n"
-                           + "\n".join(str(path) for path in sorted(changed)))
+    problems = parity.follower_check(contract)
+    if problems:
+        raise KitError("the shared fixtures don't match the pinned owner:\n" + "\n".join(problems))
     print("✓ shared fixtures match the pinned owner")
 
 
