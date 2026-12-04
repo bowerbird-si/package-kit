@@ -5,6 +5,10 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Two runs fetching the docs site's validator at the same time no longer fail with "Directory not empty".
+
 ## [0.1.6] - 2026-12-04
 
 ### Fixed

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,9 +32,16 @@ def fetch_docs(repo: str, sha: str, network: bool) -> Path:
         git(["init", "-q"], tmp)
         git(["fetch", "-q", "--depth", "1", f"https://github.com/{repo}", sha], tmp)
         git(["checkout", "-q", "FETCH_HEAD"], tmp)
-        tmp.rename(target)
     except (KitError, OSError) as error:
+        shutil.rmtree(tmp, ignore_errors=True)
         raise KitError(f"could not fetch the docs site's validator: {error}") from error
+    try:
+        tmp.rename(target)
+    except OSError:
+        # Another run fetched the same commit first: use its copy.
+        shutil.rmtree(tmp, ignore_errors=True)
+        if not (target / "scripts" / "sync.py").is_file():
+            raise KitError(f"could not fetch the docs site's validator into {target}") from None
     return target
 
 
