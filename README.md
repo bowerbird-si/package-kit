@@ -96,6 +96,25 @@ baseline = "php conformance/bench/run.php"
 | [`triage-contributions`](skills/triage-contributions/SKILL.md) | Handle outside issues and pull requests |
 | [`upstream-contribution`](skills/upstream-contribution/SKILL.md) | Report or fix gaps in the framework or the PHP package |
 
+## The central daily run
+
+This is the only scheduled job for the packages. It checks each public package that has a
+`kit.toml`. It tests framework head, latest and lowest, scans dependencies for advisories
+and measures how far the package is behind the kit.
+
+Each package runs in its own job with read-only access and no secrets. A separate job reads
+the JSON results and manages grouped issues in this repository. The reporting job runs only
+kit code.
+
+Run a package locally and preview the issue plan:
+
+```sh
+mkdir -p /tmp/results
+bin/kit fleet run "bowerbird-si/<repo>" --out /tmp/r.json
+cp /tmp/r.json /tmp/results/result.json
+bin/kit fleet report /tmp/results --dry-run
+```
+
 ## Licence
 
 MIT. Copyright (c) 2026 Bowerbird SI. Community packages, not affiliated with Laravel.

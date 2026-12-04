@@ -1,0 +1,206 @@
+import copy
+import datetime as dt
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from kit import fleet
+
+
+HEAD = "a" * 40
+OTHER = "b" * 40
+CAPTCHA = "bowerbird-si/laravel-rust-captcha"
+FORMAT = "bowerbird-si/laravel-rust-format"
+
+
+def result(repo=CAPTCHA):
+    cases = []
+    for name in ("head", "latest", "lowest", "advisories"):
+        ref = {"head": HEAD, "latest": "0.2.1", "lowest": "0.2.0", "advisories": ""}[name]
+        cases.append({"case": name, "status": "pass", "framework_ref": ref, "resolved": ref,
+                      "log_tail": "", "duration": 0.1, "advisories": []})
+    return {"schema": 1, "repo": repo, "language": "rust", "cases": cases,
+            "kit_lag": None, "lag_error": False}
+
+
+class ResultTests(unittest.TestCase):
+    def test_strict_schema(self):
+        for key, value in (("schema", True), ("repo", "other-org/anything"), ("cases", []),
+                           ("language", "shell"), ("unexpected", True)):
+            with self.subTest(key=key):
+                data = result()
+                data[key] = value
+                with self.assertRaises(ValueError):
+                    fleet.validate_result(data)
+        for key, value in (("log_tail", []), ("duration", float("nan")), ("case", "latest"),
+                           ("framework_ref", "branch"), ("advisories", ["unknown-id"])):
+            with self.subTest(key=key):
+                data = result()
+                data["cases"][0][key] = value
+                with self.assertRaises(ValueError):
+                    fleet.validate_result(data)
+
+    def test_truncates_strings_and_rejects_large_files(self):
+        data = result()
+        data["cases"][0]["log_tail"] = "x" * (fleet.MAX_LOG + 200)
+        data["cases"][0]["resolved"] = "y" * 1000
+        actual = fleet.validate_result(data)
+        self.assertEqual(len(actual["cases"][0]["log_tail"]), fleet.MAX_LOG)
+        self.assertEqual(len(actual["cases"][0]["resolved"]), 256)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "result.json"
+            path.write_bytes(b" " * (fleet.MAX_RESULT + 1))
+            self.assertEqual(fleet.load_results(path.parent)[0], [])
+            self.assertIn("size limit", fleet.load_results(path.parent)[1][0])
+            path.write_text('{"schema": 1, "schema": 1}')
+            self.assertIn("duplicate JSON key", fleet.load_results(path.parent)[1][0])
+
+    def test_checks_artifact_identity_and_missing_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifact = root / "fleet-laravel-rust-captcha"
+            artifact.mkdir()
+            path = artifact / "result.json"
+            expected = {CAPTCHA: {"language": "rust"}, FORMAT: {"language": "rust"}}
+            path.write_text(json.dumps(result(FORMAT)))
+            cases, errors = fleet.load_results(root, expected)
+            self.assertEqual(cases, [])
+            self.assertEqual(len(errors), 2)
+            self.assertIn("does not match", errors[0])
+            path.write_text(json.dumps(result()))
+            cases, errors = fleet.load_results(root, expected)
+            self.assertEqual([case["repo"] for case in cases], [CAPTCHA])
+            self.assertEqual(len(errors), 1)
+
+
+class ResolutionTests(unittest.TestCase):
+    def test_cargo_head_is_selected_from_the_framework_remote(self):
+        metadata = {"packages": [
+            {"name": "unrelated", "version": "0.1.0", "source": None},
+            {"name": "laravel-rust", "version": "0.2.0",
+             "source": f"git+{fleet.RUST_FRAMEWORK}?rev={HEAD}#{HEAD}"},
+        ]}
+        self.assertEqual(fleet.cargo_resolution(metadata, HEAD, head=True), (True, HEAD))
+        self.assertEqual(fleet.cargo_resolution(metadata, OTHER, head=True), (False, HEAD))
+        fork = copy.deepcopy(metadata)
+        fork["packages"][1]["source"] = f"git+https://github.com/other/framework#{HEAD}"
+        self.assertEqual(fleet.cargo_resolution(fork, HEAD, head=True), (False, HEAD))
+        metadata["packages"][1]["source"] = "registry+https://github.com/rust-lang/crates.io-index"
+        self.assertEqual(fleet.cargo_resolution(metadata, HEAD, head=True), (False, "0.2.0"))
+        self.assertEqual(fleet.cargo_resolution(metadata, "0.2.0", head=False), (True, "0.2.0"))
+
+    def test_go_head_pseudo_version_and_replacement(self):
+        version = f"v0.2.1-0.20261204123456-{HEAD[:12]}"
+        module = {"Path": "go.laravel.com", "Version": version}
+        self.assertEqual(fleet.go_resolution(module, HEAD, head=True), (True, version))
+        self.assertEqual(fleet.go_resolution(module, OTHER, head=True), (False, version))
+        replaced = {**module, "Replace": {"Path": "../local"}}
+        self.assertEqual(fleet.go_resolution(replaced, HEAD, head=True), (False, version))
+        self.assertEqual(fleet.go_resolution({**module, "Version": "v0.2.0"}, HEAD, head=True),
+                         (False, "v0.2.0"))
+
+    def test_go_scanner_uses_the_package_toolchain(self):
+        package = Path("/package")
+        scratch = Path("/scratch")
+        env = {"GOBIN": "/scratch/bin", "PATH": "/usr/bin"}
+        case = fleet.Case("advisories")
+        toolchain = json.dumps({"GOVERSION": "go1.27.0", "GOROOT": "/go1.27.0"})
+        with patch.object(fleet, "command", side_effect=[toolchain, "", ""]) as run:
+            fleet.run_advisories(package, scratch, env, case, "go")
+        calls = run.call_args_list
+        self.assertEqual(calls[0].args[1], package)
+        self.assertEqual(calls[1].args[1], scratch)
+        self.assertEqual(calls[1].args[2]["GOTOOLCHAIN"], "go1.27.0+auto")
+        self.assertEqual(calls[2].args[0], ["/scratch/bin/govulncheck", "./..."])
+        self.assertEqual(calls[2].args[2]["GOTOOLCHAIN"], "local")
+        self.assertTrue(calls[2].args[2]["PATH"].startswith("/go1.27.0/bin:"))
+        self.assertEqual(case.status, "pass")
+
+    def test_stable_release_requirements(self):
+        for requirement, version, matches in (
+            ("0.2", "0.2.0", True), ("0.2", "0.3.0", False), ("0.0.2", "0.0.3", False),
+            (">=0.2.1, <0.3", "0.2.4", True), ("~1.2.3", "1.3.0", False),
+            ("1.*", "1.4.0", True), ("=1.2", "1.2.9", True), ("*", "0.2.0", True),
+        ):
+            with self.subTest(requirement=requirement, version=version):
+                self.assertEqual(fleet.requirement_matches(requirement, version), matches)
+
+
+class FakeApi:
+    def __init__(self, existing):
+        self.existing = existing
+        self.calls = []
+
+    def pages(self, path):
+        assert path == f"{fleet.ISSUES}?labels=fleet&state=open"
+        yield from self.existing
+
+    def request(self, path, *, method="GET", data=None, missing_ok=False):
+        self.calls.append((method, path, data))
+        return None
+
+
+class IssueTests(unittest.TestCase):
+    def test_grouping_and_stable_keys(self):
+        captcha, formatter = result(), result(FORMAT)
+        for report in (captcha, formatter):
+            report["cases"][0]["status"] = "fail"
+            report["cases"][3].update(status="fail", advisories=["RUSTSEC-2026-0001"])
+        captcha["cases"][2]["status"] = "fail"
+        formatter["cases"][1]["status"] = "fail"
+        grouped = fleet.group_problems([captcha, formatter])
+        self.assertEqual(set(grouped), {f"framework-head:rust:{HEAD}", "framework-latest:rust:0.2.1",
+                                        f"framework-lowest:{CAPTCHA}", "advisory:RUSTSEC-2026-0001"})
+        packages = {CAPTCHA, FORMAT}
+        self.assertEqual(grouped[f"framework-head:rust:{HEAD}"]["packages"].keys(), packages)
+        self.assertEqual(grouped["advisory:RUSTSEC-2026-0001"]["packages"].keys(), packages)
+        self.assertEqual(grouped, fleet.group_problems([formatter, captcha]))
+        captcha["cases"][0]["status"] = "unused-patch"
+        self.assertIn(f"unused-patch:{CAPTCHA}", fleet.group_problems([captcha]))
+
+    def test_sync_creates_updates_and_comments_before_closing(self):
+        entry = result()
+        entry["cases"][0]["status"] = "fail"
+        entry["cases"][1]["status"] = "fail"
+        grouped = fleet.group_problems([entry])
+        head = f"framework-head:rust:{HEAD}"
+        obsolete = f"framework-head:rust:{OTHER}"
+        existing = [{"number": 17, "body": f"<!-- fleet-key: {head} -->\nOld content."},
+                    {"number": 21, "body": f"<!-- fleet-key: {obsolete} -->"},
+                    {"number": 23, "body": "Issue with no fleet marker."}]
+        fake = FakeApi(existing)
+        actions = fleet.sync_issues(fake, grouped, complete=True)
+        self.assertEqual([item["action"] for item in actions], ["update", "create", "close"])
+        self.assertEqual([method for method, _, _ in fake.calls], ["GET", "POST", "PATCH", "POST", "POST", "PATCH"])
+        self.assertTrue(fake.calls[4][1].endswith("/21/comments"))
+        self.assertEqual(fake.calls[5][2], {"state": "closed"})
+        self.assertEqual([item["action"] for item in fleet.issue_plan(grouped, existing, complete=False)],
+                         ["create"])
+        current = [{"number": n, "body": fleet.issue_body(key, problem)}
+                   for n, (key, problem) in enumerate(grouped.items(), 1)]
+        self.assertEqual(fleet.issue_plan(grouped, current, complete=True), [])
+
+    def test_lag_thresholds(self):
+        today = dt.date(2026, 12, 4)
+        pin = {"kit_version": "0.1.0", "kit_commit": HEAD}
+        tags = {f"0.1.{index}": f"{index:040x}" for index in range(1, 4)}
+        for age, expected in ((90, False), (91, True)):
+            lag = fleet.lag_info(pin, tags, today - dt.timedelta(days=age), today)
+            self.assertEqual(lag["releases_behind"], 3)
+            self.assertEqual(fleet.lag_problem(lag), expected)
+        tags["0.1.4"] = OTHER
+        lag = fleet.lag_info(pin, tags, today, today)
+        self.assertTrue(fleet.lag_problem(lag))
+        current = {"kit_version": "0.1.4", "kit_commit": OTHER}
+        lag = fleet.lag_info(current, tags, today - dt.timedelta(days=100), today)
+        self.assertEqual(lag["days_behind"], 0)
+        self.assertFalse(fleet.lag_problem(lag))
+        entry = result()
+        entry["kit_lag"] = fleet.lag_info(pin, tags, None, today)
+        self.assertIn(f"kit-lag:{CAPTCHA}", fleet.group_problems([entry]))
+
+
+if __name__ == "__main__":
+    unittest.main()
