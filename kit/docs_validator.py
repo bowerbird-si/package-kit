@@ -61,7 +61,17 @@ def entry(root: Path, cfg: KitToml) -> str:
             based_on = [{"name": p.package, "url": p.url, "role": "The PHP package this port follows."}]
         except KitError:
             pass
+    if cfg.language == "rust" and (root / "Cargo.toml").is_file():
+        from . import oss_check
+        _, members = oss_check.cargo_manifests(root)
+        artifacts = [m["package"]["name"] for _, m in members if oss_check.publishable(m)]
+    elif (root / "go.mod").is_file():
+        from . import oss_check
+        artifacts = [oss_check.go_module(root)]
+    else:
+        artifacts = [cfg.name]
     fields = {"slug": cfg.slug, "name": cfg.name, "title": cfg.name, "summary": cfg.description or cfg.name,
+              "artifacts": artifacts or [cfg.name],
               "used_in_bowerbird": cfg.used_in_bowerbird, "trust_line": cfg.trust_line,
               "maintenance": cfg.maintenance}
     lines = ["[[package]]"] + [f"{k} = {_toml(v)}" for k, v in fields.items()]

@@ -20,6 +20,7 @@ assert opts["--ecosystem"] == "laravel-rust", opts
 assert entry["based_on"][0]["name"] == "mews/captcha", entry
 assert entry["trust_line"] is False and entry["slug"] == opts["--slug"], entry
 assert Path(opts["--kit-dir"], "kit", "parity.py").is_file(), opts
+assert entry["artifacts"] == ["laravel-rust-demo"], entry
 assert (root / "docs" / "index.md").is_file()
 print(json.dumps({"ok": False, "errors": ["docs/index.md: missing title", "docs/other.md: broken link"],
                   "pages": []}))
