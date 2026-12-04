@@ -64,7 +64,7 @@ FIXTURE_DIRS = ["**/fixtures/**", "**/expected/**", "**/cases/**", "testdata/**"
 REQUIRED_TOPICS = {"rust": {"laravel", "rust", "laravel-rust"}, "go": {"laravel", "go", "laravel-go"}}
 DOCS_REPO = "bowerbird-si/docs"
 # The docs site's validator, at a pinned commit, so a package that passes here publishes there.
-DOCS_PIN = "a8fab6e4fcebdba80ec9bc4dc0cac598531aee02"
+DOCS_PIN = "fa83006aa4542cae8dd8a7c9d3032fb20605654f"
 # Recognised coding-agent identities: whole words in a trailer's name, or the vendors' attribution addresses.
 # Human co-authors are kept, so ambiguous names (a person called Cody) are left to review, not flagged.
 AI_NAMES = r"\b(?:claude|anthropic|codex|openai|chatgpt|gpt-?\d[\w.-]*|copilot|gemini|grok|devin|aider|windsurf|" \
