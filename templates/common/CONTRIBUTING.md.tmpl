@@ -10,8 +10,9 @@ page adds what is specific to this package.
 
 ## AI-assisted contributions
 
-Pull requests written with AI coding agents are welcome, on the same bar as any other: the change has tests,
-`scripts/kit ci` passes, and the pull request says what you checked yourself.
+Pull requests written with AI coding agents are welcome, on the same bar as any other: a behaviour change
+includes a test, `scripts/kit ci` passes before merge, and the pull request says what you checked and what
+happened. A failing test on its own is welcome too.
 
 ## Run the checks
 
@@ -35,8 +36,9 @@ new cases there; take new fixtures here with `scripts/kit parity sync`.
 This package follows {{upstream_package}}, and PHP is the oracle:
 
 1. Add a case to `conformance/cases/` that shows PHP's behaviour.
-2. Regenerate the fixtures: `scripts/kit parity regenerate` (needs Docker for the pinned PHP image), or
-   leave that to CI, which regenerates them in the pinned image.
+2. Regenerate the fixtures with `scripts/kit parity regenerate` (it needs Docker for the pinned PHP image)
+   and commit them. CI regenerates them again to check the result. If you can't run Docker, open the pull
+   request with the case and ask a maintainer to help.
 3. Make the {{lang_name}} change and its tests; mark the ability in `parity.toml`.
 
 Never edit generated fixtures by hand. See [conformance/README.md](conformance/README.md).
@@ -47,5 +49,5 @@ Never edit generated fixtures by hand. See [conformance/README.md](conformance/R
 Conventional Commits (`fix: …`, `feat(config): …`, `feat!: …` for a breaking change). Describe what you
 changed and how you tested it. A breaking change also adds a **Breaking:** line to `CHANGELOG.md`.
 
-If this is your first contribution here, a maintainer approves the CI run before it starts. A maintainer
-reviews every pull request. If you aren't sure where to start, open an issue first.
+If your first CI run is waiting for approval, a maintainer will review it; you don't need to resubmit. A
+maintainer reviews every pull request. If you aren't sure where to start, open an issue first.

@@ -9,8 +9,13 @@ All notable changes to the package kit. The format follows
 
 - Every kind of contribution is welcome, AI-assisted ones included (`STANDARDS.md` §10). The README gets a
   Contributing section, `CONTRIBUTING.md` says so, and there's an open "Question or idea" issue template.
-- The no-AI-attribution check applies only to commits authored as the maintainers' identity. Outside
-  contributors' commits are never failed for how they were written.
+- The no-AI-attribution check applies only to commits whose Git author name is `Bowerbird SI`, and it
+  matches recognised coding-agent identities only, so human co-authors pass. Outside contributors'
+  commits are never failed for how they were written.
+
+**Upgrading an existing package:** `kit upgrade` adds the new "Question or idea" issue form. By hand, add
+the Contributing section to the README before Credits, and update `CONTRIBUTING.md`, `AGENTS.md` and the
+pull request template from this release's templates, keeping package-specific instructions.
 
 ## [0.1.0] - 2026-12-04
 

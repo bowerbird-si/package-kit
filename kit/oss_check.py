@@ -65,11 +65,14 @@ REQUIRED_TOPICS = {"rust": {"laravel", "rust", "laravel-rust"}, "go": {"laravel"
 DOCS_REPO = "bowerbird-si/docs"
 # The docs site's validator, at a pinned commit, so a package that passes here publishes there.
 DOCS_PIN = "5145f225a2718a0f755b9917c8329e4d61589ea0"
-AI_TOOLS = r"claude|anthropic|codex|openai|chatgpt|gpt-?\d|copilot|cursor|gemini|grok|devin|aider|windsurf|" \
-    r"codeium|tabnine|amazon q|jules|kiro|sourcegraph|cody"
-# A Co-authored-by trailer naming an AI tool or an AI vendor's address.
-AI_TRAILER_RE = re.compile(rf"^\s*co-authored-by:.*({AI_TOOLS})", re.I)
-GENERATED_WITH_RE = re.compile(rf"generated (with|by)\b.*({AI_TOOLS})", re.I)
+# Recognised coding-agent identities: whole words in a trailer's name, or the vendors' attribution addresses.
+# Human co-authors are kept, so ambiguous names (a person called Cody) are left to review, not flagged.
+AI_NAMES = r"\b(?:claude|anthropic|codex|openai|chatgpt|gpt-?\d[\w.-]*|copilot|gemini|grok|devin|aider|windsurf|" \
+    r"codeium|tabnine|amazon q developer|jules|kiro|cursor agent|cursoragent)\b"
+AI_ADDRESSES = r"@(?:anthropic\.com|openai\.com|cursor\.com|cognition\.ai|codeium\.com)\b|copilot@github\.com|" \
+    r"\+copilot@users\.noreply\.github\.com|\[bot\]@users\.noreply\.github\.com"
+AI_TRAILER_RE = re.compile(rf"^\s*co-authored-by:.*(?:{AI_NAMES}|{AI_ADDRESSES})", re.I)
+GENERATED_WITH_RE = re.compile(rf"generated (?:with|by)\b.*{AI_NAMES}", re.I)
 BADGE_RE = re.compile(r"\[!\[([^\]]*)\]\(([^)\s]+)\)\]\(([^)\s]+)\)")
 
 

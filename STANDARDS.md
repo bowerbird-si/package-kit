@@ -192,16 +192,17 @@ review, not by who or what wrote it.** Bug reports, failing tests, parity cases,
 are all welcome, and small pull requests are fine. Public contribution follows `CONTRIBUTING.md`:
 
 - Fork, branch, open a pull request. `main` only moves through pull requests.
-- `scripts/kit ci` passes: tests, lints and `oss-check`. The pull request says what was tested, and for an
-  AI-assisted change, what the contributor checked themselves.
+- In every pull request, say what you checked and what happened. A behaviour change includes a test; a
+  docs change says how it was checked; a failing regression test is welcome on its own. `scripts/kit ci`
+  (tests, lints and `oss-check`) must pass before merge.
 - Use your own Git identity. Commit messages and pull request titles follow Conventional Commits
   ([15](#15-versioning-and-breaking-changes)).
 - Large changes start with an issue, so the design is agreed before the code.
 - A maintainer reviews every pull request, and approves the first CI run of a first-time contributor.
-- **Maintainers' commits** carry no AI attribution: no `Co-Authored-By:` trailer naming an AI tool and no
-  "Generated with …" line. Enforced by `oss-check` on commits authored as the maintainers' identity.
-  Contributors' commits are never failed for how they were written; when merging, a maintainer may tidy
-  the messages and drops AI trailers, keeping the contributor's authorship and any human co-authors.
+- **Maintainers' commits** carry no AI attribution: no `Co-Authored-By:` trailer naming a coding agent
+  and no "Generated with …" line. `oss-check` applies this when the Git author name is `Bowerbird SI`.
+  Contributors' commits are never failed for how they were written. When merging, a maintainer may remove
+  AI attribution from a commit message, keeping the original author and every human co-author trailer.
 
 ## 11. Releases
 

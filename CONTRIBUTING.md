@@ -27,18 +27,14 @@ Security problems are the exception: don't open an issue, report them privately 
 
 ## AI-assisted contributions
 
-Pull requests written with AI coding agents are welcome. They are judged by the same bar as any other:
-
-- the change has tests, and `scripts/kit ci` passes;
-- the pull request says what you checked yourself: what you ran, what you read, what you're unsure about.
-
-You don't need to hide how the code was written, and you don't need to remove anything from your commit
-messages for us.
+Pull requests written with AI coding agents are welcome, on the same bar as any other pull request (below).
+You don't need to hide how the code was written, and you can leave AI attribution in your commit messages.
 
 ## Make the change
 
 1. Fork the repository and create a branch.
-2. Make one change per pull request, with tests.
+2. Make one change per pull request. A behaviour change includes a test; a docs change says how you
+   checked it; a failing regression test is welcome on its own (say which test fails).
    - **Ports:** start with a conformance case that shows PHP's behaviour, then regenerate the fixtures
      with the package's command. Never edit generated fixtures by hand.
    - Update the docs in `docs/` when behaviour changes.
@@ -62,16 +58,18 @@ the repository's MIT licence.
 ## Open the pull request
 
 - Title in Conventional Commits form.
-- Describe the change, why, and how you tested it.
+- Say what you changed and why, and what you checked and what happened: the commands you ran, what you
+  read, anything you're unsure about.
+- `scripts/kit ci` must pass before merge. It doesn't have to pass when you open the pull request: a
+  failing test that shows a bug is a fine way to start.
 - For a breaking change, add a `CHANGELOG.md` entry under "Unreleased" starting with **Breaking:**.
 
-If this is your first contribution to the repository, a maintainer approves the CI run before it starts;
+If your first CI run is waiting for approval, a maintainer will review it; you don't need to resubmit.
 GitHub asks for that on first-time contributors' pull requests. Pull requests from forks run with
-read-only permissions and no secrets, so a step that needs more is skipped, not a sign that you did
-something wrong.
+read-only permissions and no secrets.
 
 A maintainer reviews every pull request, and we aim to respond within a week. When we merge, we may tidy
-the commit messages; your authorship stays.
+commit messages, for example removing AI attribution; your authorship and any human co-authors stay.
 
 ## Code of conduct
 

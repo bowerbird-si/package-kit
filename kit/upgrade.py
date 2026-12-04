@@ -24,6 +24,8 @@ ADOPT_FILES = (
     ".github/ISSUE_TEMPLATE/config.yml", ".github/ISSUE_TEMPLATE/bug.yml", ".github/ISSUE_TEMPLATE/feature.yml",
     ".github/ISSUE_TEMPLATE/question.yml",
 )
+# Files a kit release added to every package; `kit upgrade` writes them into packages that lack them.
+UPGRADE_ADDS = (".github/ISSUE_TEMPLATE/question.yml",)
 SKILLS_LINK = ".claude/skills"
 SKILLS_TARGET = "../.agents/skills"
 
@@ -127,6 +129,13 @@ def _upgrade(root: Path) -> int:
     _write_template(root, "CLAUDE.md", {})
     _ensure_skill_link(root)
     _attribution_off(root)
+    added = []
+    for rel in UPGRADE_ADDS:  # kit-owned files a newer kit introduced: added when missing, never overwritten
+        if not _exists(root / rel):
+            _write_template(root, rel, {})
+            added.append(rel)
+    if added:
+        print("Added: " + ", ".join(added))
     print(f"Updated the kit from v{cfg.kit_version} to v{version} ({commit[:12]}).")
     _print_changelog(cfg.kit_version, version)
     print("\nRun scripts/kit ci and commit as:")

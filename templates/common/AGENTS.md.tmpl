@@ -35,8 +35,9 @@ matching one before you start:
 - No telemetry, no network calls the package's purpose doesn't need.
 - Maintainers' commits and pull requests carry no AI attribution: no `Co-Authored-By:` trailer naming an AI
   tool and no "Generated with …" line. `.claude/settings.json` turns Claude Code's off, and `oss-check` fails
-  such a commit authored as the maintainers' identity. Outside contributions are welcome however they were
-  written; when merging one, drop AI trailers from the messages and keep the contributor's authorship.
+  such a commit when its Git author name is `Bowerbird SI`. Outside contributions are welcome however they
+  were written. When merging one, a maintainer may remove AI attribution from a message, keeping the original
+  author and every human co-author trailer.
 
 ## Layout
 

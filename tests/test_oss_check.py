@@ -405,3 +405,21 @@ class ContributorCommitTests(PackageTestCase):
         r = oss_check.Report()
         oss_check.check_commits(root, r, f"{base}..HEAD")
         self.assertEqual(len(r.errors), 1)
+
+    def test_rebased_contributor_commit_and_human_co_authors_pass(self):
+        root, cfg = self.package()
+        commit(root)
+        base = git(["rev-parse", "HEAD"], root)
+        put(root, "notes.txt", "one\n")
+        git(["add", "-A"], root)
+        # An outside author, committed by the maintainers when rebasing, keeps its trailer.
+        git(["-c", "user.name=Bowerbird SI", "-c", "user.email=maintainers@example.com", "commit", "-q",
+             "--author", "Outside Contributor <someone@example.com>", "-m",
+             "fix: one\n\nCo-authored-by: Claude <agent@example.com>"], root)
+        put(root, "notes.txt", "two\n")
+        git(["add", "-A"], root)
+        git(["-c", "user.name=Bowerbird SI", "-c", "user.email=maintainers@example.com", "commit", "-q", "-m",
+             "fix: two\n\nCo-authored-by: Cody Example <cody@example.com>"], root)
+        r = oss_check.Report()
+        oss_check.check_commits(root, r, f"{base}..HEAD")
+        self.assertEqual(r.errors, [])
