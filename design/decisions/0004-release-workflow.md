@@ -31,6 +31,9 @@ and [required check troubleshooting](https://docs.github.com/en/pull-requests/ho
   job starts. `kit release --setup` checks the environment's configuration. Release runs don't read
   it: the workflow token can't reliably read the environments API, and a run on another ref
   could skip such a check anyway, because it carries that ref's workflow and kit.
+  A successful release therefore doesn't confirm that `release` still allows only `main`: if the
+  environment is deleted, GitHub recreates it without protection rules. Run `kit release --setup`
+  after changing or recreating the environment.
 - A writer who changes `main` can alter the CI or release workflow, kit pin or build and
   satisfy a check with changed code. Review those files before fast-forwarding. Administrators
   can change the environment and rules. The kit, pinned actions, GitHub runners and registries

@@ -24,6 +24,7 @@ effective settings.
   It also reports whether GitHub immutable releases are enabled when the API exposes it.
 
 - The `release` environment allows deployments from `main` only. It has no required reviewers.
+  Release runs don't check this, so run setup again after changing or recreating the environment.
 - If the repository or organisation limits which actions may run, every action and reusable
   workflow the package's workflows use must be allowed, including those inside the kit's reusable
   workflow, at the exact pinned commit when the policy lists commits. A workflow that uses a blocked
