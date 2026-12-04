@@ -5,8 +5,13 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-04
+
 ### Fixed
 
+- Release runs no longer read the GitHub environments API, which still returned `HTTP 403` in jobs after the
+  tag. GitHub enforces the `release` environment's branch policy on each job that names it, and
+  `kit release --setup` checks its configuration. Runs still check that `main` points to the verified commit.
 - `kit release --setup` also checks the actions inside the kit's reusable workflow (for example
   `Swatinem/rust-cache`), read at the pinned commit, including workflows it calls. GitHub checks them against
   the caller's allowlist. A workflow that can't be read at its pin is reported as unchecked.

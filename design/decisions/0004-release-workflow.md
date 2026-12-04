@@ -27,6 +27,10 @@ and [required check troubleshooting](https://docs.github.com/en/pull-requests/ho
   registry upload and release publication check the verified SHA against the live `main`
   tip. GitHub ref checks and registry writes are separate API operations. Keep `main` at
   the dispatched commit until the release finishes.
+- GitHub enforces the `release` environment's branch policy on every job that names it, before the
+  job starts. `kit release --setup` checks the environment's configuration. Release runs don't read
+  it: the workflow token can't reliably read the environments API, and a run on another ref
+  could skip such a check anyway, because it carries that ref's workflow and kit.
 - A writer who changes `main` can alter the CI or release workflow, kit pin or build and
   satisfy a check with changed code. Review those files before fast-forwarding. Administrators
   can change the environment and rules. The kit, pinned actions, GitHub runners and registries

@@ -171,9 +171,7 @@ class WorkflowTests(GeneratedTestCase):
         self.commit(root, "chore: scaffold")
         head = git(["rev-parse", "HEAD"], root)
         api = FakeGitHub()
-        api.head = head
-        api.environment = {"deployment_branch_policy": release_setup.BRANCH_POLICY}
-        api.policies = [{"name": "main", "type": "branch"}]
+        api.head = head  # no environment configured: runs must not depend on reading it
         env = {
             "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
             "GITHUB_SHA": head, "GITHUB_REPOSITORY": api.repo,
@@ -647,7 +645,6 @@ class WorkflowTests(GeneratedTestCase):
                                      "RECEIPT_DIGEST": "d" * 64, "CARGO_REGISTRY_TOKEN": "test-token"}), \
              patch.object(workflow, "_dispatch"), patch.object(workflow, "kit_commit", wraps=workflow.kit_commit) as git_pin, \
              patch.object(release_setup, "GitHub", return_value=api), \
-             patch.object(release_setup, "require_environment"), \
              patch.object(workflow, "_require_tag",
                           return_value={"message": f"v0.1.0\n\nKit-Release-Receipt: artifact=8 sha256={'d' * 64}"}), \
              fake_registry([archive], existing=[archive.name]) as (registry, puts, _), \
@@ -694,7 +691,6 @@ class WorkflowTests(GeneratedTestCase):
                                      "VERIFIED_ZIP_DIGEST": hashlib.sha256(downloads["7"]).hexdigest()}), \
              patch.object(workflow, "_dispatch"), patch.object(workflow, "kit_commit", return_value="a" * 40), \
              patch.object(release_setup, "GitHub", return_value=api), \
-             patch.object(release_setup, "require_environment"), \
              patch.object(workflow, "_require_tag", return_value={
                  "message": f"v0.1.0\n\nKit-Release-Receipt: artifact=8 sha256={binding}"}), \
              patch.object(api, "download_artifact", create=True,

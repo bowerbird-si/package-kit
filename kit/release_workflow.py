@@ -112,10 +112,9 @@ def _candidate(root, expected=None, *, publish=False):
         if cfg.kit_commit != kit_commit():
             raise KitError("the checked out kit differs from the kit.toml pin")
         if publish:
-            # Verify writes nothing, so only the stages that tag or publish read the environment.
-            public_api = release_setup.GitHub(repo, root, public=True)
-            release_setup.require_environment(public_api)
-            _require_current_main(public_api, head)
+            # The release environment's branch policy is enforced by GitHub on each job that names it;
+            # `kit release --setup` checks its configuration. Runs don't read it.
+            _require_current_main(release_setup.GitHub(repo, root, public=True), head)
     if git(["status", "--porcelain", "--untracked-files=all"], root):
         raise KitError("release checks require a clean, committed package checkout")
     return cfg, head, repo
@@ -488,7 +487,6 @@ def upload(args):
         raise KitError("the uploader requires the pinned kit and the package repository")
     api = release_setup.GitHub(repo, None, public=True)
     tag = f"v{args.target}"
-    release_setup.require_environment(api)
     _require_current_main(api, args.commit)
     binding = _receipt_binding()
     _tag_receipt(tag, _require_tag(api, tag, args.commit), binding)
