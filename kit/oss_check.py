@@ -64,7 +64,7 @@ FIXTURE_DIRS = ["**/fixtures/**", "**/expected/**", "**/cases/**", "testdata/**"
 REQUIRED_TOPICS = {"rust": {"laravel", "rust", "laravel-rust"}, "go": {"laravel", "go", "laravel-go"}}
 DOCS_REPO = "bowerbird-si/docs"
 # The docs site's validator, at a pinned commit, so a package that passes here publishes there.
-DOCS_PIN = "7912f7347150304d77dcd10dac8b50690902750b"
+DOCS_PIN = "5145f225a2718a0f755b9917c8329e4d61589ea0"
 AI_TOOLS = r"claude|anthropic|codex|openai|chatgpt|gpt-?\d|copilot|cursor|gemini|grok|devin|aider|windsurf|" \
     r"codeium|tabnine|amazon q|jules|kiro|sourcegraph|cody"
 # A Co-authored-by trailer naming an AI tool or an AI vendor's address.
