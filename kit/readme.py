@@ -22,10 +22,13 @@ GO_FUZZ_RE = re.compile(r"(?m)^func Fuzz\w*\(")
 
 
 def _released(root: Path) -> bool:
-    try:
-        return bool(git(["tag", "--list", "v[0-9]*", "*/v[0-9]*"], root))
-    except KitError:
-        return False
+    """Released, or a release candidate: CHANGELOG.md has a dated `## [X.Y.Z] - YYYY-MM-DD` section.
+
+    Read from the changelog, not from git tags, so the release PR (which adds that section) and the
+    tagged commit render the same badges, and shallow clones without tags agree.
+    """
+    from .stats import latest_release
+    return latest_release(root) is not None
 
 
 def _readme_flags(root: Path) -> dict:

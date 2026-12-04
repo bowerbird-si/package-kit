@@ -163,8 +163,7 @@ class BadgeTests(Checks):
 
     def test_fixed_order_before_and_after_a_release(self):
         self.assertEqual(self.kinds(), ["ci", "status", "docs", "parity", "toolchain", "licence", "safety"])
-        commit(self.root)
-        git(["tag", "v0.1.0"], self.root)
+        replace(self.root, "CHANGELOG.md", "## [Unreleased]", "## [Unreleased]\n\n## [0.1.0] - 2026-12-04")
         replace(self.root, "kit.toml", 'status = "pre-release"', 'status = "alpha"')
         cfg = config.load(self.root)
         # Eight candidates for a released Rust port: the licence badge gives way.
@@ -182,11 +181,16 @@ class BadgeTests(Checks):
 
     def test_status_must_match_the_release_state(self):
         replace(self.root, "kit.toml", 'status = "pre-release"', 'status = "beta"')
-        self.assertFinding(self.check(oss_check.check_badges), "badges", "no release tag yet")
+        self.assertFinding(self.check(oss_check.check_badges), "badges", "no dated release")
         replace(self.root, "kit.toml", 'status = "beta"', 'status = "pre-release"')
+        # The release PR adds the dated section before any tag exists; it may already say alpha.
+        replace(self.root, "CHANGELOG.md", "## [Unreleased]", "## [Unreleased]\n\n## [0.1.0] - 2026-12-04")
+        self.assertFinding(self.check(oss_check.check_badges), "badges", "has a dated release")
+        replace(self.root, "kit.toml", 'status = "pre-release"', 'status = "alpha"')
+        self.assertEqual(self.check(oss_check.check_badges), [])
         commit(self.root)
-        git(["tag", "v0.1.0"], self.root)
-        self.assertFinding(self.check(oss_check.check_badges), "badges", "has a release tag")
+        git(["tag", "v0.1.0"], self.root)  # the tag changes nothing: the badges stay the same
+        self.assertEqual(self.check(oss_check.check_badges), [])
 
     def test_badges_outside_the_row_or_a_row_not_under_the_title_fail(self):
         text = (self.root / "README.md").read_text()

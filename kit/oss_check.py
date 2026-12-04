@@ -662,11 +662,14 @@ def check_badges(root: Path, cfg: config.KitToml, r: Report) -> None:
             outside.append(line)
     if outside:
         r.error("badges", "badges outside the generated row; the row is fixed (STANDARDS.md 16)", "README.md")
-    released = readme_mod._released(root)
-    if released and cfg.status == "pre-release":
-        r.error("badges", "the package has a release tag: set [package] status to alpha, beta or stable", "kit.toml")
-    if not released and cfg.status != "pre-release":
-        r.error("badges", f"status {cfg.status!r} claims a release, but there is no release tag yet", "kit.toml")
+    from .stats import latest_release
+    release = latest_release(root)
+    if release and cfg.status == "pre-release":
+        r.error("badges", f"CHANGELOG.md has a dated release ({release['version']}): set [package] status to "
+                          "alpha, beta or stable", "kit.toml")
+    if not release and cfg.status != "pre-release":
+        r.error("badges", f"status {cfg.status!r} claims a release, but CHANGELOG.md has no dated release "
+                          "section yet", "kit.toml")
 
 
 def _readme_flag(root: Path, key: str) -> bool:

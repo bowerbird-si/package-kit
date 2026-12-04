@@ -5,6 +5,15 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-04
+
+### Fixed
+
+- A release pull request can set `[package] status` to `alpha`, `beta` or `stable`: the release state comes
+  from the dated `## [X.Y.Z] - YYYY-MM-DD` section in `CHANGELOG.md`, not from git tags, which only exist
+  after the merge. The registry badges follow the same rule, so the badges don't change when the tag is
+  created.
+
 ### Changed
 
 - `oss-check` runs the docs site's `check-package` at `2045fe4`, which reads `[package] status` from `kit.toml`.

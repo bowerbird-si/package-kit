@@ -44,7 +44,7 @@ badges beside it.
 | # | Badge | Rust | Go |
 | --- | --- | --- | --- |
 | 1 | CI | ✓ | ✓ |
-| 2 | Status | `pre-release` until the first release, then `alpha`, `beta` or `stable` (`[package] status`), plus the maintenance status when it isn't `active` | same |
+| 2 | Status | `pre-release` until the changelog has a dated release section, then `alpha`, `beta` or `stable` (`[package] status`), plus the maintenance status when it isn't `active` | same |
 | 3 | Registry | crates.io version, once released | pkg.go.dev reference, once tagged |
 | 4 | Docs | docs.rs once released, otherwise the guide | the guide |
 | 5 | PHP parity | ports: level and fixture count from `parity.toml` | same |
@@ -53,7 +53,8 @@ badges beside it.
 | 8 | Safety | `unsafe` forbidden (every first-party library crate), or OpenSSF Scorecard once its report is published | Scorecard once published |
 
 The docs badge links the guide on the docs site once `[readme] listed = true`, and `docs/index.md` before.
-After a release, set `status` to `alpha`, `beta` or `stable` and run `scripts/kit readme`.
+In the release pull request that adds the first dated changelog section, set `status` to `alpha`, `beta`
+or `stable` and run `scripts/kit readme`; the badges then stay the same when the tag is created.
 
 Never: download counts (until they are worth showing), stars, "made with", social badges, or a badge for
 something CI doesn't check.

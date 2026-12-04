@@ -410,8 +410,10 @@ badges added to it. All badges use the same shields.io style.
 | 7 | Licence: MIT | `LICENSE` | always, except a released Rust port, where it gives way to stay within seven |
 | 8 | `unsafe` forbidden (Rust), or OpenSSF Scorecard | the crate roots, or the published Scorecard report | Rust when every first-party library crate forbids `unsafe` (never for security-sensitive packages); Scorecard only once its report is published |
 
-- `[package] status` in `kit.toml` is `pre-release` until the first release tag and one of `alpha`,
-  `beta` or `stable` after it. `oss-check` enforces that.
+- `[package] status` in `kit.toml` is `pre-release` until `CHANGELOG.md` has a dated release section
+  (`## [X.Y.Z] - YYYY-MM-DD`), and one of `alpha`, `beta` or `stable` from the release pull request that
+  adds it. The registry badges appear from that pull request too, so the badges don't change when the tag
+  is created. `oss-check` enforces that.
 - Colours carry meaning: green for passing, stable and full parity; blue for facts; orange for
   pre-release and alpha.
 - No download counts until they are worth showing, no star or social counts, no vanity badges, and
