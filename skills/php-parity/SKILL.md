@@ -38,6 +38,10 @@ scripts/kit parity regenerate     # runs the command from parity.toml in the pin
 scripts/kit parity check          # regenerates, then fails if the committed fixtures differ
 ```
 
+When the check fails in CI, the log shows the first differences, and the run has an artifact,
+`kit-parity-regenerated`, with the fixtures the pinned image produced: download it (`gh run download <run-id>
+-n kit-parity-regenerated`) to see the difference, or to commit those fixtures when the change is intended.
+
 Never edit a fixture by hand. The pinned image (by digest) is the normative environment; a local PHP
 may differ, and a fixture generated outside the image is not committed.
 

@@ -151,3 +151,32 @@ class SyncAbilitiesTests(unittest.TestCase):
             rows = {a.id: a for a in parity.load(root).abilities}
             self.assertEqual(rows["one"].status, "diverged")
             self.assertEqual((rows["two"].status, rows["two"].core), ("planned", False))
+
+
+class CheckOutputTests(unittest.TestCase):
+    def test_a_failed_check_shows_the_diff_and_saves_the_outputs(self):
+        import os, subprocess, tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "pkg"
+            (root / "conformance/fixtures").mkdir(parents=True)
+            fixture = root / "conformance/fixtures/a.json"
+            fixture.write_text('{"out": 1}\n')
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "add", "-A"], cwd=root, check=True)
+            subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "x"],
+                           cwd=root, check=True)
+            p = parity.Parity(path=root / "parity.toml", package="a/b", version="1.0.0", commit="a" * 40,
+                              license="MIT", url="https://example.com", image="", php="", packages={},
+                              command="true", setup="", outputs=["conformance/fixtures"], hand_maintained=[],
+                              fixture_count=1, fixture_source="self", fixture_path="", level="partial",
+                              verified=__import__("datetime").date(2026, 12, 4))
+            artifacts = Path(tmp) / "artifacts"
+            with patch.object(parity, "regenerate", lambda *a, **k: fixture.write_text('{"out": 2}\n')), \
+                    patch.dict(os.environ, {"KIT_ARTIFACTS_DIR": str(artifacts)}):
+                with self.assertRaises(KitError) as ctx:
+                    parity.check(p)
+            self.assertIn('+{"out": 2}', str(ctx.exception))
+            self.assertIn("kit-parity-regenerated", str(ctx.exception))
+            self.assertEqual((artifacts / "parity/conformance/fixtures/a.json").read_text(), '{"out": 2}\n')

@@ -304,15 +304,48 @@ def regenerate(p: Parity, local: bool = False) -> None:
         run(script, cwd=p.root)
 
 
+DIFF_LINES = 200
+
+
 def check(p: Parity, local: bool = False) -> None:
-    """The diff contract: regenerate, then the committed fixtures must equal the regenerated ones."""
+    """The diff contract: regenerate, then the committed fixtures must equal the regenerated ones.
+
+    On a difference it prints the changed files and the first lines of the diff, and, when
+    KIT_ARTIFACTS_DIR is set (CI sets it), copies the regenerated outputs to <dir>/parity/ so the CI run
+    can upload them for packages that can't run the pinned image locally.
+    """
     regenerate(p, local=local)
     status = git(["status", "--porcelain", "--untracked-files=all", "--", *p.outputs], p.root)
-    if status:
-        diff = git(["diff", "--stat", "--", *p.outputs], p.root)
-        raise KitError("regenerated fixtures differ from the committed ones:\n" + status + "\n" + diff +
-                       "\nRead the php-parity skill: commit them if the change is intended, otherwise fix the case.")
-    print("✓ committed fixtures match what PHP generates")
+    if not status:
+        print("✓ committed fixtures match what PHP generates")
+        return
+    stat = git(["diff", "--stat", "--", *p.outputs], p.root)
+    diff = git(["diff", "--unified=1", "--", *p.outputs], p.root).splitlines()
+    shown = "\n".join(diff[:DIFF_LINES])
+    more = f"\n… {len(diff) - DIFF_LINES} more diff lines" if len(diff) > DIFF_LINES else ""
+    saved = save_outputs(p)
+    raise KitError("regenerated fixtures differ from the committed ones:\n" + status + "\n" + stat +
+                   "\n\nFirst differences:\n" + shown + more +
+                   (f"\n\nThe regenerated outputs are saved in {saved} (uploaded by CI as the "
+                    "`kit-parity-regenerated` artifact)." if saved else "") +
+                   "\nRead the php-parity skill: commit them if the change is intended, otherwise fix the case.")
+
+
+def save_outputs(p: Parity) -> Path | None:
+    """Copy the regenerated outputs to $KIT_ARTIFACTS_DIR/parity/, keeping their paths."""
+    base = os.environ.get("KIT_ARTIFACTS_DIR")
+    if not base:
+        return None
+    dest = Path(base) / "parity"
+    for out in p.outputs:
+        src = p.root / out
+        target = dest / out
+        if src.is_dir():
+            shutil.copytree(src, target, dirs_exist_ok=True)
+        elif src.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target)
+    return dest
 
 
 class _Owner:

@@ -80,4 +80,16 @@ jobs:
       - name: kit ci
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          KIT_ARTIFACTS_DIR: ${{ runner.temp }}/kit-artifacts
         run: python3 .bowerbird-kit/bin/kit --root "$PACKAGE" ci
+
+      # When the parity check fails, the fixtures the pinned PHP image generated, for packages that can't
+      # run that image locally.
+      - name: Upload regenerated parity fixtures
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kit-parity-regenerated
+          path: ${{ runner.temp }}/kit-artifacts/parity/
+          if-no-files-found: ignore
+          retention-days: 14

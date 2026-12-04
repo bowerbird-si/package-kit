@@ -5,6 +5,13 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-04
+
+### Added
+
+- A failing parity check prints the first differences, and CI uploads the fixtures the pinned PHP image
+  generated as the `kit-parity-regenerated` artifact, for packages that can't run that image locally.
+
 ## [0.1.2] - 2026-12-04
 
 ### Changed
