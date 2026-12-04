@@ -664,15 +664,19 @@ def check_docs(root: Path, cfg: config.KitToml, r: Report, network: bool) -> Non
         r.error("docs", problem)
 
 
-def check_github(cfg: config.KitToml, r: Report) -> None:
-    req = urllib.request.Request(f"https://api.github.com/repos/bowerbird-si/{cfg.name}",
+def _github(path: str):
+    req = urllib.request.Request(f"https://api.github.com/{path}",
                                  headers={"Accept": "application/vnd.github+json", "User-Agent": "bowerbird-kit"})
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.load(resp)
+
+
+def check_github(cfg: config.KitToml, r: Report) -> None:
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = json.load(resp)
+        data = _github(f"repos/bowerbird-si/{cfg.name}")
     except urllib.error.HTTPError as error:
         if error.code == 404:
             r.warn("github", f"bowerbird-si/{cfg.name} is not public yet; repository metadata not checked")
@@ -690,6 +694,13 @@ def check_github(cfg: config.KitToml, r: Report) -> None:
     missing = REQUIRED_TOPICS[cfg.language] - set(data.get("topics", []))
     if missing:
         r.error("github", f"add the repository topics {', '.join(sorted(missing))} (and the package's domain)")
+    try:
+        reporting = _github(f"repos/bowerbird-si/{cfg.name}/private-vulnerability-reporting")
+    except (urllib.error.URLError, TimeoutError, ValueError) as error:
+        r.warn("github", f"could not read the private vulnerability reporting setting: {error}")
+        return
+    if not reporting.get("enabled"):
+        r.error("github", "turn on private vulnerability reporting (Settings, Security); SECURITY.md relies on it")
 
 
 def run_checks(root: Path, network: bool = False, rev_range: str | None = None) -> Report:
