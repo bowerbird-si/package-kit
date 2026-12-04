@@ -257,6 +257,16 @@ def _rust_msrv(root: Path) -> None:
     run(["cargo", f"+{version}", "check", *DEPENDENCY_FLAGS], root)
 
 
+def _rust_features(root: Path) -> None:
+    """Every published crate builds with --no-default-features, so optional features stay optional."""
+    _, members = oss_check.cargo_manifests(root)
+    crates = [m["package"]["name"] for _, m in members if oss_check.publishable(m) and m.get("features", {}).get("default")]
+    if not crates:
+        raise SkipStep("no published crate has default features")
+    for crate in crates:
+        run(["cargo", "check", "-p", crate, "--no-default-features", "--locked"], root)
+
+
 def _rust_examples(root: Path, cfg: config.KitToml) -> None:
     run(["cargo", "build", "--workspace", "--examples", "--locked"], root)
     for example in cfg.run_examples:
@@ -328,6 +338,10 @@ def _fixture_files(root: Path) -> dict[Path, Path | None]:
 def _parity(root: Path) -> None:
     contract = parity.load(root)
     if contract.fixture_source == "self":
+        if not in_ci() and os.environ.get("KIT_PARITY_DOCKER") != "1":
+            raise SkipStep("the fixtures are regenerated in the pinned image in CI. Locally, run "
+                           "`scripts/kit parity check` with Docker, or `scripts/kit parity regenerate --local` "
+                           "with the PHP on PATH (not normative); KIT_PARITY_DOCKER=1 makes this step use Docker")
         parity.check(contract)
         return
     relative = Path(contract.fixture_path)
@@ -419,6 +433,7 @@ def _steps(root: Path, cfg: config.KitToml) -> dict:
                 ["cargo", "test", *DEPENDENCY_FLAGS], root)),
             "doc": ("Build Rust API docs with warnings denied", lambda: run(
                 ["cargo", "doc", *DEPENDENCY_FLAGS, "--no-deps"], root, env={"RUSTDOCFLAGS": "-D warnings"})),
+            "features": ("Build each crate without its default features", lambda: _rust_features(root)),
             "msrv": ("Build with the manifest's minimum Rust version", lambda: _rust_msrv(root)),
             "deny": ("Check Rust advisories, licenses, bans and sources", lambda: run(
                 [pinned_tool("cargo-deny"), "check", "advisories", "licenses", "bans", "sources"], root)),
