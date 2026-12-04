@@ -46,6 +46,7 @@ def _load_sync(docs_root: Path, scratch: Path):
     try:
         spec = importlib.util.spec_from_file_location("bowerbird_docs_sync", scripts / "sync.py")
         module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module  # dataclasses look their module up while the class is built
         spec.loader.exec_module(module)
     finally:
         sys.path.remove(str(scripts))

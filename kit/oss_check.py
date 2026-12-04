@@ -465,7 +465,7 @@ def check_parity(root: Path, cfg: config.KitToml, r: Report) -> None:
 
 
 def classify_badge(img: str, link: str) -> str:
-    if "/actions/workflows/" in img and img.endswith("badge.svg"):
+    if "/actions/workflows/" in img and "/badge.svg" in img:
         return "ci"
     if "img.shields.io/crates/v/" in img or "pkg.go.dev/badge/" in img:
         return "registry"
@@ -480,6 +480,10 @@ def classify_badge(img: str, link: str) -> str:
     if re.search(r"img\.shields\.io/badge/unsafe-forbidden", img, re.I) or "securityscorecards.dev" in img:
         return "safety"
     return "unknown"
+
+
+def _readme_flag(root: Path, key: str) -> bool:
+    return bool(tomllib.loads((root / "kit.toml").read_text()).get("readme", {}).get(key))
 
 
 BADGE_ORDER = ["ci", "registry", "docs", "parity", "toolchain", "licence", "safety"]
@@ -497,6 +501,8 @@ def check_badges(root: Path, cfg: config.KitToml, r: Report) -> None:
         return
     block = []
     for line in lines[title + 1:]:
+        if line.strip().startswith("<!--") and line.strip().endswith("-->"):
+            continue  # the kit:badges markers
         if not line.strip():
             if block:
                 break
@@ -534,8 +540,8 @@ def check_badges(root: Path, cfg: config.KitToml, r: Report) -> None:
         if f"oss.bowerbird.si%2Fbadges%2F{cfg.slug}%2Fparity.json" not in img:
             r.error("badges", f"the parity badge reads https://oss.bowerbird.si/badges/{cfg.slug}/parity.json",
                     "README.md")
-    elif cfg.is_port:
-        r.error("badges", "ports show the PHP parity badge", "README.md")
+    elif cfg.is_port and _readme_flag(root, "parity_badge"):
+        r.error("badges", "parity_badge = true in kit.toml, but the README lacks the parity badge", "README.md")
     if "toolchain" in by_kind:
         _, img, _ = by_kind["toolchain"]
         want = rust_version(root) if cfg.language == "rust" else go_version(root)

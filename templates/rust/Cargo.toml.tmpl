@@ -12,7 +12,8 @@ homepage = "https://oss.bowerbird.si/{{slug}}/"
 authors = ["Bowerbird SI"]
 
 [workspace.dependencies]
-{{#laravel}}laravel-rust = { version = "0.2", default-features = false }
+{{#laravel}}# The framework, when a crate needs it (add `laravel-rust.workspace = true` to that crate):
+# laravel-rust = { version = "0.2", default-features = false }
 {{/laravel}}
 [workspace.lints.rust]
 unsafe_code = "forbid"
