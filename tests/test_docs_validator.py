@@ -9,23 +9,20 @@ from kit.util import KitError
 from helpers import PackageTestCase, commit, put
 
 STUB = """\
-from fixture_validator_dependency import SITE
-ECOSYSTEMS = {"laravel-rust"}
-class SyncError(Exception):
-    pass
-def parse_package(entry, source, visibility, require_ref):
-    assert (source, visibility, require_ref) == ("kit.toml", "public", False)
-    assert entry["ecosystem"] == "laravel-rust", entry
-    assert entry["based_on"][0]["name"] == "mews/captcha", entry
-    return entry
-def build_package(package, root, site):
-    assert site == SITE
-    assert package["docs_dir"] == "docs"
-    assert (root / "docs" / "index.md").is_file()
-    assert (BUILD / "twins").is_dir()
-    CONTENT.mkdir()
-    (CONTENT / "index.md").write_text("temporary output")
-    raise SyncError("  docs/index.md: missing title\\n\\n docs/other.md: broken link  ")
+import json, sys, tomllib
+from pathlib import Path
+args = sys.argv[1:]
+assert args[0] == "check-package", args
+root = Path(args[1])
+opts = dict(zip(args[2::2], args[3::2]))
+entry = tomllib.loads(Path(opts["--entry"]).read_text())["package"][0]
+assert opts["--ecosystem"] == "laravel-rust", opts
+assert entry["based_on"][0]["name"] == "mews/captcha", entry
+assert entry["trust_line"] is False and entry["slug"] == opts["--slug"], entry
+assert (root / "docs" / "index.md").is_file()
+print(json.dumps({"ok": False, "errors": ["docs/index.md: missing title", "docs/other.md: broken link"],
+                  "pages": []}))
+sys.exit(1)
 """
 
 
@@ -35,13 +32,11 @@ class DocsValidatorTests(PackageTestCase):
         cache = self.scratch / "cache"
         checkout = cache / f"docs-{oss_check.DOCS_PIN}"
         put(checkout, "scripts/sync.py", STUB)
-        put(checkout, "scripts/fixture_validator_dependency.py", 'SITE = "https://oss.bowerbird.si"\n')
 
         def snapshot():
             return {p.relative_to(cache): (None if p.is_dir() else p.read_bytes()) for p in cache.rglob("*")}
 
         before = snapshot()
-        self.addCleanup(sys.modules.pop, "fixture_validator_dependency", None)
         with patch.object(docs_validator, "CACHE", cache), \
              patch.object(sys, "dont_write_bytecode", False), \
              patch.object(sys, "pycache_prefix", None):

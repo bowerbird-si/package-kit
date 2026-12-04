@@ -1,13 +1,15 @@
 """Runs the docs site's own validator (bowerbird-si/docs, scripts/sync.py) over a package's docs/.
 
-The kit doesn't keep a second validator: it fetches the docs site at a pinned commit and builds the
-package's pages with it in a scratch directory, exactly as a publish would, then reports its errors.
+The kit doesn't keep a second validator: it fetches the docs site at a pinned commit and runs its
+`check-package` command on the package's checkout, with the catalogue entry built from kit.toml. That
+builds the package's pages exactly as a publish would, in a scratch directory, and reports the errors.
 """
 
 from __future__ import annotations
 
-import importlib.util
+import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -40,56 +42,51 @@ def _mkcache() -> Path:
     return CACHE
 
 
-def _load_sync(docs_root: Path, scratch: Path):
-    scripts = docs_root / "scripts"
-    sys.path.insert(0, str(scripts))
-    old_dont_write_bytecode = sys.dont_write_bytecode
-    try:
-        # Importing the validator or its sibling modules must not modify the cached checkout.
-        sys.dont_write_bytecode = True
-        spec = importlib.util.spec_from_file_location("bowerbird_docs_sync", scripts / "sync.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = module  # dataclasses look their module up while the class is built
-        spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = old_dont_write_bytecode
-        sys.path.remove(str(scripts))
-    # Write into a scratch directory, never into the cached docs checkout.
-    module.CONTENT = scratch / "content"
-    module.BUILD = scratch / "build"
-    (module.BUILD / "twins").mkdir(parents=True)
-    return module
+def _toml(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml(v) for v in value) + "]"
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def entry(root: Path, cfg: KitToml) -> str:
+    """The package's catalogue entry, as the docs site's `check-package --entry` reads it, from kit.toml."""
+    based_on = [{"name": cfg.name, "url": f"https://github.com/bowerbird-si/{cfg.name}",
+                 "role": "Validation of the package's own docs."}]
+    if cfg.is_port and (root / "parity.toml").is_file():
+        from . import parity
+        try:
+            p = parity.load(root)
+            based_on = [{"name": p.package, "url": p.url, "role": "The PHP package this port follows."}]
+        except KitError:
+            pass
+    fields = {"slug": cfg.slug, "name": cfg.name, "title": cfg.name, "summary": cfg.description or cfg.name,
+              "used_in_bowerbird": cfg.used_in_bowerbird, "trust_line": cfg.trust_line}
+    lines = ["[[package]]"] + [f"{k} = {_toml(v)}" for k, v in fields.items()]
+    for credit in based_on:
+        lines += ["", "[[package.based_on]]"] + [f"{k} = {_toml(v)}" for k, v in credit.items()]
+    return "\n".join(lines) + "\n"
+
+
+def ecosystem(cfg: KitToml) -> str:
+    return f"laravel-{cfg.language}" if cfg.laravel else cfg.language
 
 
 def validate(root: Path, cfg: KitToml, repo: str, sha: str, network: bool) -> list[str]:
+    """Run `scripts/sync.py check-package` from the pinned docs site over the package's checkout."""
     docs_root = fetch_docs(repo, sha, network)
     with tempfile.TemporaryDirectory() as tmp:
-        sync = _load_sync(docs_root, Path(tmp))
-        ecosystem = cfg.language
-        if cfg.laravel:
-            ecosystem = f"laravel-{cfg.language}" if f"laravel-{cfg.language}" in sync.ECOSYSTEMS else cfg.language
-        based_on = [{"name": cfg.name, "url": f"https://github.com/bowerbird-si/{cfg.name}",
-                     "role": "Validation of the package's own docs."}]
-        if cfg.is_port and (root / "parity.toml").is_file():
-            from . import parity
-            try:
-                p = parity.load(root)
-                based_on = [{"name": p.package, "url": p.url, "role": "The PHP package this port follows."}]
-            except KitError:
-                pass
-        entry = {
-            "slug": cfg.slug, "name": cfg.name, "title": cfg.name, "summary": cfg.description or cfg.name,
-            "repo": f"bowerbird-si/{cfg.name}", "ref": "0" * 40, "docs_dir": "docs", "ecosystem": ecosystem,
-            "artifacts": [cfg.name], "status": "unreleased", "license": "MIT", "based_on": based_on,
-            "used_in_bowerbird": cfg.used_in_bowerbird, "trust_line": cfg.trust_line,
-        }
-        if (root / "CHANGELOG.md").is_file():
-            entry["changelog"] = "CHANGELOG.md"
-        if (root / "NOTICE").is_file():
-            entry["notice"] = "NOTICE"
-        try:
-            package = sync.parse_package(entry, "kit.toml", "public", False)
-            sync.build_package(package, root, "https://oss.bowerbird.si")
-        except sync.SyncError as error:
-            return [line.strip() for line in str(error).splitlines() if line.strip()]
-    return []
+        entry_file = Path(tmp) / "entry.toml"
+        entry_file.write_text(entry(root, cfg))
+        cmd = [sys.executable, "-B", str(docs_root / "scripts" / "sync.py"), "check-package", str(root),
+               "--slug", cfg.slug, "--ecosystem", ecosystem(cfg), "--entry", str(entry_file), "--json"]
+        if network:
+            cmd.append("--registry")
+        result = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        tail = (result.stderr or result.stdout).strip().splitlines()[-3:]
+        raise KitError("the docs site's check-package failed to run: " + " / ".join(tail)) from None
+    return [] if data.get("ok") else [str(e) for e in data.get("errors", [])]
