@@ -25,10 +25,12 @@ jobs:
       contents: read
     env:
       CI: "true"
-      KIT_SHA: ${{ job.workflow_sha }}
       PACKAGE: ${{ inputs.path }}
     steps:
+      # job.workflow_sha is the called workflow's commit; the job context is only available in steps.
       - name: The called kit revision is known
+        env:
+          KIT_SHA: ${{ job.workflow_sha }}
         run: |
           if ! printf '%s' "$KIT_SHA" | grep -Eq '^[0-9a-f]{40}$'; then
             echo "::error::job.workflow_sha is empty or not a commit SHA; refusing to fetch the kit at an unknown revision"
@@ -51,6 +53,8 @@ jobs:
           persist-credentials: false
 
       - name: The kit and the package agree on the revision
+        env:
+          KIT_SHA: ${{ job.workflow_sha }}
         run: |
           echo ".bowerbird-kit/" >> .git/info/exclude
           test "$(git -C .bowerbird-kit rev-parse HEAD)" = "$KIT_SHA"
