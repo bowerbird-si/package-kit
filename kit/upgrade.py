@@ -182,6 +182,8 @@ def _adopt(root: Path, args) -> int:
         print(f"! {ctx['regen_command']} doesn't exist: set [regenerate] command in parity.toml to the "
               "command that regenerates your fixtures")
     files = [(rel, "common") for rel in ADOPT_FILES]
+    if args.lang == "rust":
+        files += [("deny.toml", "rust"), ("clippy.toml", "rust")]
     if not _exists(root / "docs" / "index.md"):
         # A docs folder is written whole, so the index never links a page that doesn't exist.
         files += [("docs/index.md", "common"), ("docs/getting-started.md", "common")]
