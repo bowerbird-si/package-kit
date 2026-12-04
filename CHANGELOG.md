@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-04
+
 ### Changed
 
 - The README badge row is fuller before a release and has one look: CI, status, registry, docs, PHP
@@ -14,6 +16,8 @@ All notable changes to the package kit. The format follows
   works as an alias of `listed`.
 - `oss-check` checks the row is the generated one, under the title, with nothing added, and that `status`
   matches the release tags.
+
+- `deny.toml` allows BSL-1.0 (`xxhash-rust`, used by the Redis client).
 
 **Upgrading:** add `status = "pre-release"` (or the released status) under `[package]` in `kit.toml`, then
 run `scripts/kit readme`.
