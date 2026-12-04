@@ -118,6 +118,9 @@ bootstrap token. Re-run the workflow to finish publishing.
 
 ## 5. Resume and check
 
+Merge nothing to `main` from dispatch until the release finishes: every job checks `main` against the
+verified commit. If `main` moved anyway after the tag, finish with recovery (below).
+
 Use **Re-run all jobs** before a tag is claimed if Verify and Tag ran in different attempts.
 Once a tag exists, it can only be reused with the same commit, receipt ID and digest. Bootstrap
 new crates from the original run. Use **Re-run failed jobs** after bootstrap to retain the

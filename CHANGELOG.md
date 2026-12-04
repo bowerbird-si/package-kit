@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-04
+
 ### Added
 
 - Upstream licence rules for ports (`STANDARDS.md` section 2). `oss-check` reads `[upstream] license` in
@@ -24,17 +26,19 @@ All notable changes to the package kit. The format follows
   process for independent implementations, and adds a provenance review to the publish bar. The
   `track-upstream` skill re-checks the licence at every re-pin and keeps the upstream diff with the spec
   writer.
-- Release recovery can finish a GitHub release from a newer `main` once the original tag
-  and all package versions exist. Run `kit upgrade` to take the new workflow.
+- Release recovery (`gh workflow run release.yml -f version=X.Y.Z -f recover=true`) finishes a GitHub
+  release from a newer `main` once the original tag and every package version exist. It binds the
+  receipt and verified bundle to the original run, checks the registry checksums (Rust) or the proxy
+  versions against the tagged commit (Go), and signs a recovery provenance statement naming the tagged
+  commit and the original run. Run `kit upgrade` to take the new workflow.
 - Rust and Go release recovery sign verified assets with
   `actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6` (v4.2.2). Organisations that
   allowlist actions by commit need this pin before packages upgrade.
 
 ### Fixed
 
-- A repeat release recovery accepts matching recovery provenance on an already published stable
-  release. Recovery checks Go proxy versions against the tagged commit and reports attestation
-  verifier failures and timeouts with the affected asset.
+- Rust bootstrap checks that the receipt and crate bundle belong to the original run.
+- Finalize revalidates the draft just before publishing and requires a stable release.
 
 ### Changed
 
