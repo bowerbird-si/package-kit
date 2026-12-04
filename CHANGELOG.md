@@ -5,6 +5,10 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-04
+
+The first release, proven by the adoption pilots for laravel-rust-captcha and laravel-go-captcha.
+
 ### Added
 
 - The `kit` command (Python 3.11+, standard library only): `kit new` (Rust or Go, port or original),
@@ -33,5 +37,10 @@ All notable changes to the package kit. The format follows
   and no telemetry.
 - No AI attribution in commits or pull requests; `oss-check` fails a commit that has it, and generated
   packages turn Claude Code's off in `.claude/settings.json`.
-- Organisation defaults: profile, contributing guide, security policy, support, code of conduct,
-  issue templates and the pull request template.
+- The general guides every package's copies link to: contributing guide, security policy, support,
+  code of conduct, issue templates and the pull request template.
+- The central daily run (`.github/workflows/fleet.yml`): the framework canary (lowest, latest, head, with the
+  resolved revision checked), advisories and kit lag, reported as grouped issues in this repository.
+- Ports that share another port's fixtures (`--fixtures-from`), with the owner's count and ability ids
+  copied by `kit parity sync`.
+- Go packages pin a `toolchain` patch release; the Go tools build with it.
