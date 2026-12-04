@@ -1,0 +1,79 @@
+# The reusable CI for every bowerbird-si package. A package's .github/workflows/ci.yml calls it, pinned
+# by full commit SHA; every check lives in `kit ci`, so this file only prepares a runner and calls it.
+#
+# The kit's tools are checked out at the revision that was called (job.workflow_sha), never from the
+# package's checkout, and the package's kit.toml must pin that same revision.
+name: Package CI
+
+on:
+  workflow_call:
+    inputs:
+      path:
+        description: The package's directory in the calling repository.
+        type: string
+        default: .
+
+permissions:
+  contents: read
+
+jobs:
+  kit:
+    name: kit ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      CI: "true"
+      KIT_SHA: ${{ job.workflow_sha }}
+      PACKAGE: ${{ inputs.path }}
+    steps:
+      - name: The called kit revision is known
+        run: |
+          if ! printf '%s' "$KIT_SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::job.workflow_sha is empty or not a commit SHA; refusing to fetch the kit at an unknown revision"
+            exit 1
+          fi
+          echo "kit revision: $KIT_SHA"
+
+      - name: Check out the package
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the kit at the called revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowerbird-si/.github
+          ref: ${{ job.workflow_sha }}
+          path: .bowerbird-kit
+          persist-credentials: false
+
+      - name: The kit and the package agree on the revision
+        run: |
+          echo ".bowerbird-kit/" >> .git/info/exclude
+          test "$(git -C .bowerbird-kit rev-parse HEAD)" = "$KIT_SHA"
+          pinned=$(sed -n 's/^commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' "$PACKAGE/kit.toml" | head -n 1)
+          if [ "$pinned" != "$KIT_SHA" ]; then
+            echo "::error file=$PACKAGE/kit.toml::kit.toml pins the kit at ${pinned:-nothing} but CI called $KIT_SHA. Run kit upgrade so both agree."
+            exit 1
+          fi
+
+      - name: Set up Go
+        if: hashFiles(format('{0}/go.mod', inputs.path)) != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ inputs.path }}/go.mod
+          cache-dependency-path: ${{ inputs.path }}/go.sum
+
+      - name: Cache Rust builds
+        if: hashFiles(format('{0}/Cargo.toml', inputs.path)) != ''
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ inputs.path }}
+
+      - name: kit ci
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .bowerbird-kit/bin/kit --root "$PACKAGE" ci
