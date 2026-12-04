@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+
+import fnmatch
+
 import json
 import os
 import shlex
@@ -306,6 +310,64 @@ def report_immutable_releases(api):
                                                else "disabled or unavailable."))
 
 
+USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*['\"]?([^'\"\s#]+)", re.M)
+GITHUB_OWNED = ("actions/", "github/")
+
+
+def workflow_actions(root):
+    """Every external action and reusable workflow the package's workflows use, as owner/repo[/path]@ref."""
+    found = set()
+    workflows = root / ".github" / "workflows"
+    for path in sorted(workflows.glob("*.y*ml")) if workflows.is_dir() else []:
+        for ref in USES_RE.findall(path.read_text()):
+            if not ref.startswith(("./", "docker://")):
+                found.add(ref)
+    return sorted(found)
+
+
+def _allowed(ref, policy, owner):
+    target = ref.split("@", 1)[0]
+    if target.split("/", 1)[0] == owner:
+        return True  # the organisation's own repositories (the kit's reusable workflow)
+    if policy.get("github_owned_allowed") and target.startswith(GITHUB_OWNED):
+        return True
+    return any(fnmatch.fnmatchcase(ref, pattern) or fnmatch.fnmatchcase(target, pattern)
+               for pattern in policy.get("patterns_allowed", []))
+
+
+def report_actions(api, root, repo):
+    """Every action the workflows use is allowed to run: report the exact lines an org admin must add."""
+    try:
+        permissions = api("actions/permissions")
+    except KitError as error:
+        print(f"GitHub Actions permissions: unavailable ({error}).")
+        return False
+    if not permissions or not permissions.get("enabled", True):
+        print("GitHub Actions: disabled for this repository.")
+        return False
+    if permissions.get("allowed_actions") == "all":
+        print("GitHub Actions: all actions allowed.")
+        return True
+    if permissions.get("allowed_actions") == "local_only":
+        policy = {"github_owned_allowed": False, "patterns_allowed": []}
+    else:
+        try:
+            policy = api("actions/permissions/selected-actions") or {}
+        except KitError as error:
+            print(f"GitHub Actions allowlist: unavailable ({error}).")
+            return False
+    owner = repo.split("/", 1)[0]
+    blocked = [ref for ref in workflow_actions(root) if not _allowed(ref, policy, owner)]
+    if not blocked:
+        print("GitHub Actions allowlist: every action the workflows use is allowed.")
+        return True
+    print("GitHub Actions allowlist: these actions are not allowed, so the workflows fail at startup. An "
+          f"organisation admin adds each line under Settings > Actions > General ({owner}):")
+    for ref in blocked:
+        print(f"  {ref}")
+    return False
+
+
 BOOTSTRAP_COMMAND = (
     'python3 -I "$KIT_DIR/bin/kit" --root "$PACKAGE_DIR" release bootstrap '
     '--version "$VERSION" --run-id "$RUN_ID" --token-file "$TOKEN_FILE"'
@@ -344,6 +406,7 @@ def setup(root, repo, crates, apply):
         print(f"GitHub main protection could not be established: {error}")
         main_ok = False
     report_immutable_releases(api)
+    actions_ok = report_actions(api, root, repo)
     missing = []
     for name in crates:
         if crate_record(name) is None:
@@ -353,7 +416,7 @@ def setup(root, repo, crates, apply):
                   "(the public crates.io API does not expose this configuration).")
     if missing:
         first_publish(missing)
-    complete = environment_ok and ruleset_ok and main_ok
+    complete = environment_ok and ruleset_ok and main_ok and actions_ok
     if not complete:
         print("Release setup incomplete.")
     return int(not complete)

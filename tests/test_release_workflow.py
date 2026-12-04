@@ -1,3 +1,4 @@
+import unittest
 import base64
 import contextlib
 import hashlib
@@ -29,6 +30,8 @@ class FakeGitHub:
         self.classic = None
         self.head = "a" * 40
         self.writes = []
+        self.allowed = {"github_owned_allowed": True, "patterns_allowed": ["Swatinem/rust-cache@*",
+                        "rust-lang/crates-io-auth-action@" + "6" * 40]}
 
     def __call__(self, path, *, method="GET", body=None):
         if method != "GET":
@@ -37,6 +40,10 @@ class FakeGitHub:
             return {"permissions": {"admin": True}}
         if path == "immutable-releases":
             return {"enabled": True}
+        if path == "actions/permissions":
+            return {"enabled": True, "allowed_actions": "selected"}
+        if path == "actions/permissions/selected-actions":
+            return self.allowed
         if path == "branches/main/protection":
             return self.classic
         if path == release_setup.ENVIRONMENT:
@@ -719,3 +726,26 @@ class WorkflowTests(GeneratedTestCase):
                 report = oss_check.Report()
                 oss_check.check_workflows(root, cfg, report)
                 self.assertTrue(any(finding in error.message for error in report.errors), report.errors)
+
+
+class ActionsAllowlistTests(unittest.TestCase):
+    def test_blocked_actions_are_reported_with_the_exact_line(self):
+        import contextlib, io, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / ".github/workflows/release.yml").write_text(
+                "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@" + "1" * 40 + " # v7\n"
+                "      - uses: rust-lang/crates-io-auth-action@" + "6" * 40 + " # v1\n"
+                "  b:\n    uses: bowerbird-si/package-kit/.github/workflows/package.yml@" + "2" * 40 + "\n")
+            api = FakeGitHub()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertTrue(release_setup.report_actions(api, root, "bowerbird-si/x"))
+            api.allowed = {"github_owned_allowed": True, "patterns_allowed": ["Swatinem/rust-cache@*"]}
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertFalse(release_setup.report_actions(api, root, "bowerbird-si/x"))
+            self.assertIn("rust-lang/crates-io-auth-action@" + "6" * 40, out.getvalue())
+            self.assertNotIn("actions/checkout", out.getvalue())

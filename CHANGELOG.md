@@ -5,6 +5,14 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-04
+
+### Fixed
+
+- `kit release --setup` checks that every action and reusable workflow the package's workflows use is allowed
+  by the effective Actions policy (repository or organisation), and prints the exact pinned line an
+  organisation admin adds. A blocked action made the first `release.yml` runs fail at startup.
+
 ## [0.2.0] - 2026-12-04
 
 The release system: unattended, verified releases for Rust and Go packages. See the `release-package`
