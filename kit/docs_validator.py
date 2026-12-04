@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 from .config import KitToml
-from .util import KitError, git
+from .util import KIT_ROOT, KitError, git
 
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "bowerbird-kit"
 
@@ -62,7 +62,8 @@ def entry(root: Path, cfg: KitToml) -> str:
         except KitError:
             pass
     fields = {"slug": cfg.slug, "name": cfg.name, "title": cfg.name, "summary": cfg.description or cfg.name,
-              "used_in_bowerbird": cfg.used_in_bowerbird, "trust_line": cfg.trust_line}
+              "used_in_bowerbird": cfg.used_in_bowerbird, "trust_line": cfg.trust_line,
+              "maintenance": cfg.maintenance}
     lines = ["[[package]]"] + [f"{k} = {_toml(v)}" for k, v in fields.items()]
     for credit in based_on:
         lines += ["", "[[package.based_on]]"] + [f"{k} = {_toml(v)}" for k, v in credit.items()]
@@ -80,7 +81,8 @@ def validate(root: Path, cfg: KitToml, repo: str, sha: str, network: bool) -> li
         entry_file = Path(tmp) / "entry.toml"
         entry_file.write_text(entry(root, cfg))
         cmd = [sys.executable, "-B", str(docs_root / "scripts" / "sync.py"), "check-package", str(root),
-               "--slug", cfg.slug, "--ecosystem", ecosystem(cfg), "--entry", str(entry_file), "--json"]
+               "--slug", cfg.slug, "--ecosystem", ecosystem(cfg), "--entry", str(entry_file),
+               "--kit-dir", str(KIT_ROOT), "--json"]
         if network:
             cmd.append("--registry")
         result = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})

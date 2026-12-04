@@ -58,7 +58,7 @@ THIRD_PARTY = [
 REQUIRED_TOPICS = {"rust": {"laravel", "rust", "laravel-rust"}, "go": {"laravel", "go", "laravel-go"}}
 DOCS_REPO = "bowerbird-si/docs"
 # The docs site's validator, at a pinned commit, so a package that passes here publishes there.
-DOCS_PIN = "f0c73c6048693c6d08eb285302e93a75c168d1a6"
+DOCS_PIN = "7912f7347150304d77dcd10dac8b50690902750b"
 AI_TOOLS = r"claude|anthropic|codex|openai|chatgpt|gpt-?\d|copilot|cursor|gemini|grok|devin|aider|windsurf|" \
     r"codeium|tabnine|amazon q|jules|kiro|sourcegraph|cody"
 # A Co-authored-by trailer naming an AI tool or an AI vendor's address.
