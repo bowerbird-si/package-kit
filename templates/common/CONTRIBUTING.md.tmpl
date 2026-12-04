@@ -13,7 +13,14 @@ scripts/kit ci --list   # the steps; run one with scripts/kit ci <step>
 ```
 
 You need git, Python 3.11 or newer and {{toolchain_name}}.
-{{#port}}
+{{#follower}}
+
+## Change behaviour
+
+This package follows {{upstream_package}}, and PHP is the oracle. Its fixtures are shared with another
+port of the same package, which owns and regenerates them (`[fixtures] source` in `parity.toml`). Propose
+new cases there; take new fixtures here with `scripts/kit parity sync`.
+{{/follower}}{{#owner}}
 
 ## Change behaviour
 
@@ -24,7 +31,7 @@ This package follows {{upstream_package}}, and PHP is the oracle:
 3. Make the {{lang_name}} change and its tests; mark the ability in `parity.toml`.
 
 Never edit generated fixtures by hand. See [conformance/README.md](conformance/README.md).
-{{/port}}
+{{/owner}}
 
 ## Commits and pull requests
 

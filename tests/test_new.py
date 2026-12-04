@@ -71,3 +71,28 @@ class GenerateTests(PackageTestCase):
                 else:
                     self.assertTrue((root / "design/SPEC.md").is_file())
                     self.assertFalse((root / "parity.toml").exists())
+
+
+class FollowerTests(PackageTestCase):
+    def test_a_follower_port_has_no_oracle_of_its_own(self):
+        from kit import parity
+        source = "github.com/bowerbird-si/laravel-rust-demo@" + "c" * 40 + ":conformance/fixtures"
+        with patch.object(parity, "sync", side_effect=KitError("offline")):
+            root, cfg = self.package("go", "port", "--fixtures-from", source)
+        text = (root / "parity.toml").read_text()
+        self.assertIn(f'source = "{source}"', text)
+        self.assertIn('path = "testdata/conformance"', text)
+        self.assertNotIn("[environment]", text)
+        self.assertNotIn("[regenerate]", text)
+        self.assertFalse((root / "conformance").exists())
+        self.assertTrue((root / "testdata/conformance").is_dir())
+        p = parity.load(root)
+        self.assertEqual(p.fixture_source, source)
+        self.assertIn("never edit them", (root / "AGENTS.md").read_text())
+
+    def test_fixtures_from_needs_a_port_and_a_pinned_source(self):
+        code, _, error = self.cli("new", "laravel-go-x", "--lang", "go", "--kind", "original", "--dir",
+                                  str(self.scratch / "x"), "--fixtures-from",
+                                  "github.com/bowerbird-si/a@" + "c" * 40 + ":f")
+        self.assertEqual(code, 1)
+        self.assertIn("for ports", error)

@@ -9,7 +9,7 @@ commit = "{{upstream_commit}}"     # the full commit SHA of that release
 license = "{{upstream_license}}"
 url = "{{upstream_url}}"
 
-[environment]
+{{^follower}}[environment]
 # The normative PHP environment, pinned by digest. Fixtures generated elsewhere are not committed.
 image = "{{php_image}}"
 php = "{{php_version}}"
@@ -22,9 +22,15 @@ setup = "install-php-extensions @composer >/dev/null"
 command = "conformance/generate.sh"
 outputs = ["conformance/fixtures"]
 
-[fixtures]
-count = 0
+{{/follower}}[fixtures]
+{{^follower}}count = 0
 source = "self"
+{{/follower}}{{#follower}}# The fixtures come from their owner, another port of the same package. `scripts/kit parity sync`
+# copies them into `path` and copies the owner's count here; the owner's ability ids are shared.
+count = 0
+source = "{{fixtures_source}}"
+path = "{{fixtures_path}}"
+{{/follower}}
 
 [parity]
 level = "partial"

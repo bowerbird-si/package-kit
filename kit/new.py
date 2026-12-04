@@ -121,6 +121,15 @@ def context(args) -> dict:
     else:
         ctx.update({k: "" for k in ("upstream_package", "upstream_version", "upstream_commit",
                                     "upstream_license", "upstream_url")})
+    source = getattr(args, "fixtures_from", None)
+    if source and kind != "port":
+        raise KitError("--fixtures-from is for ports")
+    if source:
+        from .parity import SOURCE_RE
+        if not SOURCE_RE.fullmatch(source):
+            raise KitError("--fixtures-from is github.com/bowerbird-si/<repo>@<40-hex sha>:<path>")
+    ctx.update({"follower": bool(source), "owner": kind == "port" and not source, "fixtures_source": source or "",
+                "fixtures_path": "testdata/conformance" if lang == "go" else "conformance/fixtures"})
     ctx["quickstart_rust"] = render(QUICKSTART_RUST, ctx).rstrip("\n")
     ctx["quickstart_go"] = render(QUICKSTART_GO, ctx).rstrip("\n")
     return ctx
@@ -160,6 +169,8 @@ def generate(dest: Path, ctx: dict) -> list[str]:
             if src.is_dir():
                 continue
             rel = src.relative_to(layer).as_posix()
+            if ctx.get("follower") and rel.startswith("conformance/"):
+                continue  # a follower has no PHP oracle of its own: its fixtures come from the owner
             rel = rel.replace("__crate__", ctx["crate"]).replace("__pkg__", ctx["go_package"])
             if rel.endswith(".tmpl"):
                 rel = rel[: -len(".tmpl")]
@@ -202,6 +213,13 @@ def main(args) -> int:
     written = generate(dest, ctx)
     git(["init", "-q", "-b", "main"], dest)
     finish(dest, ctx)
+    if ctx["follower"]:
+        from . import parity
+        try:
+            parity.sync(parity.load(dest))
+        except KitError as error:
+            (dest / ctx["fixtures_path"]).mkdir(parents=True, exist_ok=True)
+            print(f"! could not copy the shared fixtures yet ({error}); run `scripts/kit parity sync` later")
     from . import config
     readme.write(dest, config.load(dest))
     print(f"✓ generated {ctx['name']} ({ctx['lang']}, {ctx['kind']}) in {dest}: {len(written)} files")
