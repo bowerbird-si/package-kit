@@ -512,11 +512,16 @@ class UpstreamLicence(unittest.TestCase):
                 self.assertEqual(len(self.findings(root)), 2)
                 (root / "NOTICE").write_text("")
                 self.assertEqual(len(self.findings(root)), 3)
+                agents = (root / "AGENTS.md").read_text()
+                self.assertIn("never\n  read or translate its source", agents)
+                (root / "AGENTS.md").write_text(agents + "\n- Implement from behaviour. It may be ported with the notice.\n")
+                self.assertEqual(len(self.findings(root)), 4)
 
     def test_translated_port_keeps_the_upstream_notice(self):
         root = self.port("MIT")
         self.assertEqual(self.findings(root), [])
         self.assertNotIn("## Provenance", (root / "README.md").read_text())
+        self.assertIn("may be translated", (root / "AGENTS.md").read_text())
         notice = (root / "NOTICE").read_text()
         self.assertIn("MIT licence text", notice)
         # Deleting the licence body fails even though the "Licence: MIT" line remains.

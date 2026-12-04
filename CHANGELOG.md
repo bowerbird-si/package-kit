@@ -5,6 +5,14 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-04
+
+### Fixed
+
+- The generated `AGENTS.md` follows the upstream licence: an independent port tells implementers never to read
+  or translate the upstream source. `oss-check` fails an independent port whose `AGENTS.md` says the code may be
+  ported. Fix an existing `AGENTS.md` by hand (it isn't managed by `kit upgrade`).
+
 ### Changed
 
 - The `release-package` skill says a recovered release needs `--predicate-type` to verify.

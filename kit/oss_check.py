@@ -409,6 +409,11 @@ def check_upstream_licence(root: Path, cfg: config.KitToml, r: Report) -> None:
         if "independent implementation" not in section or "contains no code" not in section:
             r.error("upstream-licence", f"{up.package} is {up.license}: the README needs a `## Provenance` section "
                     "saying the port is an independent implementation that contains no code from it", "README.md")
+        agents = (root / "AGENTS.md").read_text() if (root / "AGENTS.md").is_file() else ""
+        if re.search(r"may be (ported|translated)", " ".join(agents.split()), re.I):
+            r.error("upstream-licence", f"{up.package} is {up.license}: AGENTS.md must not say its code may be "
+                    "ported; use the independent-implementation rule from the kit's AGENTS.md template",
+                    "AGENTS.md")
         flat = " ".join(notice.split()).lower()
         if "independent implementation" not in flat or re.search(r"(ported|translated) from", flat):
             r.error("upstream-licence", f"{up.package} is {up.license}: NOTICE must say the port is an independent "
