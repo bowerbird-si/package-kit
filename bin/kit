@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""The bowerbird-si package kit. Run `kit --help`."""
+import sys
+from pathlib import Path
+
+if sys.version_info < (3, 11):
+    sys.exit("kit needs Python 3.11 or newer")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from kit.cli import main  # noqa: E402
+
+sys.exit(main(sys.argv[1:]))

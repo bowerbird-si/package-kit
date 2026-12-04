@@ -1,0 +1,648 @@
+"""`oss-check` v0.1: the checks for problems that have already bitten, run by `kit oss-check` and `kit ci`.
+
+Each finding names its rule, so a failure points at the standard it enforces. Errors fail the run;
+warnings are printed. Network checks (the docs site's validator, the GitHub repository metadata, the
+packaged archive) run when `--network` is on, which `kit ci` sets in CI.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import glob
+import json
+import os
+import re
+import subprocess
+import tomllib
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import config, names, parity
+from .util import KIT_ROOT, KitError, git, kit_commit, tracked_files
+
+DISCLAIMER = "Community package, not affiliated with Laravel."
+TRUST_LINE = "Used in production across multiple projects"
+BANNED_WORDS = [
+    "blazing", "blazingly", "seamless", "seamlessly", "robust", "comprehensive", "powerful", "leverage",
+    "leverages", "leveraging", "effortless", "effortlessly", "cutting-edge", "state-of-the-art", "game-changer",
+    "game-changing", "supercharge", "supercharged", "revolutionary", "world-class", "best-in-class",
+    "lightning-fast", "next-generation", "unleash", "elevate", "delve",
+]
+BANNED_RE = re.compile(r"(?<![\w-])(" + "|".join(re.escape(w) for w in BANNED_WORDS) + r")(?![\w-])", re.I)
+EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF☀-➿]")
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+MAILTO_RE = re.compile(r"mailto:", re.I)
+# Addresses that are placeholders by definition (RFC 2606 and 6761), not anyone's address.
+PLACEHOLDER_DOMAINS = ("example.com", "example.org", "example.net", ".example", ".test", ".invalid", ".localhost")
+BOWERBIRD_RE = re.compile(r"\bBowerbird\b(?!\s+SI\b)(?!-si\b)", re.I)
+USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*['\"]?([^'\"\s#]+)['\"]?\s*(#.*)?$")
+TEXT_SUFFIXES = {".md", ".txt", ".toml", ".rs", ".go", ".yml", ".yaml", ".json", ".html", ".sh", ".py", ".php",
+                 ".mod", ".cfg", ".ini", ".j2", ".jinja", ".svg", ""}
+# Third-party text: notices, lock files, vendored code and generated fixtures keep upstream names as written.
+THIRD_PARTY = [
+    "NOTICE", "NOTICE.*", "CREDITS.md", "LICENSE-*", "LICENSES/**", "**/LICENSE", "**/NOTICE", "*.lock",
+    "**/*.lock", "go.sum", "**/go.sum", "**/vendor/**", "third_party/**", "conformance/**/expected/**",
+    "conformance/**/fixtures/**", "conformance/fixtures/**", "conformance/expected/**", "testdata/**",
+    "**/testdata/**", ".agents/skills/**",
+]
+REQUIRED_TOPICS = {"rust": {"laravel", "rust", "laravel-rust"}, "go": {"laravel", "go", "laravel-go"}}
+DOCS_REPO = "bowerbird-si/docs"
+# The docs site's validator, at a pinned commit, so a package that passes here publishes there.
+DOCS_PIN = "82d3303bc47bcec2e13e0b05d0e842c8e7f30224"
+BADGE_RE = re.compile(r"\[!\[([^\]]*)\]\(([^)\s]+)\)\]\(([^)\s]+)\)")
+
+
+@dataclass
+class Finding:
+    rule: str
+    message: str
+    where: str = ""
+    warning: bool = False
+
+    def __str__(self) -> str:
+        mark = "!" if self.warning else "✗"
+        where = f"{self.where}: " if self.where else ""
+        return f"{mark} [{self.rule}] {where}{self.message}"
+
+
+@dataclass
+class Report:
+    findings: list[Finding] = field(default_factory=list)
+
+    def error(self, rule: str, message: str, where: str = "") -> None:
+        self.findings.append(Finding(rule, message, where))
+
+    def warn(self, rule: str, message: str, where: str = "") -> None:
+        self.findings.append(Finding(rule, message, where, warning=True))
+
+    @property
+    def errors(self) -> list[Finding]:
+        return [f for f in self.findings if not f.warning]
+
+
+def _matches(path: str, patterns: list[str]) -> bool:
+    return any(fnmatch.fnmatch(path, p) or fnmatch.fnmatch("/" + path, "*/" + p) for p in patterns)
+
+
+def _text(root: Path, rel: str) -> str | None:
+    path = root / rel
+    if path.suffix.lower() not in TEXT_SUFFIXES and path.name not in {"LICENSE", "NOTICE", "Makefile"}:
+        return None
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if b"\0" in data[:4096] or len(data) > 2_000_000:
+        return None
+    return data.decode("utf-8", errors="replace")
+
+
+def _strip_code(markdown: str) -> str:
+    """Markdown without fenced code blocks and inline code, keeping line numbers."""
+    out, fence = [], None
+    for line in markdown.splitlines():
+        m = re.match(r"^\s{0,3}(`{3,}|~{3,})", line)
+        if m:
+            fence = None if fence and m.group(1)[0] == fence else (fence or m.group(1)[0])
+            out.append("")
+            continue
+        out.append("" if fence else re.sub(r"`[^`]*`", "", line))
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Cargo and Go metadata
+
+
+def cargo_manifests(root: Path) -> tuple[dict, list[tuple[Path, dict]]]:
+    """The root manifest and every member manifest of the workspace."""
+    top = tomllib.loads((root / "Cargo.toml").read_text())
+    members: list[tuple[Path, dict]] = []
+    if "package" in top:
+        members.append((root / "Cargo.toml", top))
+    for pattern in top.get("workspace", {}).get("members", []):
+        for d in sorted(glob.glob(str(root / pattern))):
+            manifest = Path(d) / "Cargo.toml"
+            if manifest.is_file():
+                members.append((manifest, tomllib.loads(manifest.read_text())))
+    return top, members
+
+
+def _field(manifest: dict, top: dict, key: str):
+    value = manifest.get("package", {}).get(key)
+    if isinstance(value, dict) and value.get("workspace"):
+        return top.get("workspace", {}).get("package", {}).get(key)
+    return value
+
+
+def publishable(manifest: dict) -> bool:
+    return manifest.get("package", {}).get("publish", True) is not False
+
+
+def rust_version(root: Path) -> str:
+    top, members = cargo_manifests(root)
+    for _, m in members:
+        v = _field(m, top, "rust-version")
+        if v:
+            return str(v)
+    return ""
+
+
+def go_version(root: Path) -> str:
+    m = re.search(r"(?m)^go\s+(\d+\.\d+(?:\.\d+)?)\s*$", (root / "go.mod").read_text())
+    return m.group(1) if m else ""
+
+
+def go_module(root: Path) -> str:
+    m = re.search(r"(?m)^module\s+(\S+)", (root / "go.mod").read_text())
+    return m.group(1) if m else ""
+
+
+def main_crate(root: Path, cfg: config.KitToml) -> str:
+    top, members = cargo_manifests(root)
+    names_ = [m["package"]["name"] for _, m in members if publishable(m)]
+    return cfg.name if cfg.name in names_ else (names_[0] if names_ else cfg.name)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The checks
+
+
+def check_licence(root: Path, cfg: config.KitToml, r: Report, network: bool) -> None:
+    lic = root / "LICENSE"
+    if not lic.is_file():
+        r.error("licence", "LICENSE is missing (MIT, Copyright (c) <year> Bowerbird SI)")
+    else:
+        text = lic.read_text()
+        if "MIT License" not in text or "Permission is hereby granted, free of charge" not in text:
+            r.error("licence", "LICENSE must be the MIT licence", "LICENSE")
+        if not re.search(r"Copyright \(c\) \d{4}(?:-\d{4})? Bowerbird SI\b", text):
+            r.error("licence", "the copyright line must read `Copyright (c) <year> Bowerbird SI`", "LICENSE")
+    if cfg.language == "rust":
+        top, members = cargo_manifests(root)
+        for path, m in members:
+            if not publishable(m):
+                continue
+            rel = path.relative_to(root).as_posix()
+            if _field(m, top, "license") != "MIT":
+                r.error("licence", 'license = "MIT" is required', rel)
+            authors = _field(m, top, "authors") or []
+            if authors and authors != ["Bowerbird SI"]:
+                r.error("licence", 'authors must be ["Bowerbird SI"] or left out', rel)
+            if network:
+                name = m["package"]["name"]
+                result = subprocess.run(["cargo", "package", "--list", "--allow-dirty", "-p", name], cwd=root,
+                                        capture_output=True, text=True)
+                if result.returncode != 0:
+                    r.error("archive", f"cargo package --list failed: {result.stderr.strip()[-400:]}", rel)
+                    continue
+                files = set(result.stdout.split())
+                for needed in ("LICENSE", "README.md"):
+                    if needed not in files:
+                        r.error("archive", f"the packaged crate lacks {needed} (set `include` or copy it into "
+                                           "the crate folder)", rel)
+                if (root / "NOTICE").is_file() and "NOTICE" not in files:
+                    r.error("archive", "the packaged crate lacks NOTICE", rel)
+    else:
+        if not (root / "go.mod").is_file():
+            r.error("licence", "go.mod is missing")
+        # The module zip holds every file under the module root; LICENSE at the root is what pkg.go.dev reads.
+
+
+def check_privacy(root: Path, cfg: config.KitToml, r: Report, files: list[str]) -> None:
+    third_party = THIRD_PARTY + cfg.third_party
+    allowed = set(cfg.allow_emails)
+    for rel in files:
+        if _matches(rel, third_party):
+            continue
+        text = _text(root, rel)
+        if text is None:
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            if MAILTO_RE.search(line):
+                r.error("privacy", "a mailto: link (people reach maintainers through GitHub)", f"{rel}:{number}")
+            for email in EMAIL_RE.findall(line):
+                domain = email.split("@", 1)[1].lower()
+                if email in allowed or domain.endswith(PLACEHOLDER_DOMAINS) or domain in PLACEHOLDER_DOMAINS:
+                    continue
+                if re.search(r"\.(png|svg|jpe?g|gif|webp|js|css)$", email, re.I):
+                    continue  # retina asset names such as logo@2x.png
+                r.error("privacy", "an email address in publisher copy", f"{rel}:{number}")
+            if names.contains(line):
+                r.error("privacy", "a blocked personal name", f"{rel}:{number}")
+
+
+def check_commits(root: Path, r: Report, rev_range: str) -> None:
+    """Blocked names in commit authors, committers and messages. Contributors' own identities are fine."""
+    try:
+        log = git(["log", "--format=%H%x1f%an%x1f%cn%x1f%B%x1e", rev_range], root)
+    except KitError:
+        r.warn("commits", f"could not read the commits in {rev_range}")
+        return
+    for entry in log.split("\x1e"):
+        parts = entry.strip().split("\x1f")
+        if len(parts) < 4:
+            continue
+        sha, author, committer, message = parts
+        if names.contains(" ".join((author, committer, message))):
+            r.error("commits", "a blocked personal name in the author, committer or message", sha[:12])
+
+
+def check_wording(root: Path, cfg: config.KitToml, r: Report) -> None:
+    readme = root / "README.md"
+    if not readme.is_file():
+        r.error("readme", "README.md is missing")
+        return
+    text = readme.read_text()
+    prose = _strip_code(text)
+    if cfg.laravel and DISCLAIMER not in text:
+        r.error("wording", f'the README must say "{DISCLAIMER}"', "README.md")
+    if (TRUST_LINE in text) != cfg.trust_line:
+        if cfg.trust_line:
+            r.error("wording", "trust_line = true in kit.toml, but the README lacks the trust line", "README.md")
+        else:
+            r.error("wording", "the trust line is opt-in: set trust_line = true in kit.toml only when it is true",
+                    "README.md")
+    md_files = ["README.md"] + sorted(p.relative_to(root).as_posix() for p in (root / "docs").glob("*.md")
+                                      if not p.name.startswith(("_", ".")))
+    for rel in md_files:
+        body = _strip_code((root / rel).read_text())
+        for number, line in enumerate(body.splitlines(), 1):
+            for m in BANNED_RE.finditer(line):
+                r.error("voice", f"banned word {m.group(1)!r}: say what it does instead", f"{rel}:{number}")
+            if line.lstrip().startswith("#") and EMOJI_RE.search(line):
+                r.error("voice", "no emoji in headings", f"{rel}:{number}")
+            if not cfg.used_in_bowerbird and BOWERBIRD_RE.search(re.sub(r"https?://\S+", "", line)):
+                r.error("wording", "name Bowerbird only when Bowerbird runs the package (used_in_bowerbird)",
+                        f"{rel}:{number}")
+            if "utm_" in line:
+                r.error("wording", "no UTM parameters in links", f"{rel}:{number}")
+    del prose
+
+
+def check_manifest_metadata(root: Path, cfg: config.KitToml, r: Report) -> None:
+    if cfg.language != "rust":
+        return
+    top, members = cargo_manifests(root)
+    want = {
+        "homepage": f"https://oss.bowerbird.si/{cfg.slug}/",
+        "repository": f"https://github.com/bowerbird-si/{cfg.name}",
+    }
+    for path, m in members:
+        if not publishable(m):
+            continue
+        rel = path.relative_to(root).as_posix()
+        crate = m["package"]["name"]
+        for key, value in {**want, "documentation": f"https://docs.rs/{crate}"}.items():
+            got = _field(m, top, key)
+            if got != value:
+                r.error("metadata", f'{key} = "{value}" (found {got!r})', rel)
+        for key in ("description", "readme", "keywords", "categories", "rust-version"):
+            if not _field(m, top, key):
+                r.error("metadata", f"`{key}` is required for a published crate", rel)
+        desc = _field(m, top, "description") or ""
+        if cfg.laravel and "not affiliated with Laravel" not in desc:
+            r.error("wording", 'the description must end with "Community package, not affiliated with Laravel."',
+                    rel)
+
+
+def _lib_roots(root: Path) -> list[Path]:
+    top, members = cargo_manifests(root)
+    roots = []
+    for path, m in members:
+        if not publishable(m):
+            continue
+        lib = m.get("lib", {}).get("path", "src/lib.rs")
+        if (path.parent / lib).is_file():
+            roots.append(path.parent / lib)
+    return roots
+
+
+def check_rust_code(root: Path, cfg: config.KitToml, r: Report) -> None:
+    if cfg.language != "rust":
+        return
+    top, _ = cargo_manifests(root)
+    lints = top.get("workspace", {}).get("lints", {})
+    rust_lints = lints.get("rust", {})
+    clippy = lints.get("clippy", {})
+
+    def level(table: dict, name: str) -> str:
+        v = table.get(name)
+        return v.get("level", "") if isinstance(v, dict) else (v or "")
+
+    for lib in _lib_roots(root):
+        rel = lib.relative_to(root).as_posix()
+        head = lib.read_text()
+        if "#![forbid(unsafe_code)]" not in head and level(rust_lints, "unsafe_code") != "forbid":
+            r.error("code", "#![forbid(unsafe_code)] (or unsafe_code = \"forbid\" in [workspace.lints.rust])", rel)
+        if "#![deny(missing_docs)]" not in head and level(rust_lints, "missing_docs") not in {"deny", "forbid"}:
+            r.error("code", "#![deny(missing_docs)] (or missing_docs = \"deny\" in [workspace.lints.rust])", rel)
+    for lint in ("unwrap_used", "expect_used"):
+        if level(clippy, lint) not in {"deny", "forbid"}:
+            r.error("code", f'{lint} = "deny" in [workspace.lints.clippy] (tests may unwrap; see clippy.toml)',
+                    "Cargo.toml")
+
+
+def check_workflows(root: Path, cfg: config.KitToml, r: Report) -> None:
+    wf_dir = root / ".github" / "workflows"
+    for bot in (".github/renovate.json", "renovate.json", ".renovaterc", ".renovaterc.json",
+                ".github/dependabot.yml", ".github/dependabot.yaml"):
+        if (root / bot).exists():
+            r.error("workflows", "no dependency bots in packages (no CI storms); dependencies move when the "
+                                 "package is next worked on", bot)
+    if not wf_dir.is_dir():
+        r.error("workflows", ".github/workflows/ci.yml is missing (the thin wrapper around the kit)")
+        return
+    kit_uses = []
+    for wf in sorted(wf_dir.glob("*.y*ml")):
+        rel = wf.relative_to(root).as_posix()
+        text = wf.read_text()
+        lines = text.splitlines()
+        if not re.search(r"(?m)^permissions:", text):
+            r.error("workflows", "set top-level `permissions:` explicitly", rel)
+        if re.search(r"(?m)^\s*schedule:", text):
+            r.error("workflows", "no scheduled workflows in packages; the kit's central daily run covers them", rel)
+        if "pull_request_target" in text:
+            r.error("workflows", "pull_request_target is not allowed", rel)
+        if re.search(r"secrets:\s*inherit", text):
+            r.error("workflows", "secrets: inherit is not allowed", rel)
+        if re.search(r"(?m)^\s*pull_request\s*:|^on:.*pull_request|^\s*-\s*pull_request\s*$", text) and \
+                "secrets." in text:
+            r.error("workflows", "no secrets in workflows that run on pull requests", rel)
+        for number, line in enumerate(lines, 1):
+            m = USES_RE.match(line)
+            if not m:
+                continue
+            ref = m.group(1)
+            if ref.startswith("./") or ref.startswith("docker://"):
+                continue
+            target, _, version = ref.partition("@")
+            if not re.fullmatch(r"[0-9a-f]{40}", version):
+                r.error("workflows", f"pin {target} by full commit SHA", f"{rel}:{number}")
+            elif not m.group(2):
+                r.error("workflows", f"add the version as a comment after the SHA of {target}", f"{rel}:{number}")
+            if target.startswith("bowerbird-si/.github/"):
+                kit_uses.append((version, f"{rel}:{number}"))
+    if not kit_uses:
+        r.error("workflows", "no workflow calls the kit (bowerbird-si/.github/.github/workflows/package.yml)")
+    for version, where in kit_uses:
+        if version != cfg.kit_commit:
+            r.error("pin", f"the workflow pins the kit at {version[:12]} but kit.toml pins {cfg.kit_commit[:12]}; "
+                           "run `kit upgrade`", where)
+
+
+def check_agents(root: Path, cfg: config.KitToml, r: Report) -> None:
+    claude = root / "CLAUDE.md"
+    if not claude.is_file() or claude.read_text().strip() != "@AGENTS.md":
+        r.error("agents", "CLAUDE.md must contain only `@AGENTS.md`", "CLAUDE.md")
+    if not (root / "AGENTS.md").is_file():
+        r.error("agents", "AGENTS.md is missing")
+    link = root / ".claude" / "skills"
+    if not link.is_symlink() or os.readlink(link) != "../.agents/skills":
+        r.error("agents", ".claude/skills must be a symlink to ../.agents/skills", ".claude/skills")
+    for f in ("CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md"):
+        if not (root / f).is_file():
+            r.error("layout", f"{f} is missing")
+    if not (root / "docs" / "index.md").is_file():
+        r.error("layout", "docs/index.md is missing")
+    if cfg.kind == "original" and not (root / "design").is_dir():
+        r.error("layout", "original packages keep their spec and decisions in design/")
+    if cfg.security_sensitive and not (root / "design" / "threat-model.md").is_file():
+        r.warn("security", "security-sensitive packages need design/threat-model.md before a release")
+
+
+def check_vendored(root: Path, cfg: config.KitToml, r: Report) -> None:
+    """The vendored skills equal the kit's skills at the pinned commit (not the latest kit)."""
+    pinned = cfg.kit_commit
+    running = kit_commit()
+    expected: dict[str, bytes] = {}
+    if running == pinned:
+        base = KIT_ROOT / "skills"
+        for p in sorted(base.rglob("*")):
+            if p.is_file():
+                expected[p.relative_to(base).as_posix()] = p.read_bytes()
+    else:
+        try:
+            listing = git(["ls-tree", "-r", "--name-only", pinned, "--", "skills"], KIT_ROOT)
+        except KitError:
+            r.error("pin", f"the running kit ({running[:12] or 'unknown'}) does not have the pinned commit "
+                           f"{pinned[:12]}; run scripts/kit, which uses the pinned kit")
+            return
+        for rel in listing.splitlines():
+            out = subprocess.run(["git", "show", f"{pinned}:{rel}"], cwd=KIT_ROOT, capture_output=True)
+            expected[rel.removeprefix("skills/")] = out.stdout
+    target = root / ".agents" / "skills"
+    kit_skills = {k.split("/", 1)[0] for k in expected}
+    for rel, data in expected.items():
+        path = target / rel
+        if not path.is_file():
+            r.error("skills", f".agents/skills/{rel} is missing; run `kit upgrade`")
+        elif path.read_bytes() != data:
+            r.error("skills", f".agents/skills/{rel} differs from the pinned kit; vendored skills are never "
+                              "edited in place (run `kit upgrade`)")
+    if target.is_dir():
+        for skill in sorted(kit_skills):
+            for p in sorted((target / skill).rglob("*")):
+                if p.is_file() and p.relative_to(target).as_posix() not in expected:
+                    r.error("skills", f".agents/skills/{p.relative_to(target).as_posix()} is not in the pinned kit")
+
+
+def check_parity(root: Path, cfg: config.KitToml, r: Report) -> None:
+    present = (root / "parity.toml").is_file()
+    if cfg.kind == "original":
+        if present:
+            r.error("parity", "parity.toml is for ports; set kind = \"port\" in kit.toml or remove it")
+        return
+    try:
+        p = parity.load(root)
+    except KitError as error:
+        r.error("parity", str(error))
+        return
+    for problem in parity.validate(p):
+        r.error("parity", problem, "parity.toml")
+
+
+def classify_badge(img: str, link: str) -> str:
+    if "/actions/workflows/" in img and img.endswith("badge.svg"):
+        return "ci"
+    if "img.shields.io/crates/v/" in img or "pkg.go.dev/badge/" in img:
+        return "registry"
+    if "img.shields.io/docsrs/" in img or "docs.rs/" in img:
+        return "docs"
+    if "img.shields.io/endpoint" in img and "parity.json" in img:
+        return "parity"
+    if re.search(r"img\.shields\.io/badge/(MSRV|rustc|Go)-", img, re.I):
+        return "toolchain"
+    if re.search(r"img\.shields\.io/badge/licen[cs]e-MIT", img, re.I):
+        return "licence"
+    if re.search(r"img\.shields\.io/badge/unsafe-forbidden", img, re.I) or "securityscorecards.dev" in img:
+        return "safety"
+    return "unknown"
+
+
+BADGE_ORDER = ["ci", "registry", "docs", "parity", "toolchain", "licence", "safety"]
+
+
+def check_badges(root: Path, cfg: config.KitToml, r: Report) -> None:
+    readme = root / "README.md"
+    if not readme.is_file():
+        return
+    lines = readme.read_text().splitlines()
+    try:
+        title = next(i for i, line in enumerate(lines) if line.startswith("# "))
+    except StopIteration:
+        r.error("readme", "the README starts with `# <package name>`", "README.md")
+        return
+    block = []
+    for line in lines[title + 1:]:
+        if not line.strip():
+            if block:
+                break
+            continue
+        if not BADGE_RE.search(line):
+            break
+        block.append(line)
+    found = [(classify_badge(img, link), alt, img, link) for line in block for alt, img, link in BADGE_RE.findall(line)]
+    if not found:
+        r.error("badges", "the badge row goes directly under the title (the readme skill)", "README.md")
+        return
+    if len(found) > 7:
+        r.error("badges", "at most seven badges", "README.md")
+    kinds = [k for k, *_ in found]
+    for kind, alt, img, _ in found:
+        if kind == "unknown":
+            r.error("badges", f"badge {alt!r} is not one of the seven allowed ({img})", "README.md")
+    if [k for k in kinds if k != "unknown"] != [k for k in BADGE_ORDER if k in kinds]:
+        r.error("badges", "badges must follow the order " + ", ".join(BADGE_ORDER), "README.md")
+    if len(set(kinds)) != len(kinds):
+        r.error("badges", "each badge appears once", "README.md")
+    for required in ("ci", "toolchain", "licence"):
+        if required not in kinds:
+            r.error("badges", f"the {required} badge is required", "README.md")
+    by_kind = {k: (alt, img, link) for k, alt, img, link in found}
+    repo = f"github.com/bowerbird-si/{cfg.name}"
+    if "ci" in by_kind:
+        _, img, link = by_kind["ci"]
+        if repo not in img or "ci.yml" not in img or repo not in link:
+            r.error("badges", f"the CI badge shows and links to {repo}/actions/workflows/ci.yml", "README.md")
+    if "parity" in by_kind:
+        if not cfg.is_port:
+            r.error("badges", "the parity badge is for ports", "README.md")
+        _, img, link = by_kind["parity"]
+        if f"oss.bowerbird.si%2Fbadges%2F{cfg.slug}%2Fparity.json" not in img:
+            r.error("badges", f"the parity badge reads https://oss.bowerbird.si/badges/{cfg.slug}/parity.json",
+                    "README.md")
+    elif cfg.is_port:
+        r.error("badges", "ports show the PHP parity badge", "README.md")
+    if "toolchain" in by_kind:
+        _, img, _ = by_kind["toolchain"]
+        want = rust_version(root) if cfg.language == "rust" else go_version(root)
+        shown = re.search(r"badge/[^-]+-([0-9.]+)", img)
+        if want and (not shown or shown.group(1) != want):
+            r.error("badges", f"the toolchain badge must show {want} (from the manifest)", "README.md")
+    if "safety" in by_kind:
+        _, img, _ = by_kind["safety"]
+        if "unsafe-forbidden" in img:
+            if cfg.language != "rust":
+                r.error("badges", "the unsafe badge is for Rust", "README.md")
+            else:
+                f = Report()
+                check_rust_code(root, cfg, f)
+                if any("unsafe_code" in x.message for x in f.errors):
+                    r.error("badges", "the unsafe-forbidden badge needs forbid(unsafe_code) in every library crate",
+                            "README.md")
+            if cfg.security_sensitive:
+                r.error("badges", "security-sensitive packages show the OpenSSF Scorecard badge instead",
+                        "README.md")
+
+
+def check_generated(root: Path, cfg: config.KitToml, r: Report) -> None:
+    from . import readme as readme_mod
+    try:
+        stale = readme_mod.stale_sections(root, cfg)
+    except KitError as error:
+        r.error("readme", str(error), "README.md")
+        return
+    for section in stale:
+        r.error("readme", f"the generated `{section}` section is stale; run `scripts/kit readme`", "README.md")
+
+
+def check_docs(root: Path, cfg: config.KitToml, r: Report, network: bool) -> None:
+    from . import docs_validator
+    try:
+        problems = docs_validator.validate(root, cfg, DOCS_REPO, DOCS_PIN, network=network)
+    except KitError as error:
+        if network:
+            r.error("docs", str(error))
+        else:
+            r.warn("docs", f"{error} (the docs site's validator runs in CI)")
+        return
+    for problem in problems:
+        r.error("docs", problem)
+
+
+def check_github(cfg: config.KitToml, r: Report) -> None:
+    req = urllib.request.Request(f"https://api.github.com/repos/bowerbird-si/{cfg.name}",
+                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "bowerbird-kit"})
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.load(resp)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            r.warn("github", f"bowerbird-si/{cfg.name} is not public yet; repository metadata not checked")
+        else:
+            r.warn("github", f"GitHub API: {error}")
+        return
+    except (urllib.error.URLError, TimeoutError) as error:
+        r.warn("github", f"GitHub API unreachable: {error}")
+        return
+    if not data.get("description"):
+        r.error("github", "set the repository description (the crate or module description)")
+    homepage = f"https://oss.bowerbird.si/{cfg.slug}/"
+    if (data.get("homepage") or "").rstrip("/") + "/" != homepage:
+        r.error("github", f"set the repository homepage to {homepage}")
+    missing = REQUIRED_TOPICS[cfg.language] - set(data.get("topics", []))
+    if missing:
+        r.error("github", f"add the repository topics {', '.join(sorted(missing))} (and the package's domain)")
+
+
+def run_checks(root: Path, network: bool = False, rev_range: str | None = None) -> Report:
+    cfg = config.load(root)
+    r = Report()
+    files = tracked_files(root)
+    # Cheap, high-value checks first.
+    check_licence(root, cfg, r, network)
+    check_privacy(root, cfg, r, files)
+    check_wording(root, cfg, r)
+    check_badges(root, cfg, r)
+    check_manifest_metadata(root, cfg, r)
+    check_rust_code(root, cfg, r)
+    check_workflows(root, cfg, r)
+    check_agents(root, cfg, r)
+    check_vendored(root, cfg, r)
+    check_parity(root, cfg, r)
+    check_generated(root, cfg, r)
+    check_docs(root, cfg, r, network)
+    if rev_range:
+        check_commits(root, r, rev_range)
+    if network:
+        check_github(cfg, r)
+    return r
+
+
+def main(root: Path, network: bool, rev_range: str | None) -> int:
+    report = run_checks(root, network=network, rev_range=rev_range)
+    for f in report.findings:
+        print(f)
+    errors = len(report.errors)
+    warnings = len(report.findings) - errors
+    if errors:
+        print(f"oss-check: {errors} error(s), {warnings} warning(s)")
+        return 1
+    print(f"✓ oss-check passed ({warnings} warning(s))")
+    return 0

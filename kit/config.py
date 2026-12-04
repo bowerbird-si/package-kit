@@ -1,0 +1,144 @@
+"""`kit.toml`: the kit pin and a package's settings for the kit."""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .util import KitError
+
+LANGUAGES = {"rust", "go"}
+KINDS = {"port", "original"}
+MAINTENANCE = {"active", "maintenance", "unmaintained"}
+SERVICES = {"postgres", "redis", "mysql"}
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
+NAME_RE = re.compile(r"^[a-z][a-z0-9-]*[a-z0-9]$")
+
+KNOWN = {
+    "kit": {"version", "commit"},
+    "package": {"name", "slug", "language", "kind", "description", "maintenance", "security_sensitive",
+                "trust_line", "used_in_bowerbird", "laravel"},
+    "ci": {"services", "env", "skip", "run_examples"},
+    "oss_check": {"third_party", "allow_emails"},
+}
+
+
+@dataclass
+class KitToml:
+    path: Path
+    kit_version: str
+    kit_commit: str
+    name: str
+    slug: str
+    language: str
+    kind: str
+    description: str
+    maintenance: str = "active"
+    security_sensitive: bool = False
+    trust_line: bool = False
+    used_in_bowerbird: bool = False
+    laravel: bool = True
+    services: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    skip: dict[str, str] = field(default_factory=dict)
+    run_examples: list[str] = field(default_factory=list)
+    third_party: list[str] = field(default_factory=list)
+    allow_emails: list[str] = field(default_factory=list)
+
+    @property
+    def root(self) -> Path:
+        return self.path.parent
+
+    @property
+    def is_port(self) -> bool:
+        return self.kind == "port"
+
+
+def _type(value, kind, where: str):
+    if not isinstance(value, kind):
+        raise KitError(f"{where} must be a {kind.__name__ if isinstance(kind, type) else kind}")
+    return value
+
+
+def load(root: Path) -> KitToml:
+    path = root / "kit.toml"
+    if not path.is_file():
+        raise KitError(f"{root}: no kit.toml. Generate a package with `kit new`, or adopt the kit with "
+                       "`kit upgrade --adopt`.")
+    try:
+        data = tomllib.loads(path.read_text())
+    except tomllib.TOMLDecodeError as error:
+        raise KitError(f"kit.toml: {error}") from error
+    for section, value in data.items():
+        if section not in KNOWN:
+            raise KitError(f"kit.toml: unknown section [{section}]")
+        unknown = set(value) - KNOWN[section]
+        if unknown:
+            raise KitError(f"kit.toml: unknown keys in [{section}]: {', '.join(sorted(unknown))}")
+    kit = data.get("kit", {})
+    pkg = data.get("package", {})
+    ci = data.get("ci", {})
+    oss = data.get("oss_check", {})
+
+    version = _type(kit.get("version"), str, "kit.toml [kit] version")
+    commit = _type(kit.get("commit"), str, "kit.toml [kit] commit")
+    if not VERSION_RE.match(version):
+        raise KitError("kit.toml [kit] version must look like 0.1.0")
+    if not SHA_RE.match(commit):
+        raise KitError("kit.toml [kit] commit must be a full 40-character commit SHA")
+
+    name = _type(pkg.get("name"), str, "kit.toml [package] name")
+    if not NAME_RE.match(name):
+        raise KitError(f"kit.toml [package] name {name!r}: lowercase letters, digits and hyphens")
+    slug = _type(pkg.get("slug"), str, "kit.toml [package] slug")
+    if not SLUG_RE.match(slug):
+        raise KitError(f"kit.toml [package] slug {slug!r}: 2-31 lowercase letters, digits and hyphens")
+    language = _type(pkg.get("language"), str, "kit.toml [package] language")
+    if language not in LANGUAGES:
+        raise KitError(f"kit.toml [package] language must be one of {sorted(LANGUAGES)}")
+    kind = _type(pkg.get("kind"), str, "kit.toml [package] kind")
+    if kind not in KINDS:
+        raise KitError(f"kit.toml [package] kind must be one of {sorted(KINDS)}")
+    maintenance = pkg.get("maintenance", "active")
+    if maintenance not in MAINTENANCE:
+        raise KitError(f"kit.toml [package] maintenance must be one of {sorted(MAINTENANCE)}")
+    flags = {}
+    for flag, default in (("security_sensitive", False), ("trust_line", False), ("used_in_bowerbird", False),
+                          ("laravel", True)):
+        flags[flag] = _type(pkg.get(flag, default), bool, f"kit.toml [package] {flag}")
+
+    services = _type(ci.get("services", []), list, "kit.toml [ci] services")
+    for service in services:
+        if service not in SERVICES:
+            raise KitError(f"kit.toml [ci] services: {service!r} is not one of {sorted(SERVICES)}")
+    env = _type(ci.get("env", {}), dict, "kit.toml [ci.env]")
+    skip = _type(ci.get("skip", {}), dict, "kit.toml [ci.skip]")
+    for step, reason in skip.items():
+        if not isinstance(reason, str) or len(reason.strip()) < 10:
+            raise KitError(f"kit.toml [ci.skip] {step}: give the reason as a sentence")
+
+    return KitToml(
+        path=path, kit_version=version, kit_commit=commit, name=name, slug=slug, language=language, kind=kind,
+        description=_type(pkg.get("description", ""), str, "kit.toml [package] description"),
+        maintenance=maintenance, **flags,
+        services=services, env={str(k): str(v) for k, v in env.items()}, skip=skip,
+        run_examples=_type(ci.get("run_examples", []), list, "kit.toml [ci] run_examples"),
+        third_party=_type(oss.get("third_party", []), list, "kit.toml [oss_check] third_party"),
+        allow_emails=_type(oss.get("allow_emails", []), list, "kit.toml [oss_check] allow_emails"),
+    )
+
+
+def set_pin(path: Path, version: str, commit: str) -> None:
+    """Rewrite the [kit] version and commit in place, keeping the rest of the file as written."""
+    text = path.read_text()
+    section = re.search(r"(?ms)^\[kit\]\s*$(.*?)(?=^\[|\Z)", text)
+    if not section:
+        raise KitError("kit.toml has no [kit] section")
+    body = section.group(1)
+    body = re.sub(r'(?m)^version\s*=\s*"[^"]*"', f'version = "{version}"', body, count=1)
+    body = re.sub(r'(?m)^commit\s*=\s*"[^"]*"', f'commit = "{commit}"', body, count=1)
+    path.write_text(text[: section.start(1)] + body + text[section.end(1):])

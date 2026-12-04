@@ -1,0 +1,291 @@
+"""`parity.toml` (ports only): the upstream pin, the PHP environment, the coverage matrix and the parity level.
+
+The format is documented in parity/README.md. This module validates it, computes the level the matrix
+supports, renders the README table and the badge JSON, and runs the regeneration contract.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import tempfile
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .util import KitError, git, run, which
+
+LEVELS = ["partial", "core", "full"]
+STATUSES = {"covered", "diverged", "planned"}
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+IMAGE_RE = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]*$")
+SOURCE_RE = re.compile(r"^github\.com/(?P<repo>bowerbird-si/[A-Za-z0-9._-]+)@(?P<sha>[0-9a-f]{40}):(?P<path>[^\s]+)$")
+TOP_KEYS = {"schema", "upstream", "environment", "regenerate", "fixtures", "parity", "ability"}
+
+
+@dataclass
+class Ability:
+    id: str
+    upstream: str
+    status: str
+    core: bool
+    tests: list[str]
+    reason: str
+
+
+@dataclass
+class Parity:
+    path: Path
+    package: str
+    version: str
+    commit: str
+    license: str
+    url: str
+    image: str
+    php: str
+    packages: dict[str, str]
+    command: str
+    setup: str
+    outputs: list[str]
+    fixture_count: int
+    fixture_source: str
+    fixture_path: str
+    level: str
+    verified: dt.date
+    abilities: list[Ability] = field(default_factory=list)
+
+    @property
+    def root(self) -> Path:
+        return self.path.parent
+
+    def computed_level(self) -> str:
+        if not self.abilities:
+            return "partial"
+        if all(a.status != "planned" for a in self.abilities):
+            return "full"
+        core = [a for a in self.abilities if a.core]
+        if core and all(a.status != "planned" for a in core):
+            return "core"
+        return "partial"
+
+    def counts(self) -> dict[str, int]:
+        out = {s: 0 for s in ("covered", "diverged", "planned")}
+        for a in self.abilities:
+            out[a.status] += 1
+        return out
+
+    def upstream_short(self) -> str:
+        """`mews/captcha 3.5`: the package and its major.minor."""
+        parts = self.version.lstrip("v").split(".")
+        return f"{self.package} {'.'.join(parts[:2])}"
+
+
+def _need(table: dict, key: str, kind, where: str):
+    value = table.get(key)
+    if not isinstance(value, kind) or (kind is str and not value.strip()):
+        raise KitError(f"parity.toml {where}: `{key}` is required ({kind.__name__})")
+    return value
+
+
+def load(root: Path) -> Parity:
+    path = root / "parity.toml"
+    if not path.is_file():
+        raise KitError("parity.toml is missing (every port has one; see the kit's parity/README.md)")
+    try:
+        data = tomllib.loads(path.read_text())
+    except tomllib.TOMLDecodeError as error:
+        raise KitError(f"parity.toml: {error}") from error
+    unknown = set(data) - TOP_KEYS
+    if unknown:
+        raise KitError(f"parity.toml: unknown keys {sorted(unknown)}")
+    if data.get("schema") != 1:
+        raise KitError("parity.toml: `schema = 1` is required")
+    up = _need(data, "upstream", dict, "")
+    env = data.get("environment", {})
+    regen = _need(data, "regenerate", dict, "")
+    fixtures = _need(data, "fixtures", dict, "")
+    par = _need(data, "parity", dict, "")
+
+    commit = _need(up, "commit", str, "[upstream]")
+    if not SHA_RE.match(commit):
+        raise KitError("parity.toml [upstream] commit must be a full 40-character commit SHA")
+    url = _need(up, "url", str, "[upstream]")
+    if not url.startswith("https://"):
+        raise KitError("parity.toml [upstream] url must be https")
+    image = env.get("image", "")
+    if image and not IMAGE_RE.match(image):
+        raise KitError("parity.toml [environment] image must be pinned by digest: name:tag@sha256:<64 hex>")
+    level = _need(par, "level", str, "[parity]")
+    if level not in LEVELS:
+        raise KitError(f"parity.toml [parity] level must be one of {LEVELS}")
+    verified = par.get("verified")
+    if not isinstance(verified, dt.date) or isinstance(verified, dt.datetime):
+        raise KitError("parity.toml [parity] verified must be a date (verified = 2026-12-04)")
+    count = fixtures.get("count")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        raise KitError("parity.toml [fixtures] count must be a whole number")
+    source = fixtures.get("source", "self")
+    if source != "self" and not SOURCE_RE.match(source):
+        raise KitError('parity.toml [fixtures] source must be "self" or '
+                       '"github.com/bowerbird-si/<repo>@<40-hex sha>:<path>"')
+    outputs = _need(regen, "outputs", list, "[regenerate]") if source == "self" else regen.get("outputs", [])
+    command = _need(regen, "command", str, "[regenerate]") if source == "self" else regen.get("command", "")
+
+    abilities = []
+    seen = set()
+    for i, row in enumerate(data.get("ability", [])):
+        where = f"[[ability]] #{i + 1}"
+        aid = _need(row, "id", str, where)
+        if not ID_RE.match(aid):
+            raise KitError(f"parity.toml {where}: id {aid!r} must be lowercase letters, digits, . _ : -")
+        if aid in seen:
+            raise KitError(f"parity.toml: duplicate ability id {aid!r}")
+        seen.add(aid)
+        unknown = set(row) - {"id", "upstream", "status", "core", "tests", "reason"}
+        if unknown:
+            raise KitError(f"parity.toml ability {aid}: unknown keys {sorted(unknown)}")
+        status = _need(row, "status", str, f"ability {aid}")
+        if status not in STATUSES:
+            raise KitError(f"parity.toml ability {aid}: status must be one of {sorted(STATUSES)}")
+        tests = row.get("tests", [])
+        if not isinstance(tests, list) or not all(isinstance(t, str) for t in tests):
+            raise KitError(f"parity.toml ability {aid}: tests must be a list of paths")
+        abilities.append(Ability(id=aid, upstream=_need(row, "upstream", str, f"ability {aid}"), status=status,
+                                 core=bool(row.get("core", False)), tests=tests,
+                                 reason=str(row.get("reason", ""))))
+    return Parity(
+        path=path, package=_need(up, "package", str, "[upstream]"), version=_need(up, "version", str, "[upstream]"),
+        commit=commit, license=_need(up, "license", str, "[upstream]"), url=url, image=image,
+        php=str(env.get("php", "")), packages={str(k): str(v) for k, v in env.get("packages", {}).items()},
+        command=command, setup=str(regen.get("setup", "")), outputs=[str(o) for o in outputs],
+        fixture_count=count, fixture_source=source, fixture_path=str(fixtures.get("path", "")),
+        level=level, verified=verified, abilities=abilities,
+    )
+
+
+def validate(p: Parity) -> list[str]:
+    """Problems that make the parity claims untrue. Empty when the file is sound."""
+    problems = []
+    if not p.abilities:
+        problems.append("parity.toml has no [[ability]] rows: list every upstream ability, `planned` at first")
+    for a in p.abilities:
+        if a.status == "covered":
+            if not a.tests:
+                problems.append(f"ability {a.id} is covered but names no tests")
+            for t in a.tests:
+                target = p.root / t.split("::")[0]
+                if not target.exists():
+                    problems.append(f"ability {a.id}: test path {t} does not exist")
+        if a.status == "diverged" and len(a.reason.strip()) < 15:
+            problems.append(f"ability {a.id} is diverged: give the reason in a sentence (`reason`)")
+    computed = p.computed_level()
+    if LEVELS.index(p.level) > LEVELS.index(computed):
+        problems.append(f"parity.toml claims level {p.level!r} but the matrix supports {computed!r}")
+    if p.fixture_source == "self":
+        for out in p.outputs:
+            if not (p.root / out).exists():
+                problems.append(f"[regenerate] output {out} does not exist")
+    elif not p.fixture_path or not (p.root / p.fixture_path).exists():
+        problems.append("[fixtures] path must name the local copy of the shared fixtures")
+    if p.verified > dt.date.today():
+        problems.append("[parity] verified is in the future")
+    return problems
+
+
+def badge(p: Parity) -> dict:
+    """The shields.io endpoint JSON the docs site serves at /badges/<slug>/parity.json."""
+    colours = {"full": "brightgreen", "core": "green", "partial": "yellow"}
+    return {
+        "schemaVersion": 1,
+        "label": "PHP parity",
+        "message": f"{p.level} · {p.fixture_count:,} fixtures",
+        "color": colours[p.level],
+    }
+
+
+def table(p: Parity) -> str:
+    """The README's parity section body (between the kit:parity markers)."""
+    c = p.counts()
+    total = sum(c.values())
+    lines = [
+        f"Follows [{p.package}]({p.url}) {p.version} (commit `{p.commit[:12]}`).",
+        "",
+        "| Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+        f"| {p.level} | {total} | {c['covered']} | {c['diverged']} | {c['planned']} | {p.fixture_count:,} | "
+        f"{p.verified.isoformat()} |",
+        "",
+    ]
+    env = [f"PHP {p.php}"] if p.php else []
+    env += [f"{k} {v}" for k, v in sorted(p.packages.items())]
+    if env:
+        lines += [f"Fixtures are generated by PHP itself: {', '.join(env)}.", ""]
+    lines.append("Every ability is listed in [`parity.toml`](parity.toml), with the tests that cover it or the "
+                 "reason it differs.")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The regeneration contract
+
+
+def regenerate(p: Parity, local: bool = False) -> None:
+    """Run the regeneration command, in the pinned image unless `local`."""
+    if p.fixture_source != "self":
+        raise KitError("this package reads shared fixtures; refresh them with `kit parity sync`")
+    script = " && ".join(s for s in (p.setup, p.command) if s)
+    if p.image and not local:
+        if not which("docker"):
+            raise KitError("docker is needed to regenerate in the pinned image (or pass --local to use the "
+                           "PHP on PATH; such fixtures are not normative and must not be committed)")
+        uid, gid = os.getuid(), os.getgid()
+        # Runs as root so the setup step may install PHP extensions; the files it touches are handed back to
+        # the caller afterwards, whatever the command's result.
+        inner = f"({script}); rc=$?; chown -R {uid}:{gid} /work; exit $rc"
+        run(["docker", "run", "--rm", "-v", f"{p.root}:/work", "-w", "/work", "-e", "COMPOSER_ALLOW_SUPERUSER=1",
+             "--entrypoint", "sh", p.image, "-c", inner], cwd=p.root)
+    else:
+        run(script, cwd=p.root)
+
+
+def check(p: Parity, local: bool = False) -> None:
+    """The diff contract: regenerate, then the committed fixtures must equal the regenerated ones."""
+    regenerate(p, local=local)
+    status = git(["status", "--porcelain", "--untracked-files=all", "--", *p.outputs], p.root)
+    if status:
+        diff = git(["diff", "--stat", "--", *p.outputs], p.root)
+        raise KitError("regenerated fixtures differ from the committed ones:\n" + status + "\n" + diff +
+                       "\nRead the php-parity skill: commit them if the change is intended, otherwise fix the case.")
+    print("✓ committed fixtures match what PHP generates")
+
+
+def sync(p: Parity) -> None:
+    """Copy shared fixtures from their owner's repository at the pinned commit."""
+    m = SOURCE_RE.match(p.fixture_source)
+    if not m:
+        raise KitError('[fixtures] source is "self": this package owns its fixtures')
+    dest = p.root / p.fixture_path
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp) / "src"
+        repo.mkdir()
+        git(["init", "-q"], repo)
+        git(["fetch", "-q", "--depth", "1", f"https://github.com/{m['repo']}", m["sha"]], repo)
+        git(["checkout", "-q", "FETCH_HEAD"], repo)
+        src = repo / m["path"]
+        if not src.is_dir():
+            raise KitError(f"{m['path']} is not a directory in {m['repo']} at {m['sha'][:12]}")
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(src, dest)
+    (dest / "SOURCE").write_text(
+        f"Copied unchanged from https://github.com/{m['repo']} at {m['sha']}, path {m['path']}.\n"
+        "Refresh with `scripts/kit parity sync`; never edit these files.\n")
+    print(f"✓ {p.fixture_path} synced from {m['repo']}@{m['sha'][:12]}")
+
+
+def badge_json(p: Parity) -> str:
+    return json.dumps(badge(p), ensure_ascii=False)
