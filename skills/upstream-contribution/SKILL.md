@@ -27,9 +27,16 @@ Fix things where they belong. A workaround in one package helps one package; a f
 ## Bugs in the PHP package (ports)
 
 1. Reproduce it with the pinned PHP project in `conformance/php`.
-2. Report it upstream with the minimal reproduction.
+2. Report it upstream with the minimal reproduction, and say how it was found: for example, "found while
+   comparing a port's output with this package's in a fixed PHP 8.4 environment". Link the issue from the
+   port's matrix row or pull request.
 3. The port keeps PHP's behaviour by default. If it deliberately differs (for example, for security),
    record the row as `diverged` with the reason (the `php-parity` skill).
+
+## Linking
+
+Pull requests and issues in the package link the upstream issue they relate to, in the PHP package or the
+framework, so the history explains itself.
 
 ## Courtesy
 
