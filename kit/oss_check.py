@@ -419,9 +419,12 @@ def check_upstream_licence(root: Path, cfg: config.KitToml, r: Report) -> None:
     # The licence text itself, below the name, URL and "Licence:" lines the kit writes.
     body = "\n".join(line for line in block.splitlines()[1:]
                      if not line.startswith(("http://", "https://", "Licence:"))).strip()
-    if block and (len(body) < 100 or "copyright" not in body.lower()):
-        r.error("upstream-licence", f"NOTICE must keep the licence text of {up.package}, with its copyright "
-                "line, below its name", "NOTICE")
+    flat_body = " ".join(body.split()).lower()
+    _, ids = licences.chosen(up.license)
+    missing = [i for i in ids if licences.NOTICE_PHRASES.get(i.lower(), "\0") not in flat_body]
+    if block and (len(body) < 100 or "copyright" not in flat_body or missing):
+        r.error("upstream-licence", f"NOTICE must keep the full licence text of {up.package} below its name"
+                + (f" ({', '.join(missing)} missing)" if missing else ""), "NOTICE")
 
 
 def check_findability(root: Path, cfg: config.KitToml, r: Report) -> None:

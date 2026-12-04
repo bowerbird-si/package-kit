@@ -238,9 +238,6 @@ def _adopt(root: Path, args) -> int:
     existing = detect_fixtures(root)
     if existing:
         ctx["regen_output"] = existing
-    if not ctx.get("follower") and args.kind == "port" and not (root / ctx["regen_command"]).is_file():
-        print(f"! {ctx['regen_command']} doesn't exist: set [regenerate] command in parity.toml to the "
-              "command that regenerates your fixtures")
     files = [(rel, "common") for rel in ADOPT_FILES]
     files.append((oss_check.RELEASE_WORKFLOW, args.lang))
     if args.lang == "rust":
@@ -264,6 +261,9 @@ def _adopt(root: Path, args) -> int:
                    licence_pending=kind == "unknown")
         follower = up.fixture_source not in ("", "self")
         ctx.update(follower=follower, owner=not follower, fixtures_source=up.fixture_source if follower else "")
+    if not ctx.get("follower") and args.kind == "port" and not (root / ctx["regen_command"]).is_file():
+        print(f"! {ctx['regen_command']} doesn't exist: set [regenerate] command in parity.toml to the "
+              "command that regenerates your fixtures")
     if args.kind == "port":
         files.append(("NOTICE", "port"))
         print(f"! check NOTICE, README.md and CONTRIBUTING.md against the upstream licence "

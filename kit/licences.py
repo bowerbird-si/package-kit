@@ -18,8 +18,9 @@ NOTICE_ONLY = {
 }
 KNOWN = (
     "afl-", "agpl-", "apache-", "artistic-", "cddl-", "cecill", "cpal-", "epl-", "eupl-", "gpl-", "lgpl-",
-    "mpl-", "ms-pl", "ms-rl", "osl-", "php-", "zlib",
+    "mpl-", "ms-pl", "ms-rl", "osl-", "php-",
 )
+KNOWN_EXACT = {"zlib"}
 TOKEN_RE = re.compile(r"\(|\)|[A-Za-z0-9.+-]+")
 RANK = {"translate": 0, "independent": 1, "unknown": 2}
 
@@ -82,7 +83,7 @@ def _one(spdx):
     lower = spdx.lower()
     if lower in NOTICE_ONLY:  # exact ids only: "MIT-only" isn't MIT
         return "translate"
-    if lower.startswith(KNOWN) or lower in {"gpl", "lgpl", "agpl", "mpl"}:
+    if lower.startswith(KNOWN) or lower in KNOWN_EXACT | {"gpl", "lgpl", "agpl", "mpl"}:
         return "independent"
     return "unknown"
 
@@ -142,3 +143,17 @@ def chosen(expression: str) -> tuple[str, list[str]]:
         return [node[1]] if node[0] == "ID" else [i for child in node[1] for i in ids(child)]
 
     return _text(tree), ids(tree)
+
+
+# A phrase every copy of each notice-only licence contains, to check NOTICE holds each required text.
+NOTICE_PHRASES = {
+    "mit": "permission is hereby granted", "mit-0": "permission is hereby granted",
+    "bsd-2-clause": "redistribution and use in source and binary forms",
+    "bsd-3-clause": "redistribution and use in source and binary forms",
+    "isc": "permission to use, copy, modify, and",
+    "0bsd": "permission to use, copy, modify, and",
+    "postgresql": "permission to use, copy, modify, and distribute",
+    "bsl-1.0": "boost software license",
+    "unlicense": "this is free and unencumbered software",
+    "cc0-1.0": "cc0",
+}

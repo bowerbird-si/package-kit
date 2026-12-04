@@ -467,7 +467,8 @@ class UpstreamLicence(unittest.TestCase):
                          description="Rust port of vendor/demo: demo.", dir=str(root), security_sensitive=False,
                          no_laravel=False)
         info = {"commit": "a" * 40, "license": licence, "url": "https://github.com/vendor/demo", "version": "1.0.0",
-                "license_text": f"{licence} licence text. Copyright (c) Upstream Authors. " + "x" * 100}
+                "license_text": f"{licence} licence text. Copyright (c) Upstream Authors. Permission is hereby "
+                                "granted, free of charge, to any person obtaining a copy of this software."}
         with patch.object(new, "packagist", return_value=info):
             self.assertEqual(new.main(args), 0)
         return root
@@ -493,6 +494,7 @@ class UpstreamLicence(unittest.TestCase):
         self.assertEqual(licences.chosen("GPL-3.0-only OR MIT"), ("MIT", ["MIT"]))
         self.assertEqual(licences.chosen("MIT AND BSD-3-Clause")[1], ["MIT", "BSD-3-Clause"])
         self.assertEqual(licences.chosen("ISC AND (MIT OR GPL-3.0)"), ("ISC AND MIT", ["ISC", "MIT"]))
+        self.assertEqual(licences.classify("Zlib-made-up"), "unknown")
 
     def test_independent_port_needs_provenance_and_no_ported_code(self):
         for licence in ("LGPL-3.0-or-later", "Apache-2.0"):
@@ -549,3 +551,32 @@ class FollowerUpstream(unittest.TestCase):
         with self.assertRaisesRegex(KitError, "fixture owner's is vendor/demo 2.0.0 \\(Apache-2.0\\)"):
             parity._same_upstream(follower, owner)
         parity._same_upstream(owner, owner)
+
+
+class NoticeTexts(unittest.TestCase):
+    def test_every_required_licence_text_is_kept(self):
+        import tempfile
+        from argparse import Namespace
+        from pathlib import Path
+        from kit import new
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "demo"
+            mit = ("MIT License. Copyright (c) Upstream Authors. Permission is hereby granted, free of charge, "
+                   "to any person obtaining a copy of this software.")
+            bsd = ("BSD 3-Clause License. Copyright (c) Upstream Authors. Redistribution and use in source and "
+                   "binary forms, with or without modification, are permitted.")
+            info = {"commit": "a" * 40, "license": "MIT AND BSD-3-Clause", "url": "https://github.com/vendor/demo",
+                    "version": "1.0.0", "license_text": mit + "\n\n" + bsd}
+            args = Namespace(name="laravel-rust-demo", lang="rust", kind="port", upstream="vendor/demo@1.0.0",
+                             slug=None, description="Rust port of vendor/demo: demo.", dir=str(root),
+                             security_sensitive=False, no_laravel=False)
+            with patch.object(new, "packagist", return_value=info):
+                new.main(args)
+            report = oss_check.Report()
+            oss_check.check_upstream_licence(root, config.load(root), report)
+            self.assertEqual(report.errors, [])
+            notice = root / "NOTICE"
+            notice.write_text(notice.read_text().replace(bsd, ""))
+            report = oss_check.Report()
+            oss_check.check_upstream_licence(root, config.load(root), report)
+            self.assertTrue(any("BSD-3-Clause missing" in f.message for f in report.errors), report.errors)
