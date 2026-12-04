@@ -177,7 +177,8 @@ def _go_tool(tool: str, root: Path, *args: str, capture: bool = False):
     """Run a pinned Go tool, built with a toolchain at least as new as the package's `go` directive.
 
     A tool built with an older Go can't read newer code ("requires newer Go version", generic methods), so
-    the build toolchain is the newest of: the module's go directive, the active toolchain and Go 1.26 (the
+    the build toolchain is the newest of: the module's go directive, its `toolchain` directive (a patch
+    release whose standard library has no known vulnerabilities), the active toolchain and Go 1.26 (the
     oldest these tool releases build with).
     """
     def parse(text: str) -> tuple[int, int, int] | None:
@@ -186,7 +187,11 @@ def _go_tool(tool: str, root: Path, *args: str, capture: bool = False):
 
     active = parse(run(["go", "env", "GOVERSION"], root, capture=True).stdout)
     wanted = parse(oss_check.go_version(root) or "") if (root / "go.mod").is_file() else None
-    best = max(v for v in (active, wanted, (1, 26, 0)) if v)
+    pinned = None
+    if (root / "go.mod").is_file():
+        m = re.search(r"(?m)^toolchain\s+(go\S+)\s*$", (root / "go.mod").read_text())
+        pinned = parse(m.group(1)) if m else None
+    best = max(v for v in (active, wanted, pinned, (1, 26, 0)) if v)
     toolchain = "go{}.{}.{}".format(*best)
     return run(["go", "run", tool, *args], root, env={"GOTOOLCHAIN": toolchain},
                check=not capture, capture=capture)

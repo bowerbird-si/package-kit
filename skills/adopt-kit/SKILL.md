@@ -63,6 +63,13 @@ skills live in `.agents/skills/` under names the kit doesn't use.
 4. Run `scripts/kit ci`. Every test the package had must still pass.
 5. Several small pull requests are fine; the first one adds `kit.toml` and the wrapper.
 
+## Go: keep the toolchain current
+
+A Go package's `go.mod` has `toolchain go1.X.Y`, the newest patch release of its minimum Go minor. CI builds
+and runs the tools with it, so govulncheck doesn't report standard-library fixes the package can't control.
+When you next work on the package, raise it to the newest patch (`go get toolchain@go1.X.Y`). It doesn't bind
+importers; `go 1.X` stays the minimum that `kit ci minimum` tests.
+
 ## When the framework minor changes in the same upgrade
 
 Requiring a new framework minor (for example `laravel-rust` 0.1 to 0.2) drops the old one, so it is a

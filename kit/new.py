@@ -68,6 +68,21 @@ def packagist(package: str, version: str) -> dict:
     return {}
 
 
+def latest_go_patch(minor: str) -> str:
+    """The newest stable Go release of a minor (`1.27` gives `go1.27.4`), or "" when go.dev can't be reached."""
+    try:
+        req = urllib.request.Request("https://go.dev/dl/?mode=json", headers={"User-Agent": "bowerbird-kit"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            releases = json.load(resp)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        return ""
+    for release in releases:
+        version = release.get("version", "")
+        if release.get("stable") and re.fullmatch(rf"go{re.escape(minor)}\.\d+", version):
+            return version
+    return ""
+
+
 def context(args) -> dict:
     name, lang, kind = args.name, args.lang, args.kind
     laravel = not args.no_laravel
@@ -131,6 +146,9 @@ def context(args) -> dict:
             raise KitError("--fixtures-from is github.com/bowerbird-si/<repo>@<40-hex sha>:<path>")
     ctx.update({"follower": bool(source), "owner": kind == "port" and not source, "fixtures_source": source or "",
                 "fixtures_path": "testdata/conformance" if lang == "go" else "conformance/fixtures"})
+    # The toolchain that builds and runs the tools: the newest patch of the minimum Go minor. It doesn't bind
+    # importers; `go` stays the minimum that `kit ci minimum` tests.
+    ctx["go_toolchain"] = latest_go_patch(DEFAULT_GO) if lang == "go" else ""
     ctx.setdefault("regen_command", "conformance/generate.sh")
     ctx.setdefault("regen_output", "conformance/fixtures")
     ctx["quickstart_rust"] = render(QUICKSTART_RUST, ctx).rstrip("\n")
