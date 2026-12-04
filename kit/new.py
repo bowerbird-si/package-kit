@@ -1,0 +1,218 @@
+"""`kit new`: generate a package repository from the templates.
+
+Templates live in templates/<layer>/; the layers are common, then the language (rust, go), then the kind
+(port, original). A file ending in `.tmpl` is rendered and loses the suffix; other files are copied.
+`__crate__` and `__pkg__` in paths become the crate or Go package name.
+
+Template syntax: `{{var}}`, `{{#flag}}…{{/flag}}` (kept when flag is true), `{{^flag}}…{{/flag}}` (kept
+when false). A tag alone on its line takes the line with it.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from . import readme, skills
+from .util import KIT_ROOT, KitError, git, kit_commit, kit_dirty, kit_version
+
+TEMPLATES = KIT_ROOT / "templates"
+DEFAULT_PHP_IMAGE = ("dunglas/frankenphp:1.13.1-php8.4-bookworm"
+                     "@sha256:433c1d21d37e256069cd65fbb475cc0d2f75240e49a20584712bbe155b033814")
+DEFAULT_GO = "1.27"
+EXECUTABLE = {"scripts/kit", "conformance/generate.sh"}
+SECTION_RE = re.compile(r"\{\{([#^])(\w+)\}\}(.*?)\{\{/\2\}\}", re.S)
+VAR_RE = re.compile(r"\{\{(\w+)\}\}")
+
+
+def render(text: str, ctx: dict) -> str:
+    text = re.sub(r"(?m)^[ \t]*(\{\{[#^/]\w+\}\})[ \t]*\n", r"\1", text)
+    while True:
+        new = SECTION_RE.sub(lambda m: m.group(3) if bool(ctx.get(m.group(2))) == (m.group(1) == "#") else "",
+                             text)
+        if new == text:
+            break
+        text = new
+
+    def var(m: re.Match) -> str:
+        key = m.group(1)
+        if key not in ctx:
+            raise KitError(f"template variable {{{{{key}}}}} is not defined")
+        value = ctx[key]
+        return str(value).lower() if isinstance(value, bool) else str(value)
+
+    return VAR_RE.sub(var, text)
+
+
+def packagist(package: str, version: str) -> dict:
+    """The upstream's commit, licence and source URL for a release, from Packagist."""
+    url = f"https://repo.packagist.org/p2/{package}.json"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "bowerbird-kit"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.load(resp)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        return {}
+    for release in data.get("packages", {}).get(package, []):
+        if release.get("version", "").lstrip("v") == version.lstrip("v"):
+            source = release.get("source") or {}
+            repo = re.sub(r"\.git$", "", source.get("url", ""))
+            return {"commit": source.get("reference", ""), "license": (release.get("license") or [""])[0],
+                    "url": repo, "version": release["version"]}
+    return {}
+
+
+def context(args) -> dict:
+    name, lang, kind = args.name, args.lang, args.kind
+    laravel = not args.no_laravel
+    prefix = f"laravel-{lang}-"
+    if laravel and not name.startswith(prefix):
+        raise KitError(f"a Laravel {lang} package is named {prefix}<thing> (or pass --no-laravel)")
+    if not re.fullmatch(r"[a-z][a-z0-9-]*[a-z0-9]", name):
+        raise KitError("the name is lowercase letters, digits and hyphens")
+    if kind == "port" and not args.upstream:
+        raise KitError("a port needs --upstream vendor/package@version")
+    thing = name.removeprefix(prefix) if laravel else name
+    slug = args.slug or thing
+    commit = kit_commit()
+    if not commit:
+        raise KitError("run kit new from a git checkout of the kit, so the package can pin its commit")
+    if kit_dirty():
+        print("! the kit checkout has uncommitted changes; the package pins its last commit")
+    today = dt.date.today()
+    description = (args.description or f"TODO: one sentence on what {name} does.").rstrip(".") + "."
+    lang_name = {"rust": "Rust", "go": "Go"}[lang]
+    framework = f"Laravel for {lang_name}" if laravel else lang_name
+    go_package = re.sub(r"[^a-z0-9]", "", thing)
+    ctx = {
+        "name": name, "slug": slug, "lang": lang, "kind": kind, "description": description,
+        "laravel": laravel, "security_sensitive": bool(args.security_sensitive),
+        "port": kind == "port", "original": kind == "original", "rust": lang == "rust", "go": lang == "go",
+        "kit_commit": commit, "kit_version": kit_version(), "year": today.year, "today": today.isoformat(),
+        "lang_name": lang_name, "framework_name": framework,
+        "toolchain_name": "Rust (with rustup)" if lang == "rust" else f"Go {DEFAULT_GO} or newer",
+        "crate": name, "crate_ident": name.replace("-", "_"),
+        "crate_description": description + (" Community package, not affiliated with Laravel." if laravel else ""),
+        "keywords": ", ".join(f'"{k}"' for k in (["laravel", thing] if laravel else [thing])[:5]),
+        "categories": '"web-programming"',
+        "module": f"github.com/bowerbird-si/{name}", "go_package": go_package, "go_version": DEFAULT_GO,
+        "go_doc_sentence": f"is the {name} module. " + description,
+        "php_image": DEFAULT_PHP_IMAGE, "php_version": "8.4",
+    }
+    if kind == "port":
+        package, _, version = args.upstream.partition("@")
+        if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", package) or not version:
+            raise KitError("--upstream is vendor/package@version, for example mews/captcha@3.5.1")
+        info = packagist(package, version)
+        if not info:
+            print(f"! could not look up {package} {version} on Packagist; fill in [upstream] in parity.toml")
+        ctx.update({
+            "upstream_package": package, "upstream_version": info.get("version", version),
+            "upstream_commit": info.get("commit") or "0" * 40,
+            "upstream_license": info.get("license") or "MIT",
+            "upstream_url": info.get("url") or f"https://packagist.org/packages/{package}",
+        })
+    else:
+        ctx.update({k: "" for k in ("upstream_package", "upstream_version", "upstream_commit",
+                                    "upstream_license", "upstream_url")})
+    ctx["quickstart_rust"] = render(QUICKSTART_RUST, ctx).rstrip("\n")
+    ctx["quickstart_go"] = render(QUICKSTART_GO, ctx).rstrip("\n")
+    return ctx
+
+
+QUICKSTART_RUST = """//! Quick start: the README shows this program, and CI builds and runs it.
+
+fn main() {
+    println!("{{crate}} {}", {{crate_ident}}::version());
+}
+"""
+
+QUICKSTART_GO = """package {{go_package}}_test
+
+import (
+\t"fmt"
+
+\t"{{module}}"
+)
+
+// The quick start: the README shows this example, and CI runs it.
+func Example() {
+\tfmt.Println({{go_package}}.Version != "")
+\t// Output: true
+}
+"""
+
+
+def layers(lang: str, kind: str) -> list[Path]:
+    return [TEMPLATES / "common", TEMPLATES / lang, TEMPLATES / kind]
+
+
+def generate(dest: Path, ctx: dict) -> list[str]:
+    written = []
+    for layer in layers(ctx["lang"], ctx["kind"]):
+        for src in sorted(layer.rglob("*")):
+            if src.is_dir():
+                continue
+            rel = src.relative_to(layer).as_posix()
+            rel = rel.replace("__crate__", ctx["crate"]).replace("__pkg__", ctx["go_package"])
+            if rel.endswith(".tmpl"):
+                rel = rel[: -len(".tmpl")]
+                body = render(src.read_text(), ctx)
+                if rel.endswith(".md"):
+                    body = re.sub(r"\n{3,}", "\n\n", body)
+                data = body.encode()
+            else:
+                data = src.read_bytes()
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            if rel in EXECUTABLE or os.access(src, os.X_OK):
+                target.chmod(0o755)
+            written.append(rel)
+    return written
+
+
+def finish(dest: Path, ctx: dict) -> None:
+    """Vendored skills, links and the generated README sections."""
+    skills.vendor(dest)
+    link = dest / ".claude" / "skills"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if not link.is_symlink():
+        link.symlink_to("../.agents/skills")
+    if ctx["lang"] == "rust":
+        crate_dir = dest / "crates" / ctx["crate"]
+        for f in ("README.md", "LICENSE") + (("NOTICE",) if ctx["port"] else ()):
+            target = crate_dir / f
+            if not target.exists():
+                target.symlink_to(f"../../{f}")
+
+
+def main(args) -> int:
+    ctx = context(args)
+    dest = Path(args.dir or ctx["name"]).resolve()
+    if dest.exists() and any(dest.iterdir()):
+        raise KitError(f"{dest} exists and is not empty")
+    dest.mkdir(parents=True, exist_ok=True)
+    written = generate(dest, ctx)
+    git(["init", "-q", "-b", "main"], dest)
+    finish(dest, ctx)
+    from . import config
+    readme.write(dest, config.load(dest))
+    print(f"✓ generated {ctx['name']} ({ctx['lang']}, {ctx['kind']}) in {dest}: {len(written)} files")
+    print("Next:")
+    print(f"  cd {dest}")
+    if ctx["description"].startswith("TODO"):
+        print("  write the description in kit.toml, README.md and the manifest")
+    if ctx["port"]:
+        print("  fill parity.toml with every ability of the PHP package (the port-package skill)")
+    else:
+        print("  write design/SPEC.md (the new-package skill)")
+    print("  scripts/kit ci")
+    print("  git add -A && git commit -m 'chore: scaffold the package from the kit'")
+    return 0

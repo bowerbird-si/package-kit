@@ -1,0 +1,80 @@
+# {{name}}
+
+<!-- kit:badges -->
+<!-- /kit:badges -->
+
+{{description}}
+{{#port}}
+
+A port of [{{upstream_package}}]({{upstream_url}}) to {{framework_name}}. It aims to produce the same
+output as the PHP package, and is tested against fixtures that PHP itself generates.
+{{/port}}
+
+**Status:** in development, not released yet.
+
+## Quick start
+
+{{#rust}}
+```toml
+[dependencies]
+{{crate}} = { git = "https://github.com/bowerbird-si/{{name}}" }
+```
+
+```rust
+{{quickstart_rust}}
+```
+
+The same program is [`crates/{{crate}}/examples/quickstart.rs`](crates/{{crate}}/examples/quickstart.rs);
+CI builds and runs it.
+{{/rust}}
+{{#go}}
+```sh
+go get {{module}}
+```
+
+```go
+{{quickstart_go}}
+```
+
+The same program is [`example_test.go`](example_test.go); CI runs it.
+{{/go}}
+{{#port}}
+
+## PHP parity
+
+<!-- kit:parity -->
+<!-- /kit:parity -->
+
+## Differences from PHP
+
+None yet. Every deliberate difference is listed here, with its reason.
+{{/port}}
+
+## Installation and configuration
+
+See the [guide](docs/index.md).
+
+## Compatibility
+
+<!-- kit:compatibility -->
+<!-- /kit:compatibility -->
+
+<!-- kit:counts -->
+<!-- /kit:counts -->
+
+## Credits
+
+{{#port}}
+Based on [{{upstream_package}}]({{upstream_url}}). Its licence notice is in [NOTICE](NOTICE).
+{{/port}}
+{{^port}}
+Built for {{framework_name}}.
+{{/port}}
+
+## Status and licence
+
+Maintenance status: active. MIT licensed, see [LICENSE](LICENSE).
+{{#laravel}}
+
+Community package, not affiliated with Laravel.
+{{/laravel}}

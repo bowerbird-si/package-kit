@@ -1,0 +1,165 @@
+"""The `kit` command line.
+
+    kit new <name> --lang rust|go --kind port|original [--upstream vendor/package@version] [--dir DIR]
+    kit ci [STEP ...] [--list]                 run the package's checks (what CI runs)
+    kit oss-check [--network] [--range A..B]   the standards checks
+    kit readme [--check]                       regenerate the README's generated sections
+    kit parity regenerate|check|sync|badge     the PHP parity contract (ports)
+    kit upgrade [--adopt --lang L --kind K]    move the package to this kit's commit
+    kit release [--apply] [--version X.Y.Z]    prepare a release: version, changelog, tag plan
+    kit bench                                  run the benchmarks and record their method
+    kit social                                 the social preview image
+    kit fleet                                  the central daily run (kit repository only)
+    kit names hash NAME ...                    a line for the blocked-names list
+
+Commands that act on a package run in the package's root (or pass --root).
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from .util import KitError, kit_version
+
+
+def _root(args) -> Path:
+    root = Path(args.root).resolve()
+    if not (root / "kit.toml").is_file() and args.command not in {"new", "upgrade", "fleet", "names"}:
+        raise KitError(f"{root} has no kit.toml; run this in a package's root, or pass --root")
+    return root
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="kit", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version", version=f"kit {kit_version()}")
+    parser.add_argument("--root", default=".", help="the package's root (default: the current directory)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("new", help="generate a package repository")
+    p.add_argument("name", help="laravel-rust-<thing>, laravel-go-<thing>, or an original package's name")
+    p.add_argument("--lang", required=True, choices=["rust", "go"])
+    p.add_argument("--kind", required=True, choices=["port", "original"])
+    p.add_argument("--upstream", help="ports: vendor/package@version of the PHP package")
+    p.add_argument("--slug", help="the docs site slug (default: the name without its laravel-rust-/laravel-go- prefix)")
+    p.add_argument("--description", default="", help="one sentence: what the package does")
+    p.add_argument("--dir", help="where to create it (default: ./<name>)")
+    p.add_argument("--security-sensitive", action="store_true")
+    p.add_argument("--no-laravel", action="store_true", help="an original package not tied to Laravel")
+
+    p = sub.add_parser("ci", help="run the package's checks")
+    p.add_argument("steps", nargs="*", help="steps to run (default: all)")
+    p.add_argument("--list", action="store_true", help="list the steps and exit")
+
+    p = sub.add_parser("oss-check", help="the standards checks")
+    p.add_argument("--network", action="store_true", help="also run the checks that need the network")
+    p.add_argument("--range", dest="rev_range", help="check commits in this range (A..B)")
+
+    p = sub.add_parser("readme", help="regenerate the README's generated sections")
+    p.add_argument("--check", action="store_true", help="fail if they are stale, change nothing")
+
+    p = sub.add_parser("parity", help="the PHP parity contract (ports)")
+    p.add_argument("action", choices=["regenerate", "check", "sync", "badge", "validate"])
+    p.add_argument("--local", action="store_true", help="use the PHP on PATH instead of the pinned image")
+
+    p = sub.add_parser("upgrade", help="move the package to this kit's commit")
+    p.add_argument("--adopt", action="store_true", help="bring an existing repository onto the kit")
+    p.add_argument("--lang", choices=["rust", "go"])
+    p.add_argument("--kind", choices=["port", "original"])
+    p.add_argument("--name", help="--adopt: the package name (default: the folder name)")
+    p.add_argument("--slug", help="--adopt: the docs site slug")
+
+    p = sub.add_parser("release", help="prepare a release")
+    p.add_argument("--apply", action="store_true", help="write the version and changelog")
+    p.add_argument("--version", dest="target", help="the version to release (default: proposed)")
+
+    sub.add_parser("bench", help="run the benchmarks and record their method")
+    p = sub.add_parser("social", help="the social preview image")
+    p.add_argument("--out", default="design/social-preview.svg")
+
+    p = sub.add_parser("fleet", help="the central daily run (kit repository only)")
+    p.add_argument("--packages", nargs="*", help="limit to these repositories")
+    p.add_argument("--report", help="write the structured results to this JSON file")
+
+    p = sub.add_parser("names", help="the blocked-names list")
+    p.add_argument("action", choices=["hash"])
+    p.add_argument("names", nargs="+")
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return dispatch(args)
+    except KitError as error:
+        print(f"kit: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+def dispatch(args) -> int:
+    cmd = args.command
+    if cmd == "names":
+        from . import names
+        for name in args.names:
+            print(names.digest(names.normalise(name)))
+        return 0
+    if cmd == "new":
+        from . import new
+        return new.main(args)
+    if cmd == "fleet":
+        from . import fleet
+        return fleet.main(args)
+    root = _root(args)
+    if cmd == "upgrade":
+        from . import upgrade
+        return upgrade.main(root, args)
+    if cmd == "oss-check":
+        from . import oss_check
+        return oss_check.main(root, network=args.network, rev_range=args.rev_range)
+    if cmd == "ci":
+        from . import ci
+        return ci.main(root, args.steps, list_only=args.list)
+    if cmd == "readme":
+        from . import config, readme
+        cfg = config.load(root)
+        if args.check:
+            stale = readme.stale_sections(root, cfg)
+            for name in stale:
+                print(f"✗ the `{name}` section is stale or missing; run `scripts/kit readme`")
+            return 1 if stale else 0
+        changed = readme.write(root, cfg)
+        print("updated: " + ", ".join(changed) if changed else "README.md is up to date")
+        return 0
+    if cmd == "parity":
+        from . import parity
+        p = parity.load(root)
+        if args.action == "regenerate":
+            parity.regenerate(p, local=args.local)
+        elif args.action == "check":
+            parity.check(p, local=args.local)
+        elif args.action == "sync":
+            parity.sync(p)
+        elif args.action == "badge":
+            print(parity.badge_json(p))
+        else:
+            problems = parity.validate(p)
+            for problem in problems:
+                print(f"✗ {problem}")
+            if problems:
+                return 1
+            print(f"✓ parity.toml is valid; the matrix supports level {p.computed_level()!r}")
+        return 0
+    if cmd == "release":
+        from . import release
+        return release.main(root, apply=args.apply, target=args.target)
+    if cmd == "bench":
+        from . import bench
+        return bench.main(root)
+    if cmd == "social":
+        from . import social
+        return social.main(root, Path(args.out))
+    raise KitError(f"unknown command {cmd}")

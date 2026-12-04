@@ -1,0 +1,32 @@
+# The package kit's pin and this package's settings for it.
+# `kit upgrade` updates [kit]; the rest is yours. Reference: the kit's README.
+
+[kit]
+version = "{{kit_version}}"
+commit = "{{kit_commit}}"
+
+[package]
+name = "{{name}}"
+slug = "{{slug}}"
+language = "{{lang}}"
+kind = "{{kind}}"
+description = "{{description}}"
+laravel = {{laravel}}
+maintenance = "active"          # active | maintenance | unmaintained
+security_sensitive = {{security_sensitive}}
+trust_line = false              # true only once two separate production projects run it
+used_in_bowerbird = false       # true only when Bowerbird runs it
+
+[readme]
+parity_badge = false            # ports: true once the docs site lists the package
+scorecard_badge = false         # true once an OpenSSF Scorecard report is published
+
+[ci]
+services = []                   # postgres, redis, mysql: started by `kit ci` in CI
+run_examples = []               # examples to run, not just build
+
+[ci.env]
+# TEST_DATABASE_URL = "{postgres_url}"
+
+[ci.skip]
+# step = "Why this step doesn't apply, in a sentence."

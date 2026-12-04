@@ -1,0 +1,38 @@
+# The PHP parity contract for this port. Format: the kit's parity/README.md.
+# Validate with `scripts/kit parity validate`; the README's parity table is generated from it.
+schema = 1
+
+[upstream]
+package = "{{upstream_package}}"
+version = "{{upstream_version}}"
+commit = "{{upstream_commit}}"     # the full commit SHA of that release
+license = "{{upstream_license}}"
+url = "{{upstream_url}}"
+
+[environment]
+# The normative PHP environment, pinned by digest. Fixtures generated elsewhere are not committed.
+image = "{{php_image}}"
+php = "{{php_version}}"
+
+[environment.packages]
+"{{upstream_package}}" = "{{upstream_version}}"
+
+[regenerate]
+setup = "install-php-extensions @composer >/dev/null"
+command = "conformance/generate.sh"
+outputs = ["conformance/fixtures"]
+
+[fixtures]
+count = 0
+source = "self"
+
+[parity]
+level = "partial"
+verified = {{today}}
+
+# One row per upstream ability, all `planned` at first. See the php-parity skill.
+[[ability]]
+id = "example"
+upstream = "Replace with the first ability of {{upstream_package}}"
+status = "planned"
+core = true

@@ -24,6 +24,8 @@ KNOWN = {
                 "trust_line", "used_in_bowerbird", "laravel"},
     "ci": {"services", "env", "skip", "run_examples"},
     "oss_check": {"third_party", "allow_emails"},
+    "readme": {"parity_badge", "scorecard_badge"},
+    "bench": {"command", "baseline", "notes"},
 }
 
 
