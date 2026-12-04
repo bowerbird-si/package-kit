@@ -45,6 +45,17 @@ def kit_dirty() -> bool:
         return True
 
 
+READ_TOKEN_ENV = "KIT_GITHUB_READ_TOKEN"
+_read_token = ""
+
+
+def claim_read_token() -> str:
+    """Move the read-only GitHub token out of the environment, so no child process inherits it."""
+    global _read_token
+    _read_token = os.environ.pop(READ_TOKEN_ENV, "") or _read_token
+    return _read_token
+
+
 def in_ci() -> bool:
     return os.environ.get("CI", "").lower() in {"1", "true", "yes"}
 

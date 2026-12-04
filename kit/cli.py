@@ -26,7 +26,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from .util import KitError, kit_version
+from .util import KitError, claim_read_token, kit_version
 
 
 def _root(args) -> Path:
@@ -122,6 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str]) -> int:
+    claim_read_token()
     args = build_parser().parse_args(argv)
     try:
         return dispatch(args)

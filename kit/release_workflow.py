@@ -111,9 +111,10 @@ def _candidate(root, expected=None, *, publish=False):
             raise KitError("HEAD differs from the dispatched or verified commit")
         if cfg.kit_commit != kit_commit():
             raise KitError("the checked out kit differs from the kit.toml pin")
-        public_api = release_setup.GitHub(repo, root, public=True)
-        release_setup.require_environment(public_api)
         if publish:
+            # Verify writes nothing, so only the stages that tag or publish read the environment.
+            public_api = release_setup.GitHub(repo, root, public=True)
+            release_setup.require_environment(public_api)
             _require_current_main(public_api, head)
     if git(["status", "--porcelain", "--untracked-files=all"], root):
         raise KitError("release checks require a clean, committed package checkout")

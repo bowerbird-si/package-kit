@@ -5,6 +5,20 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-04
+
+### Fixed
+
+- `release.yml` no longer fails in `verify` with `HTTP 403` from the GitHub API. The kit's public API reads
+  were anonymous, and hosted runners share the anonymous rate limit per IP address.
+  - `verify` writes nothing, so it no longer reads the `release` environment. The tag and publish stages
+    still check it before they write.
+  - Public reads send the job's read-only token (`KIT_GITHUB_READ_TOKEN`). The kit removes it from its
+    environment at startup, so builds and other child processes never see it. If the token lacks access,
+    the read falls back to anonymous.
+  - Rate-limited reads are retried, and the error now shows GitHub's message and the remaining limit.
+  - Jobs that read the environment have `actions: read`. Run `kit upgrade` to take the new `release.yml`.
+
 ## [0.2.1] - 2026-12-04
 
 ### Fixed

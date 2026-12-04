@@ -63,6 +63,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: write
     env:
       VERIFY_ATTEMPT: ${{ needs.verify.outputs.attempt }}
@@ -112,6 +113,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
+      actions: read
       contents: read
     env:
       VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
@@ -136,6 +138,8 @@ jobs:
           go-version-file: package/go.mod
           cache: false
       - name: Build a clean consumer against the public Go proxy
+        env:
+          KIT_GITHUB_READ_TOKEN: ${{ github.token }}
         run: |
           python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage consumer \
             --commit "$VERIFIED_COMMIT"
@@ -146,6 +150,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      actions: read
       contents: write
       attestations: write
       id-token: write
@@ -168,6 +173,8 @@ jobs:
           persist-credentials: false
       - name: Archive the checked dispatch commit
         id: archive
+        env:
+          KIT_GITHUB_READ_TOKEN: ${{ github.token }}
         run: |
           python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage archive \
             --commit "$VERIFIED_COMMIT" --artifacts "$RUNNER_TEMP/release-artifacts"

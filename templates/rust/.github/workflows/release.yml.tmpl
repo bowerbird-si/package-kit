@@ -163,6 +163,7 @@ jobs:
         if: steps.prepare.outputs.upload == 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          KIT_GITHUB_READ_TOKEN: ${{ github.token }}
         run: |
           python3 -I kit/bin/kit release publish --version "$VERSION" --stage registry \
             --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts" \

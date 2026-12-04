@@ -10,11 +10,12 @@ import json
 import os
 import shlex
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from urllib.parse import quote
 
-from .util import KitError, run
+from .util import KitError, claim_read_token, run
 
 USER_AGENT = "bowerbird-kit (https://github.com/bowerbird-si/package-kit)"
 BRANCH_POLICY = {"protected_branches": False, "custom_branch_policies": True}
@@ -48,21 +49,61 @@ MAIN_RULESET = {
 }
 
 
+RATE_LIMIT_RETRIES = 3
+RATE_LIMIT_WAIT = 60
+_sleep = time.sleep
+
+
+class HTTPStatusError(KitError):
+    def __init__(self, message, code, rate_limited):
+        super().__init__(message)
+        self.code = code
+        self.rate_limited = rate_limited
+
+
+def _http_error(method, url, error):
+    try:
+        message = json.loads(error.read(4096) or b"{}").get("message", "")
+    except (ValueError, AttributeError, OSError):
+        message = ""
+    headers = error.headers or {}
+    remaining = headers.get("x-ratelimit-remaining")
+    rate_limited = error.code == 429 or (error.code == 403 and (
+        remaining == "0" or headers.get("retry-after") is not None or "rate limit" in str(message).lower()))
+    wait = None
+    if rate_limited:
+        try:
+            wait = int(headers.get("retry-after") or max(0, int(headers.get("x-ratelimit-reset")) - int(time.time())))
+        except (TypeError, ValueError):
+            wait = RATE_LIMIT_WAIT
+    detail = f": {message}" if message else ""
+    if remaining is not None:
+        detail += f" (rate limit remaining {remaining})"
+    return HTTPStatusError(f"{method} {url}: HTTP {error.code}{detail}", error.code, rate_limited), wait
+
+
 def request_json(url, *, method="GET", body=None, token=None):
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json", "Cache-Control": "no-cache"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     if body is not None:
         headers["Content-Type"] = "application/json"
-    request = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
-                                     method=method, headers=headers)
-    try:
-        with urllib.request.urlopen(request, timeout=30) as reply:
-            return json.load(reply) if reply.status != 204 else None
-    except urllib.error.HTTPError as error:
-        if error.code == 404 and method == "GET":
-            return None
-        raise KitError(f"{method} {url}: HTTP {error.code}") from error
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        request = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
+                                         method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as reply:
+                return json.load(reply) if reply.status != 204 else None
+        except urllib.error.HTTPError as error:
+            if error.code == 404 and method == "GET":
+                return None
+            failure, wait = _http_error(method, url, error)
+            if not failure.rate_limited or method != "GET" or attempt == RATE_LIMIT_RETRIES:
+                raise failure from error
+            wait = min(max(wait, 1), RATE_LIMIT_WAIT)
+            print(f"{failure}; retrying in {wait}s", flush=True)
+            _sleep(wait)
+    raise AssertionError("unreachable")
 
 
 def crate_record(name, version=None):
@@ -76,14 +117,26 @@ class GitHub:
     def __init__(self, repo, root, *, public=False, child_env=None):
         self.repo = repo
         self.root = root
-        self.token = None if public else (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
+        env_token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        self.token = None if public else env_token
+        # Public reads still send a token when one is available: anonymous requests share a small rate
+        # limit per IP address, which hosted runners exhaust.
+        self.read_token = (claim_read_token() or env_token) if public else None
         self.public = public
         self.child_env = child_env
 
     def __call__(self, path, *, method="GET", body=None):
         endpoint = f"repos/{self.repo}" + (f"/{path}" if path else "")
+        url = f"https://api.github.com/{endpoint}"
+        if self.public and method == "GET" and self.read_token:
+            try:
+                return request_json(url, method=method, body=body, token=self.read_token)
+            except HTTPStatusError as error:
+                if error.rate_limited or error.code not in (401, 403):
+                    raise
+                # The token may lack a permission this public read needs; the data is public anyway.
         if self.token or self.public:
-            return request_json(f"https://api.github.com/{endpoint}", method=method, body=body, token=self.token)
+            return request_json(url, method=method, body=body, token=self.token)
         command = ["gh", "api", endpoint, "--method", method]
         if body is not None:
             reply = subprocess.run([*command, "--input", "-"], cwd=self.root, input=json.dumps(body),

@@ -13,7 +13,7 @@ import zipfile
 from argparse import Namespace
 from unittest.mock import patch
 
-from kit import ci, config, go_proxy, new, oss_check, release_setup, release_workflow as workflow
+from kit import ci, config, go_proxy, new, oss_check, release_setup, util, release_workflow as workflow
 from kit.util import KitError, git
 from test_ci import GeneratedTestCase
 from test_crate_upload import fake_registry, make_archive
@@ -194,6 +194,22 @@ class WorkflowTests(GeneratedTestCase):
             api.head = "b" * 40
             with self.assertRaisesRegex(KitError, "main no longer points"):
                 workflow._candidate(root, head, publish=True)
+
+    def test_verify_reads_no_environment(self):
+        root = self.generate()
+        self.commit(root, "chore: scaffold")
+        head = git(["rev-parse", "HEAD"], root)
+        repo = "bowerbird-si/" + config.load(root).name
+        env = {
+            "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+            "GITHUB_SHA": head, "GITHUB_REPOSITORY": repo,
+            "GITHUB_WORKFLOW_REF": f"{repo}/.github/workflows/release.yml@refs/heads/main",
+        }
+        cfg = config.load(root)
+        with patch.dict(os.environ, env), patch.object(workflow, "kit_commit", return_value=cfg.kit_commit), \
+             patch.object(release_setup, "GitHub") as github:
+            self.assertEqual(workflow._candidate(root)[1], head)
+        github.assert_not_called()
 
     def test_main_protection_reports_classic_reviews_and_bypass(self):
         api = FakeGitHub()
@@ -749,3 +765,90 @@ class ActionsAllowlistTests(unittest.TestCase):
                 self.assertFalse(release_setup.report_actions(api, root, "bowerbird-si/x"))
             self.assertIn("rust-lang/crates-io-auth-action@" + "6" * 40, out.getvalue())
             self.assertNotIn("actions/checkout", out.getvalue())
+
+
+class GitHubReadTests(unittest.TestCase):
+    URL = "https://api.github.com/repos/bowerbird-si/x/environments/release"
+
+    def setUp(self):
+        patcher = patch.object(util, "_read_token", "")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def http_error(code, message, **headers):
+        body = io.BytesIO(json.dumps({"message": message}).encode())
+        return urllib.error.HTTPError(GitHubReadTests.URL, code, "", headers, body)
+
+    def test_read_token_leaves_the_environment(self):
+        with patch.dict(os.environ, {util.READ_TOKEN_ENV: "read-token"}):
+            self.assertEqual(util.claim_read_token(), "read-token")
+            self.assertNotIn(util.READ_TOKEN_ENV, os.environ)
+            self.assertEqual(release_setup.GitHub("bowerbird-si/x", None, public=True).read_token, "read-token")
+            self.assertNotIn("read-token", subprocess.run([sys.executable, "-c", "import os; print(os.environ)"],
+                                                          capture_output=True, text=True).stdout)
+
+    def test_rate_limited_read_retries_then_succeeds(self):
+        replies = [self.http_error(403, "API rate limit exceeded", **{"x-ratelimit-remaining": "0",
+                                                                       "x-ratelimit-reset": "0"}),
+                   b'{"name": "release"}']
+
+        def fetch(request, timeout):
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            stream = io.BytesIO(reply)
+            stream.status = 200
+            return contextlib.nullcontext(stream)
+
+        delays = []
+        with patch.object(release_setup.urllib.request, "urlopen", side_effect=fetch), \
+             patch.object(release_setup, "_sleep", side_effect=delays.append), \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(release_setup.request_json(self.URL), {"name": "release"})
+        self.assertEqual(delays, [1])
+        self.assertIn("API rate limit exceeded (rate limit remaining 0)", out.getvalue())
+
+    def test_rate_limit_error_names_the_cause_after_retries(self):
+        error = lambda request, timeout: (_ for _ in ()).throw(
+            self.http_error(403, "API rate limit exceeded", **{"retry-after": "5"}))
+        with patch.object(release_setup.urllib.request, "urlopen", side_effect=error), \
+             patch.object(release_setup, "_sleep") as sleep, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(KitError, "HTTP 403: API rate limit exceeded"):
+                release_setup.request_json(self.URL)
+        self.assertEqual(sleep.call_count, release_setup.RATE_LIMIT_RETRIES)
+
+    def test_writes_are_never_retried(self):
+        error = lambda request, timeout: (_ for _ in ()).throw(
+            self.http_error(403, "API rate limit exceeded", **{"x-ratelimit-remaining": "0"}))
+        with patch.object(release_setup.urllib.request, "urlopen", side_effect=error), \
+             patch.object(release_setup, "_sleep") as sleep:
+            with self.assertRaises(release_setup.HTTPStatusError):
+                release_setup.request_json(self.URL, method="PUT", body={}, token="t")
+        sleep.assert_not_called()
+
+    def test_public_read_falls_back_to_anonymous_when_the_token_lacks_access(self):
+        calls = []
+
+        def github(url, *, method, body, token):
+            calls.append(token)
+            if token:
+                raise release_setup.HTTPStatusError(f"GET {url}: HTTP 403", 403, False)
+            return {"name": "release"}
+
+        with patch.dict(os.environ, {util.READ_TOKEN_ENV: "read-token"}), \
+             patch.object(release_setup, "request_json", side_effect=github):
+            api = release_setup.GitHub("bowerbird-si/x", None, public=True)
+            self.assertEqual(api("environments/release"), {"name": "release"})
+            self.assertIsNone(api.token)
+        self.assertEqual(calls, ["read-token", None])
+
+    def test_public_read_does_not_retry_anonymously_when_rate_limited(self):
+        def github(url, *, method, body, token):
+            raise release_setup.HTTPStatusError(f"GET {url}: HTTP 403", 403, True)
+
+        with patch.dict(os.environ, {util.READ_TOKEN_ENV: "read-token"}), \
+             patch.object(release_setup, "request_json", side_effect=github) as api_call:
+            with self.assertRaisesRegex(KitError, "HTTP 403"):
+                release_setup.GitHub("bowerbird-si/x", None, public=True)("environments/release")
+        api_call.assert_called_once()
