@@ -5,7 +5,15 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-04
+
 ### Changed
+
+- `trust_line` is a plain field: the README shows the trust line when it's true. There is no public rule
+  about when it may be true.
+- The README's compatibility table reads each crate's framework requirement from its own manifest
+  ("none" for framework-free crates).
+- `oss-check` runs the docs site's `check-package` at `21303b1`.
 
 - Every kind of contribution is welcome, AI-assisted ones included (`STANDARDS.md` §10). The README gets a
   Contributing section, `CONTRIBUTING.md` says so, and there's an open "Question or idea" issue template.
