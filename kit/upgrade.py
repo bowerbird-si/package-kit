@@ -142,7 +142,8 @@ def _adopt(root: Path, args) -> int:
     args_for_context = Namespace(name=name, lang=args.lang, kind="port" if real_port else "original",
                                  upstream=upstream if real_port else None, slug=args.slug,
                                  description="", security_sensitive=False,
-                                 no_laravel=not name.startswith(f"laravel-{args.lang}-"))
+                                 no_laravel=not name.startswith(f"laravel-{args.lang}-"),
+                                 fixtures_from=getattr(args, "fixtures_from", None) if real_port else None)
     ctx = new.context(args_for_context)
     files = [(rel, "common") for rel in ADOPT_FILES]
     if not _exists(root / "docs" / "index.md"):
