@@ -294,8 +294,15 @@ def check_privacy(root: Path, cfg: config.KitToml, r: Report, files: list[str]) 
                 r.error("privacy", "an email address in publisher copy", f"{rel}:{number}")
 
 
+MAINTAINER_IDENTITY = "Bowerbird SI"
+
+
 def check_commits(root: Path, r: Report, rev_range: str) -> None:
-    """Blocked names in commit authors, committers and messages. Contributors' own identities are fine."""
+    """Blocked names in every commit's author, committer and message; AI attribution in maintainers' commits.
+
+    Contributors' own identities are fine, and their commits are never failed for how they were written: the
+    no-AI-attribution rule binds commits authored as the maintainers' identity only.
+    """
     try:
         log = git(["log", "--format=%H%x1f%an%x1f%cn%x1f%B%x1e", rev_range], root)
     except KitError:
@@ -308,6 +315,8 @@ def check_commits(root: Path, r: Report, rev_range: str) -> None:
         sha, author, committer, message = parts
         if names.contains(" ".join((author, committer, message))):
             r.error("commits", "a blocked personal name in the author, committer or message", sha[:12])
+        if author.strip() != MAINTAINER_IDENTITY:
+            continue
         for line in message.splitlines():
             if AI_TRAILER_RE.search(line):
                 r.error("commits", f"an AI co-author trailer ({line.strip()[:80]}); commits carry no AI attribution",

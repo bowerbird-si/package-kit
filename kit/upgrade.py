@@ -22,6 +22,7 @@ ADOPT_FILES = (
     "kit.toml", "scripts/kit", WORKFLOW, "CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md",
     "CHANGELOG.md", "design/README.md", "CODE_OF_CONDUCT.md", ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/config.yml", ".github/ISSUE_TEMPLATE/bug.yml", ".github/ISSUE_TEMPLATE/feature.yml",
+    ".github/ISSUE_TEMPLATE/question.yml",
 )
 SKILLS_LINK = ".claude/skills"
 SKILLS_TARGET = "../.agents/skills"

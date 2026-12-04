@@ -33,8 +33,10 @@ matching one before you start:
 {{/port}}{{#original}}- `design/SPEC.md` is the authority on behaviour. Record each open choice in `design/decisions/`.
 {{/original}}- Vendored skills in `.agents/skills/` are never edited here; `kit upgrade` replaces them.
 - No telemetry, no network calls the package's purpose doesn't need.
-- Commits and pull requests carry no AI attribution: no `Co-Authored-By:` trailer naming an AI tool and no
-  "Generated with …" line. `.claude/settings.json` turns Claude Code's off; `oss-check` fails a commit that has one.
+- Maintainers' commits and pull requests carry no AI attribution: no `Co-Authored-By:` trailer naming an AI
+  tool and no "Generated with …" line. `.claude/settings.json` turns Claude Code's off, and `oss-check` fails
+  such a commit authored as the maintainers' identity. Outside contributions are welcome however they were
+  written; when merging one, drop AI trailers from the messages and keep the contributor's authorship.
 
 ## Layout
 

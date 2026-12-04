@@ -4,9 +4,9 @@ import shutil
 from unittest.mock import patch
 
 from kit import config, names, oss_check, readme
-from kit.util import tracked_files
+from kit.util import git, tracked_files
 
-from helpers import NON_PLACEHOLDER_DOMAIN, PackageTestCase, put, replace
+from helpers import NON_PLACEHOLDER_DOMAIN, PackageTestCase, commit, put, replace
 
 WORKFLOW = ".github/workflows/ci.yml"
 LIB = "crates/laravel-rust-demo/src/lib.rs"
@@ -384,3 +384,24 @@ class AuditNoiseTests(PackageTestCase):
         internal = [m for _, m in members if m["package"]["name"] == "internal"][0]
         self.assertFalse(oss_check.publishable(internal))
         self.assertFalse(oss_check.publishable({"package": {"publish": []}}))
+
+
+class ContributorCommitTests(PackageTestCase):
+    def test_ai_trailers_fail_only_on_maintainer_commits(self):
+        root, cfg = self.package()
+        commit(root)
+        base = git(["rev-parse", "HEAD"], root)
+        put(root, "notes.txt", "one\n")
+        git(["add", "-A"], root)
+        git(["-c", "user.name=Outside Contributor", "-c", "user.email=someone@example.com", "commit", "-q", "-m",
+             "fix: one\n\nCo-authored-by: Claude <agent@example.com>"], root)
+        r = oss_check.Report()
+        oss_check.check_commits(root, r, f"{base}..HEAD")
+        self.assertEqual(r.errors, [])
+        put(root, "notes.txt", "two\n")
+        git(["add", "-A"], root)
+        git(["-c", "user.name=Bowerbird SI", "-c", "user.email=maintainers@example.com", "commit", "-q", "-m",
+             "fix: two\n\nCo-authored-by: Claude <agent@example.com>"], root)
+        r = oss_check.Report()
+        oss_check.check_commits(root, r, f"{base}..HEAD")
+        self.assertEqual(len(r.errors), 1)

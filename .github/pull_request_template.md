@@ -12,3 +12,5 @@
 - [ ] Docs updated if behaviour changed.
 - [ ] Breaking change? Title has `!` and `CHANGELOG.md` has a **Breaking:** line under Unreleased.
 - [ ] Ports: fixtures regenerated with the package's command, not edited by hand.
+
+<!-- Written with an AI coding agent? Welcome. Say above what you checked yourself. -->

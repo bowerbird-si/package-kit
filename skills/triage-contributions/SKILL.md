@@ -26,6 +26,9 @@ People who take the time to report or contribute get a prompt, specific and frie
 
 ## Pull requests
 
+Every kind of contribution is welcome, AI-assisted ones included. Judge the change, not how it was written.
+Approve a first-time contributor's CI run once you've glanced at the diff for anything harmful to run.
+
 Review against `STANDARDS.md` and `CONTRIBUTING.md`:
 
 - CI passes (`kit ci`, including `oss-check`). Fork pull requests run with read-only permissions and no
@@ -37,6 +40,9 @@ Review against `STANDARDS.md` and `CONTRIBUTING.md`:
 - Docs updated when behaviour changes.
 - New dependencies are justified.
 - No personal data added to publisher copy. Contributors' own names in their commits are fine.
+- An AI-assisted pull request says what the contributor checked. If it doesn't, ask; don't reject it for
+  being AI-written. When merging, you may tidy the commit messages and drop AI co-author trailers; keep the
+  contributor's authorship and any human co-authors.
 
 Suggest changes concretely, with code where it helps. If you take over a stale pull request, keep the
 contributor's commits and link their pull request from the changelog entry.

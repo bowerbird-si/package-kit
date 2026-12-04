@@ -5,6 +5,13 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Every kind of contribution is welcome, AI-assisted ones included (`STANDARDS.md` §10). The README gets a
+  Contributing section, `CONTRIBUTING.md` says so, and there's an open "Question or idea" issue template.
+- The no-AI-attribution check applies only to commits authored as the maintainers' identity. Outside
+  contributors' commits are never failed for how they were written.
+
 ## [0.1.0] - 2026-12-04
 
 The first release, proven by the adoption pilots for laravel-rust-captcha and laravel-go-captcha.

@@ -84,8 +84,9 @@ order:
 4. **(ports only)** Differences from PHP: honest and specific.
 5. Installation and configuration.
 6. Compatibility: the framework range and the MSRV or Go version.
-7. Credits.
-8. Maintenance status and the licence.
+7. Contributing: a short welcome, AI-assisted contributions included, and `scripts/kit ci`.
+8. Credits.
+9. Maintenance status and the licence.
 
 Generated sections sit between `<!-- kit:<name> -->` and `<!-- /kit:<name> -->` markers.
 `kit readme` rewrites them; never edit them by hand.
@@ -186,15 +187,21 @@ Files in `docs/` whose name starts with `_` or `.` are drafts and are never publ
 
 ## 10. Contributing
 
-Public contribution follows `CONTRIBUTING.md`:
+**Every kind of contribution is welcome, including AI-assisted ones; quality is judged by tests and
+review, not by who or what wrote it.** Bug reports, failing tests, parity cases, docs fixes and features
+are all welcome, and small pull requests are fine. Public contribution follows `CONTRIBUTING.md`:
 
 - Fork, branch, open a pull request. `main` only moves through pull requests.
-- `scripts/kit ci` passes: tests, lints and `oss-check`.
-- Use your own Git identity. Describe the change and how you tested it in the pull request.
-- Commit messages and pull request titles follow Conventional Commits ([15](#15-versioning-and-breaking-changes)).
-- No AI attribution in commits or pull requests: no `Co-Authored-By:` trailer naming an AI tool and no
-  "Generated with …" line. Describe the change instead. Enforced by `oss-check` on a pull request's commits.
+- `scripts/kit ci` passes: tests, lints and `oss-check`. The pull request says what was tested, and for an
+  AI-assisted change, what the contributor checked themselves.
+- Use your own Git identity. Commit messages and pull request titles follow Conventional Commits
+  ([15](#15-versioning-and-breaking-changes)).
 - Large changes start with an issue, so the design is agreed before the code.
+- A maintainer reviews every pull request, and approves the first CI run of a first-time contributor.
+- **Maintainers' commits** carry no AI attribution: no `Co-Authored-By:` trailer naming an AI tool and no
+  "Generated with …" line. Enforced by `oss-check` on commits authored as the maintainers' identity.
+  Contributors' commits are never failed for how they were written; when merging, a maintainer may tidy
+  the messages and drops AI trailers, keeping the contributor's authorship and any human co-authors.
 
 ## 11. Releases
 
