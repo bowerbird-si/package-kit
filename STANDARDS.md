@@ -36,6 +36,10 @@ rest is checked in review.
   `laravel-rust-<thing>` and `laravel-rust-<thing>-core`.
 - Go modules are `github.com/bowerbird-si/laravel-go-<thing>`.
 - The repository has the same name as the main crate or module.
+- The package's slug on the docs site (`[package] slug` in `kit.toml`, set by `kit new`) is the name without
+  its framework prefix for Rust (`laravel-rust-format` is `format`), keeps a `go-` prefix for Go
+  (`laravel-go-captcha` is `go-captcha`), and is the package's own name for original packages with their own
+  name (`oxblade`).
 - Before a name is taken, check for collisions: the GitHub repository, the crate and its companion crates
   on crates.io, the Go module path, and the slug on the docs site.
 - Original packages may use another name when the package is not tied to Laravel. They still check for

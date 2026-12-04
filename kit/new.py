@@ -79,7 +79,8 @@ def context(args) -> dict:
     if kind == "port" and not args.upstream:
         raise KitError("a port needs --upstream vendor/package@version")
     thing = name.removeprefix(prefix) if laravel else name
-    slug = args.slug or thing
+    # The docs site's slug: Rust drops the prefix (format), Go keeps `go-` (go-captcha), originals keep their name.
+    slug = args.slug or (thing if not laravel or lang == "rust" else f"go-{thing}")
     commit = kit_commit()
     if not commit:
         raise KitError("run kit new from a git checkout of the kit, so the package can pin its commit")

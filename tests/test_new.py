@@ -96,3 +96,10 @@ class FollowerTests(PackageTestCase):
                                   "github.com/bowerbird-si/a@" + "c" * 40 + ":f")
         self.assertEqual(code, 1)
         self.assertIn("for ports", error)
+
+
+class SlugTests(PackageTestCase):
+    def test_slug_rule(self):
+        _, rust = self.package("rust", "original")
+        _, go = self.package("go", "original")
+        self.assertEqual((rust.slug, go.slug), ("demo", "go-demo"))

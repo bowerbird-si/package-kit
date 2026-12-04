@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--upstream", help="ports: vendor/package@version of the PHP package")
     p.add_argument("--fixtures-from", help="ports that share another port's fixtures: "
                    "github.com/bowerbird-si/<repo>@<40-hex sha>:<path>")
-    p.add_argument("--slug", help="the docs site slug (default: the name without its laravel-rust-/laravel-go- prefix)")
+    p.add_argument("--slug", help="the docs site slug (default: laravel-rust-x gives x, laravel-go-x gives go-x, other names stay)")
     p.add_argument("--description", default="", help="one sentence: what the package does")
     p.add_argument("--dir", help="where to create it (default: ./<name>)")
     p.add_argument("--security-sensitive", action="store_true")
