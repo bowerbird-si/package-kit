@@ -99,3 +99,31 @@ version = '0.1.0' # existing requirement
         self.assertIn('external = "1.2.3" # leave this requirement as written', manifest.read_text())
         self.assertIn('version = "0.1.1" # existing requirement', child.read_text())
         self.assertIn("version.workspace = true", child.read_text())
+
+
+    def test_path_only_dev_dependency_cycle_stays_unversioned(self):
+        root = self.generate("rust")
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v0.1.0"], root)
+        macros = root / "crates" / "macros"
+        macros.mkdir()
+        (macros / "Cargo.toml").write_text('''[package]
+name = "demo-macros"
+version.workspace = true
+description = "Macros for the package."
+
+[dev-dependencies]
+laravel-rust-demo = { path = "../laravel-rust-demo" }
+''')
+        core = root / "crates" / "laravel-rust-demo" / "Cargo.toml"
+        core.write_text(core.read_text().replace("[dependencies]", '[dependencies]\ndemo-macros = { path = "../macros" }', 1)
+                        if "[dependencies]" in core.read_text()
+                        else core.read_text() + '\n[dependencies]\ndemo-macros = { path = "../macros" }\n')
+        self.commit(root, "feat: add macros")
+        with patch.object(ci, "required_bump", return_value="patch"):
+            self.assertEqual(release.main(root, apply=True, target=None), 0)
+        macros_manifest = tomllib.loads((macros / "Cargo.toml").read_text())
+        self.assertNotIn("version", macros_manifest["dev-dependencies"]["laravel-rust-demo"])
+        core_manifest = tomllib.loads(core.read_text())
+        self.assertEqual(core_manifest["dependencies"]["demo-macros"]["version"], "0.1.1")
+        self.assertEqual(release._rust_files(root, "0.1.1"), {})

@@ -17,6 +17,7 @@ BREAKING_FOOTER = re.compile(r"(?m)^(?:BREAKING CHANGE|BREAKING-CHANGE):[ \t]+\S
 UNRELEASED = re.compile(r"(?ms)^## \[Unreleased\][ \t]*\n(.*?)(?=^## |\Z)")
 DEPENDENCIES = {"dependencies", "dev-dependencies", "build-dependencies",
                 "dev_dependencies", "build_dependencies"}
+DEV_DEPENDENCIES = {"dev-dependencies", "dev_dependencies"}
 
 
 def _version(value: str) -> tuple[int, int, int]:
@@ -274,6 +275,11 @@ def _rust_files(root: Path, target: str) -> dict[Path, str]:
                     continue
                 dep_path = dep.get("path")
                 if dep_path and (path.parent / dep_path).resolve() not in local_paths:
+                    continue
+                if table_path[-1] in DEV_DEPENDENCIES and "version" not in dep:
+                    # Cargo drops a path-only dev-dependency from the published manifest. Versioning it would
+                    # make `cargo package` resolve it from crates.io, which breaks a dev-dependency cycle
+                    # (a crate's tests using the crate that depends on it) on a first publish.
                     continue
                 edits[(*key, "version")] = (*key, "path")
         if edits:

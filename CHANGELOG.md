@@ -5,6 +5,16 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-04
+
+### Fixed
+
+- `kit release` no longer adds a version to a path-only dev-dependency on a workspace crate. Cargo drops
+  such a dev-dependency from the published manifest, and versioning it made `cargo package` look it up on
+  crates.io, which broke a dev-dependency cycle (a crate's tests using the crate that depends on it) on a
+  first publish. A dev-dependency that already has a version is still updated; remove that version by hand
+  to break such a cycle.
+
 ## [0.2.5] - 2026-12-04
 
 ### Fixed
