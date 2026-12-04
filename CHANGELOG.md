@@ -5,6 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `kit ci` prints the Go toolchain that builds each pinned Go tool and the exact toolchain of the
+  `minimum` step, so a flaky run is easier to tell from a real failure.
+
 ## [0.2.3] - 2026-12-04
 
 ### Fixed

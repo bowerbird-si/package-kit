@@ -204,6 +204,7 @@ def _go_tool(tool: str, root: Path, *args: str, capture: bool = False):
         pinned = parse(m.group(1)) if m else None
     best = max(v for v in (active, wanted, pinned, (1, 26, 0)) if v)
     toolchain = "go{}.{}.{}".format(*best)
+    print(f"Building {tool} with {toolchain}", flush=True)
     return run(["go", "run", tool, *args], root, env={"GOTOOLCHAIN": toolchain},
                check=not capture, capture=capture)
 
@@ -334,6 +335,7 @@ def _go_minimum(root: Path) -> None:
     actual = run([binary, "version"], root, env=env, capture=True).stdout.split()
     if len(actual) < 3 or actual[2] != f"go{version}":
         raise KitError(f"expected exactly Go {version}, got {' '.join(actual)}")
+    print(f"Minimum Go toolchain: {' '.join(actual[2:])} ({binary})", flush=True)
     run([binary, "vet", "./..."], root, env=env)
     run([binary, "test", "./..."], root, env=env)
 
