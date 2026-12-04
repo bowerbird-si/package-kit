@@ -5,6 +5,10 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The `release-package` skill says a recovered release needs `--predicate-type` to verify.
+
 ## [0.2.4] - 2026-12-04
 
 ### Added

@@ -163,7 +163,8 @@ matching statement reports the asset name and digest. A verifier failure or time
 provenance could not be verified and leaves recovery incomplete.
 
 For a release finalized by recovery, verify each downloaded asset as follows, replacing
-`OWNER/REPO` and `ASSET`:
+`OWNER/REPO` and `ASSET`. It carries a recovery statement, not SLSA build provenance, so a plain
+`gh attestation verify` without `--predicate-type` reports that no attestations were found:
 
 ```sh
 gh attestation verify ASSET --repo OWNER/REPO \
