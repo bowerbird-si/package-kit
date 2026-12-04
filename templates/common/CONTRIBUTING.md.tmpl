@@ -29,7 +29,14 @@ You need git, Python 3.11 or newer and {{toolchain_name}}.
 This package follows {{upstream_package}}, and PHP is the oracle. Its fixtures are shared with another
 port of the same package, which owns and regenerates them (`[fixtures] source` in `parity.toml`). Propose
 new cases there; take new fixtures here with `scripts/kit parity sync`.
-{{/follower}}{{#owner}}
+{{/follower}}{{#independent}}
+
+## Don't copy {{upstream_package}}
+
+{{upstream_package}} is licensed under {{upstream_license}}, and this package is MIT. Never copy, translate
+or adapt its code or data. Work from `design/SPEC.md`, public specifications, its documentation and its
+observed output (the fixtures). See the Provenance section of the README.
+{{/independent}}{{#owner}}
 
 ## Change behaviour
 

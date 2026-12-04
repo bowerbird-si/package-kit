@@ -250,14 +250,31 @@ def _adopt(root: Path, args) -> int:
         files += [("docs/index.md", "common"), ("docs/getting-started.md", "common")]
         if args.kind == "port":
             files.append(("docs/migrating-from-php.md", "port"))
+    if args.kind == "port" and (root / "parity.toml").is_file():
+        # An existing parity.toml decides the licence texts, not the adopt flags.
+        from . import licences, parity
+        up = parity.load(root)
+        kind = licences.classify(up.license)
+        if kind == "unknown" and up.porting == "independent":
+            kind = "independent"
+        ctx.update(kind="port", port=True, original=False, upstream_package=up.package,
+                   upstream_version=up.version, upstream_commit=up.commit, upstream_license=up.license,
+                   upstream_url=up.url, translate=kind == "translate", independent=kind == "independent",
+                   upstream_license_text="Copy the upstream LICENSE text here, unchanged.",
+                   licence_pending=kind == "unknown")
+    if args.kind == "port":
+        files.append(("NOTICE", "port"))
+        print(f"! check NOTICE, README.md and CONTRIBUTING.md against the upstream licence "
+              f"({ctx['upstream_license'] or 'not set'}): STANDARDS.md section 2")
     if real_port:
         files.append(("parity.toml", "port"))
-    elif args.kind == "port":
+    elif args.kind == "port" and not (root / "parity.toml").is_file():
         # The adopt CLI has no upstream flag. Supply a valid scaffold for the
         # maintainer to complete without requesting a placeholder from Packagist.
         ctx.update(kind="port", port=True, original=False, upstream_package="vendor/package",
-                   upstream_version="0.0.0", upstream_commit="0" * 40, upstream_license="MIT",
-                   upstream_url="https://packagist.org/packages/vendor/package")
+                   upstream_version="0.0.0", upstream_commit="0" * 40, upstream_license="NOASSERTION",
+                   upstream_url="https://packagist.org/packages/vendor/package",
+                   upstream_license_text="Copy the upstream LICENSE text here, unchanged.", translate=False, independent=False, licence_pending=True)
         files.append(("parity.toml", "port"))
 
     skipped = []

@@ -31,7 +31,8 @@ class GeneratedTestCase(unittest.TestCase):
             slug=None, description="A sample package.", dir=str(root),
             security_sensitive=False, no_laravel=False,
         )
-        with patch.object(new, "packagist", return_value={"commit": "a" * 40, "license": "MIT"}):
+        with patch.object(new, "packagist", return_value={"commit": "a" * 40, "license": "MIT",
+                                                             "license_text": "MIT License"}):
             self.assertEqual(new.main(args), 0)
         return root
 

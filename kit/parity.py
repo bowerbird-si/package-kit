@@ -58,6 +58,7 @@ class Parity:
     level: str
     verified: dt.date
     abilities: list[Ability] = field(default_factory=list)
+    porting: str = ""  # "independent": a maintainer's decision for a licence the kit can't classify
 
     @property
     def root(self) -> Path:
@@ -118,6 +119,9 @@ def load(root: Path) -> Parity:
     url = _need(up, "url", str, "[upstream]")
     if not url.startswith("https://"):
         raise KitError("parity.toml [upstream] url must be https")
+    porting = up.get("porting", "")
+    if porting not in ("", "independent"):
+        raise KitError('parity.toml [upstream] porting can only be "independent"')
     level = _need(par, "level", str, "[parity]")
     if level not in LEVELS:
         raise KitError(f"parity.toml [parity] level must be one of {LEVELS}")
@@ -185,7 +189,7 @@ def load(root: Path) -> Parity:
         command=command, setup=str(regen.get("setup", "")), outputs=[str(o) for o in outputs],
         hand_maintained=list(hand),
         fixture_count=count, fixture_source=source, fixture_path=str(fixtures.get("path", "")),
-        level=level, verified=verified, abilities=abilities,
+        level=level, verified=verified, abilities=abilities, porting=porting,
     )
 
 

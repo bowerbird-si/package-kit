@@ -19,7 +19,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import config, names, parity
+from . import config, licences, names, parity
 from .util import KIT_ROOT, KitError, git, kit_commit, tracked_files
 
 DISCLAIMER = "Community package, not affiliated with Laravel."
@@ -370,6 +370,57 @@ def _upstream(root: Path) -> str:
         return parity.load(root).package if (root / "parity.toml").is_file() else ""
     except KitError:
         return ""
+
+
+def _section(text: str, heading: str) -> str:
+    match = re.search(rf"(?ms)^##[ \t]+{re.escape(heading)}[ \t]*\n(.*?)(?=^##[ \t]|\Z)", text)
+    return match.group(1) if match else ""
+
+
+NOTICE_PLACEHOLDER = "Copy the upstream LICENSE text here"
+
+
+def check_upstream_licence(root: Path, cfg: config.KitToml, r: Report) -> None:
+    """A port follows its PHP package's licence rules: STANDARDS.md section 2 and the port-package skill."""
+    if not cfg.is_port or not (root / "parity.toml").is_file():
+        return
+    try:
+        up = parity.load(root)
+    except KitError:
+        return  # the parity check reports it
+    kind = licences.classify(up.license)
+    if kind == "unknown" and up.porting == "independent":
+        kind = "independent"  # a maintainer's decision; the safe way to port any licence
+    notice_path = root / "NOTICE"
+    notice = notice_path.read_text() if notice_path.is_file() else ""
+    # The upstream's block starts at the line naming it; the kit's own header above it doesn't count.
+    at = notice.find(up.package)
+    block = notice[at:] if at >= 0 else ""
+    if not block:
+        r.error("upstream-licence", f"NOTICE must name {up.package} and its licence", "NOTICE")
+    if kind == "unknown":
+        r.error("upstream-licence", f"the kit can't classify the upstream licence {up.license!r}: set [upstream] "
+                "license to its SPDX expression, or have a maintainer decide and record "
+                '`porting = "independent"` in [upstream]', "parity.toml")
+        return
+    if kind == "independent":
+        readme = (root / "README.md").read_text() if (root / "README.md").is_file() else ""
+        section = " ".join(_section(readme, "Provenance").split()).lower()
+        if "independent implementation" not in section or "contains no code" not in section:
+            r.error("upstream-licence", f"{up.package} is {up.license}: the README needs a `## Provenance` section "
+                    "saying the port is an independent implementation that contains no code from it", "README.md")
+        flat = " ".join(notice.split()).lower()
+        if "independent implementation" not in flat or re.search(r"(ported|translated) from", flat):
+            r.error("upstream-licence", f"{up.package} is {up.license}: NOTICE must say the port is an independent "
+                    "implementation and claim no ported code (the kit's templates/port/NOTICE.tmpl)", "NOTICE")
+        return
+    if NOTICE_PLACEHOLDER in notice:
+        r.error("upstream-licence", f"paste the licence text of {up.package} into NOTICE, unchanged", "NOTICE")
+    _, ids = licences.chosen(up.license)
+    missing = [i for i in ids if i.lower() not in block.lower()]
+    if block and missing:
+        r.error("upstream-licence", f"NOTICE must keep the licence notice of {up.package} "
+                f"({', '.join(missing)}) below its name", "NOTICE")
 
 
 def check_findability(root: Path, cfg: config.KitToml, r: Report) -> None:
@@ -807,6 +858,7 @@ def run_checks(root: Path, network: bool = False, rev_range: str | None = None) 
     check_badges(root, cfg, r)
     check_manifest_metadata(root, cfg, r)
     check_findability(root, cfg, r)
+    check_upstream_licence(root, cfg, r)
     check_rust_code(root, cfg, r)
     check_workflows(root, cfg, r)
     check_agents(root, cfg, r)

@@ -1,10 +1,33 @@
 {{name}}
 Copyright (c) {{year}} Bowerbird SI. MIT License (see LICENSE).
 
-This software reproduces the behaviour of, and may include code ported from, the following project.
-Its licence notice follows.
+{{#independent}}
+This software reproduces the behaviour of the following project. It is an independent implementation,
+written from public specifications and from the observed behaviour of that project, and contains no code
+from it.
 
 --------------------------------------------------------------------------------
 {{upstream_package}} {{upstream_version}}
 {{upstream_url}}
-{{upstream_license}} License. Copy the upstream LICENSE text here, unchanged.
+Licence: {{upstream_license}}
+{{/independent}}
+{{#translate}}
+This software reproduces the behaviour of, and includes code translated from, the following project.
+That code remains under the project's licence, whose notice follows.
+
+--------------------------------------------------------------------------------
+{{upstream_package}} {{upstream_version}}
+{{upstream_url}}
+Licence: {{upstream_license}}
+
+{{upstream_license_text}}
+{{/translate}}
+{{#licence_pending}}
+This software reproduces the behaviour of the following project. Its licence is waiting for a
+maintainer's decision; nothing from it is copied until then.
+
+--------------------------------------------------------------------------------
+{{upstream_package}} {{upstream_version}}
+{{upstream_url}}
+Licence: {{upstream_license}}
+{{/licence_pending}}

@@ -59,13 +59,47 @@ def packagist(package: str, version: str) -> dict:
             data = json.load(resp)
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
         return {}
-    for release in data.get("packages", {}).get(package, []):
+    for release in _expand(data.get("packages", {}).get(package, [])):
         if release.get("version", "").lstrip("v") == version.lstrip("v"):
             source = release.get("source") or {}
             repo = re.sub(r"\.git$", "", source.get("url", ""))
-            return {"commit": source.get("reference", ""), "license": (release.get("license") or [""])[0],
+            # Several licences on Packagist mean the user may choose any of them.
+            licences = release.get("license") or []
+            commit = source.get("reference", "")
+            return {"commit": commit,
+                    "license": licences[0] if len(licences) == 1 else " OR ".join(f"({x})" for x in licences),
+                    "license_text": licence_text(repo, commit),
                     "url": repo, "version": release["version"]}
     return {}
+
+
+def licence_text(repo: str, commit: str) -> str:
+    """The upstream's licence file at the pinned commit, for NOTICE; "" when it can't be fetched."""
+    match = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)", repo)
+    if not match or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        return ""
+    for name in ("LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", "LICENCE.md", "COPYING"):
+        url = f"https://raw.githubusercontent.com/{match.group(1)}/{commit}/{name}"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "bowerbird-kit"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                text = resp.read(256 * 1024).decode("utf-8", "replace").strip()
+        except (urllib.error.URLError, TimeoutError):
+            continue
+        if text:
+            return text
+    return ""
+
+
+def _expand(releases: list) -> list:
+    """Packagist's p2 lists are minified: each release repeats only what changed since the previous one."""
+    expanded, previous = [], {}
+    for release in releases:
+        current = {**previous, **release}
+        current = {k: v for k, v in current.items() if v != "__unset"}
+        expanded.append(current)
+        previous = current
+    return expanded
 
 
 def latest_go_patch(minor: str) -> str:
@@ -169,12 +203,20 @@ def context(args) -> dict:
         ctx.update({
             "upstream_package": package, "upstream_version": info.get("version", version),
             "upstream_commit": info.get("commit") or "0" * 40,
-            "upstream_license": info.get("license") or "MIT",
+            "upstream_license": info.get("license") or "NOASSERTION",
+            "upstream_license_text": info.get("license_text") or "Copy the upstream LICENSE text here, unchanged.",
             "upstream_url": info.get("url") or f"https://packagist.org/packages/{package}",
         })
     else:
         ctx.update({k: "" for k in ("upstream_package", "upstream_version", "upstream_commit",
-                                    "upstream_license", "upstream_url")})
+                                    "upstream_license", "upstream_license_text", "upstream_url")})
+    from .licences import classify
+    licence_kind = classify(ctx["upstream_license"]) if kind == "port" else ""
+    ctx.update(translate=licence_kind == "translate", independent=licence_kind == "independent",
+               licence_pending=licence_kind == "unknown")
+    if licence_kind == "unknown":
+        print(f"! the upstream licence {ctx['upstream_license']!r} isn't one the kit can classify; read the "
+              "port-package skill and ask a maintainer before anyone reads the PHP source")
     source = getattr(args, "fixtures_from", None)
     if source and kind != "port":
         raise KitError("--fixtures-from is for ports")

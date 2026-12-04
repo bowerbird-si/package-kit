@@ -5,6 +5,26 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Upstream licence rules for ports (`STANDARDS.md` section 2). `oss-check` reads `[upstream] license` in
+  `parity.toml` as an SPDX expression.
+  - MIT-style upstreams (MIT, BSD, ISC and similar) may be translated. `NOTICE` must keep their
+    licence text below their name.
+  - Every other licence, Apache-2.0 included, needs an independent implementation. The README needs a
+    `Provenance` section, and `NOTICE` must say so and claim no translated code.
+  - An expression the kit can't classify fails until a maintainer records `porting = "independent"`.
+  - `kit new` writes the matching `NOTICE`, README and `CONTRIBUTING.md` text, and fetches the upstream
+    licence text at the pinned commit. It reads every licence Packagist lists, including releases that
+    inherit it in Packagist's minified data. It writes `NOASSERTION` instead of guessing MIT when the
+    lookup fails.
+  - `kit upgrade --adopt` reads an existing `parity.toml` and adds `NOTICE` to ports.
+  - Existing ports whose `NOTICE` still holds the "Copy the upstream LICENSE text here" placeholder now fail.
+- The `port-package` skill checks the licence before anyone reads the source, describes the two-session
+  process for independent implementations, and adds a provenance review to the publish bar. The
+  `track-upstream` skill re-checks the licence at every re-pin and keeps the upstream diff with the spec
+  writer.
+
 ### Changed
 
 - A maintainer adds ports to the community port tracker; package sessions don't open those pull requests.

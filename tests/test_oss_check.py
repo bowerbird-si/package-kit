@@ -449,3 +449,85 @@ class FindabilityTests(PackageTestCase):
         self.assertIn("add `laravel` to keywords", messages)
         self.assertIn("PHP package's names", messages)
         self.assertIn("kit.toml description", messages)
+
+
+class UpstreamLicence(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name)
+
+    def port(self, licence):
+        from argparse import Namespace
+        from kit import new
+        root = self.scratch / licence.replace(" ", "_")
+        args = Namespace(name="laravel-rust-demo", lang="rust", kind="port", upstream="vendor/demo@1.0.0", slug=None,
+                         description="Rust port of vendor/demo: demo.", dir=str(root), security_sensitive=False,
+                         no_laravel=False)
+        info = {"commit": "a" * 40, "license": licence, "url": "https://github.com/vendor/demo", "version": "1.0.0",
+                "license_text": f"{licence} licence text"}
+        with patch.object(new, "packagist", return_value=info):
+            self.assertEqual(new.main(args), 0)
+        return root
+
+    def findings(self, root):
+        report = oss_check.Report()
+        oss_check.check_upstream_licence(root, config.load(root), report)
+        return [f for f in report.errors if f.rule == "upstream-licence"]
+
+    def test_classify(self):
+        from kit import licences
+        for expression, kind in (
+                ("MIT", "translate"), ("mit", "translate"), ("BSD-3-Clause", "translate"),
+                ("(MIT AND BSD-3-Clause)", "translate"), ("Apache-2.0", "independent"),
+                ("LGPL-3.0-or-later", "independent"), ("GPL-2.0+", "independent"), ("gpl-3.0", "independent"),
+                ("MPL-2.0", "independent"), ("GPL-3.0-only OR MIT", "translate"),
+                ("(MIT) OR (GPL-2.0-or-later)", "translate"), ("GPL-3.0 AND (MIT OR BSD-3-Clause)", "independent"),
+                ("GPL-2.0 WITH Classpath-exception-2.0", "independent"), ("proprietary", "unknown"),
+                ("", "unknown"), ("NOASSERTION", "unknown"), ("MIT OR", "unknown")):
+            with self.subTest(expression=expression):
+                self.assertEqual(licences.classify(expression), kind)
+        self.assertEqual(licences.chosen("GPL-3.0-only OR MIT"), ("MIT", ["MIT"]))
+        self.assertEqual(licences.chosen("MIT AND BSD-3-Clause")[1], ["MIT", "BSD-3-Clause"])
+
+    def test_independent_port_needs_provenance_and_no_ported_code(self):
+        for licence in ("LGPL-3.0-or-later", "Apache-2.0"):
+            with self.subTest(licence=licence):
+                root = self.port(licence)
+                self.assertEqual(self.findings(root), [])
+                notice = (root / "NOTICE").read_text()
+                self.assertNotIn("translated from", notice)
+                readme_text = (root / "README.md").read_text()
+                self.assertIn("## Provenance", readme_text)
+                (root / "README.md").write_text(re.sub(r"(?s)## Provenance.*?(?=\n## )", "", readme_text))
+                self.assertEqual(len(self.findings(root)), 1)
+                (root / "NOTICE").write_text(notice.replace("independent implementation", "port")
+                                             + "It includes code translated from it.\n")
+                self.assertEqual(len(self.findings(root)), 2)
+                (root / "NOTICE").write_text("")
+                self.assertEqual(len(self.findings(root)), 3)
+
+    def test_translated_port_keeps_the_upstream_notice(self):
+        root = self.port("MIT")
+        self.assertEqual(self.findings(root), [])
+        self.assertNotIn("## Provenance", (root / "README.md").read_text())
+        notice = (root / "NOTICE").read_text()
+        self.assertIn("MIT licence text", notice)
+        # The kit's own "MIT License" header doesn't count as the upstream's notice.
+        (root / "NOTICE").write_text(notice.split("-----")[0])
+        self.assertTrue(self.findings(root))
+        (root / "NOTICE").write_text(notice.replace("MIT licence text", oss_check.NOTICE_PLACEHOLDER + ", unchanged."))
+        self.assertEqual(len(self.findings(root)), 1)
+
+    def test_unknown_licence_needs_a_maintainer(self):
+        root = self.port("proprietary")
+        notice = (root / "NOTICE").read_text()
+        self.assertIn("waiting for a maintainer's decision", " ".join(notice.split()))
+        self.assertEqual(len(self.findings(root)), 1)
+        parity_toml = root / "parity.toml"
+        parity_toml.write_text(parity_toml.read_text().replace('license = "proprietary"',
+                                                               'license = "proprietary"\nporting = "independent"'))
+        # The maintainer's decision makes it independent: Provenance and the independent NOTICE are then needed.
+        self.assertTrue(all(f.where in {"README.md", "NOTICE"} for f in self.findings(root)))

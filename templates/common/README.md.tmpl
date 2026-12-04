@@ -48,6 +48,15 @@ The same code is in [`example_test.go`](example_test.go); CI compiles it, and ru
 ## Differences from PHP
 
 None yet. Every deliberate difference is listed here, with its reason.
+{{#independent}}
+
+## Provenance
+
+This package is an independent implementation of the behaviour of
+[{{upstream_package}}]({{upstream_url}}), which is licensed under {{upstream_license}}. It was written from
+public specifications and from the observed behaviour of the PHP package, and contains no code from it.
+The parity fixtures are outputs recorded by running the PHP package.
+{{/independent}}
 {{/port}}
 
 ## Installation and configuration
@@ -72,7 +81,15 @@ sure, open an issue first.
 ## Credits
 
 {{#port}}
+{{#translate}}
 Based on [{{upstream_package}}]({{upstream_url}}). Its licence notice is in [NOTICE](NOTICE).
+{{/translate}}
+{{#independent}}
+Follows the behaviour of [{{upstream_package}}]({{upstream_url}}); see [Provenance](#provenance).
+{{/independent}}
+{{#licence_pending}}
+Follows the behaviour of [{{upstream_package}}]({{upstream_url}}). See [NOTICE](NOTICE).
+{{/licence_pending}}
 {{/port}}
 {{^port}}
 Built for {{framework_name}}.

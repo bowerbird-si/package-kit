@@ -1,0 +1,137 @@
+"""Classify a ported package's licence (an SPDX expression, from Packagist) for the porting rules.
+
+- "translate": MIT-style licences whose only condition is keeping the notice. The port may translate the
+  upstream's code and keeps its licence notice in NOTICE; the package stays MIT.
+- "independent": every other known licence (Apache-2.0, GPL, LGPL, AGPL, MPL and similar). The port is an
+  independent implementation that contains no code from the upstream.
+- "unknown": an expression the kit can't read. A maintainer decides; they may record
+  `porting = "independent"` in parity.toml, never "translate".
+"""
+from __future__ import annotations
+
+import re
+
+NOTICE_ONLY = {
+    "0bsd", "bsd-2-clause", "bsd-3-clause", "bsl-1.0", "cc0-1.0", "isc", "mit", "mit-0", "postgresql",
+    "unlicense", "zlib",
+}
+KNOWN = (
+    "afl-", "agpl-", "apache-", "artistic-", "cddl-", "cecill", "cpal-", "epl-", "eupl-", "gpl-", "lgpl-",
+    "mpl-", "ms-pl", "ms-rl", "osl-", "php-",
+)
+TOKEN_RE = re.compile(r"\(|\)|[A-Za-z0-9.+-]+")
+RANK = {"translate": 0, "independent": 1, "unknown": 2}
+
+
+class _Parser:
+    """SPDX: expr = and ("OR" and)*; and = atom ("AND" atom)*; atom = "(" expr ")" | id ["WITH" id]."""
+
+    def __init__(self, text):
+        self.tokens = TOKEN_RE.findall(text)
+        if "".join(self.tokens) != re.sub(r"\s+", "", text):
+            raise ValueError(text)
+        self.at = 0
+
+    def peek(self):
+        return self.tokens[self.at] if self.at < len(self.tokens) else None
+
+    def take(self):
+        token = self.peek()
+        if token is None:
+            raise ValueError("unexpected end")
+        self.at += 1
+        return token
+
+    def parse(self):
+        tree = self.expr()
+        if self.peek() is not None:
+            raise ValueError(self.peek())
+        return tree
+
+    def expr(self):
+        options = [self.conj()]
+        while (self.peek() or "").upper() == "OR":
+            self.take()
+            options.append(self.conj())
+        return options[0] if len(options) == 1 else ("OR", options)
+
+    def conj(self):
+        terms = [self.atom()]
+        while (self.peek() or "").upper() == "AND":
+            self.take()
+            terms.append(self.atom())
+        return terms[0] if len(terms) == 1 else ("AND", terms)
+
+    def atom(self):
+        token = self.take()
+        if token == "(":
+            tree = self.expr()
+            if self.take() != ")":
+                raise ValueError("missing )")
+            return tree
+        if token == ")" or token.upper() in {"AND", "OR", "WITH"}:
+            raise ValueError(token)
+        if (self.peek() or "").upper() == "WITH":
+            self.take()
+            return ("ID", f"{token} WITH {self.take()}", "independent")  # an exception adds terms: be safe
+        return ("ID", token, _one(token))
+
+
+def _one(spdx):
+    lower = spdx.lower()
+    base = re.sub(r"(\+|-or-later|-only)$", "", lower)
+    if lower in NOTICE_ONLY or base in NOTICE_ONLY:
+        return "translate"
+    if lower.startswith(KNOWN) or lower in {"gpl", "lgpl", "agpl", "mpl"}:
+        return "independent"
+    return "unknown"
+
+
+def _kind(tree):
+    if tree[0] == "ID":
+        return tree[2]
+    kinds = [_kind(child) for child in tree[1]]
+    if tree[0] == "AND":  # every term binds: the most restrictive counts
+        return max(kinds, key=RANK.get)
+    best = min(kinds, key=RANK.get)  # a choice: the easiest option counts, but never "unknown" over a known one
+    return best
+
+
+def _text(tree, top=True):
+    if tree[0] == "ID":
+        return tree[1]
+    joined = f" {tree[0]} ".join(_text(child, False) for child in tree[1])
+    return joined if top else f"({joined})"
+
+
+def _parse(expression):
+    if not expression or not expression.strip():
+        return None
+    try:
+        return _Parser(expression).parse()
+    except ValueError:
+        return None
+
+
+def classify(expression: str) -> str:
+    """"translate", "independent" or "unknown"."""
+    tree = _parse(expression)
+    return "unknown" if tree is None else _kind(tree)
+
+
+def chosen(expression: str) -> tuple[str, list[str]]:
+    """The licence the port follows, as text, and every licence id whose notice NOTICE must keep.
+
+    For a choice (`A OR B`), the easiest option; for `A AND B`, all of them.
+    """
+    tree = _parse(expression)
+    if tree is None:
+        return expression.strip(), []
+    while tree[0] == "OR":
+        target = _kind(tree)
+        tree = next(child for child in tree[1] if _kind(child) == target)
+
+    def ids(node):
+        return [node[1]] if node[0] == "ID" else [i for child in node[1] for i in ids(child)]
+
+    return _text(tree), ids(tree)

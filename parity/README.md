@@ -133,7 +133,7 @@ schema = 1
 package = "mews/captcha"                                   # the Composer name
 version = "3.5.1"
 commit = "7154a930e88bdb7b02630b14105c5b7b3ecc7fb4"         # full SHA of that release
-license = "MIT"
+license = "MIT"                                            # SPDX; decides the porting rules (STANDARDS.md section 2)
 url = "https://github.com/mewebstudio/captcha"
 
 [environment]                                              # section 1

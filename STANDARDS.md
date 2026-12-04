@@ -56,7 +56,18 @@ rest is checked in review.
   rights holders included. Bundled assets (fonts, images, data) ship with their licence files.
 - Ported code and generated tables carry a provenance header: source, version and licence.
 - Nothing is ported from php-src, ICU or other C sources: implement from observable behaviour.
-  Permissively licensed PHP packages (MIT, BSD) may be ported with attribution.
+- A port follows the licence of its PHP package, recorded in `parity.toml` (`[upstream] license`).
+  Enforced by `oss-check`.
+  - MIT-style licences whose only condition is keeping the notice (MIT, BSD, ISC and similar): code may
+    be translated. `NOTICE` keeps the upstream's licence text below its name.
+  - Every other licence (Apache-2.0, GPL, LGPL, AGPL, MPL and similar): the port never copies,
+    translates or adapts upstream code or data. It is an independent implementation, written from public
+    specifications and from the PHP package's observed behaviour, and its README says so in a
+    `Provenance` section. The `port-package` skill has the process. This keeps every package plain MIT.
+  - A licence the kit can't classify: a maintainer decides before anyone reads the source, and may
+    record `porting = "independent"` in `[upstream]`.
+- Parity fixtures come from running the PHP package, and are reviewed before they're committed: record
+  facts about the output, never upstream templates, generated code, bundled assets or copied data.
 
 ## 3. Wording
 
