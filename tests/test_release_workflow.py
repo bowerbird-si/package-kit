@@ -14,6 +14,7 @@ import zipfile
 from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 
 from kit import ci, cli, config, go_proxy, new, oss_check, release_setup, util, release_workflow as workflow
 from kit.util import KitError, git
@@ -257,7 +258,7 @@ class WorkflowTests(GeneratedTestCase):
         asset = self.scratch / "source.tar.gz"
         asset.write_bytes(b"source")
         expected = {"name": asset.name, "digest": f"sha256:{workflow._sha(asset)}", "state": "uploaded"}
-        draft = {"id": 7, "tag_name": "v0.1.0", "body": "notes", "draft": True}
+        draft = {"id": 7, "tag_name": "v0.1.0", "body": "notes", "draft": True, "prerelease": False}
         api = FakeGitHub()
         for final_assets, changes, error in (
             ([expected], {}, None),
@@ -266,6 +267,7 @@ class WorkflowTests(GeneratedTestCase):
             ([expected], {"body": "rewritten notes"}, "different notes"),
             ([expected], {"tag_name": "v0.2.0"}, "different tag"),
             ([expected], {"draft": False}, "no longer the expected draft"),
+            ([expected], {"prerelease": True}, "no longer a stable draft"),
         ):
             with self.subTest(changes=changes, error=error):
                 fresh = draft.copy()
@@ -291,7 +293,7 @@ class WorkflowTests(GeneratedTestCase):
                         self.assertEqual(api.writes, [])
                     else:
                         workflow._github_release(api, "v0.1.0", "notes", [asset], api.head)
-                        self.assertEqual(api.writes.pop(), {"draft": False})
+                        self.assertEqual(api.writes.pop(), {"draft": False, "prerelease": False})
                     upload_asset.assert_called_once_with(7, asset)
 
     def _rust_bundle(self, repo, head, name="sample-core"):
@@ -522,6 +524,8 @@ class WorkflowTests(GeneratedTestCase):
             return responses.get(path)
 
         def pages(path, key=None):
+            if key == "attestations":
+                return iter(responses.get(path, []))
             return iter({
                 ("actions/runs/123/attempts/2/jobs", "jobs"): jobs,
                 ("actions/runs/123/artifacts", "artifacts"): artifacts,
@@ -623,19 +627,103 @@ class WorkflowTests(GeneratedTestCase):
         fixture.records.append(record)
         asset = {"name": archive.path.name, "digest": f"sha256:{archive.checksum}", "state": "uploaded"}
         fixture.assets.append(asset)
+        endpoint = f"attestations/sha256:{archive.checksum}"
+        main_ref = "refs/heads/main"
+        repo_url = f"https://github.com/{fixture.api.repo}"
+        identity = f"{repo_url}/{oss_check.RELEASE_WORKFLOW}@{main_ref}"
+        slsa = workflow.SLSA_PROVENANCE
+        recovery = workflow.RECOVERY_PROVENANCE
+        sbom = "https://spdx.dev/Document"
+        receipt_digest = fixture.set_receipt(fixture.receipt)
+        run = workflow.run
+
+        def verify(command, cwd, **kwargs):
+            if command[0] != "gh":
+                return run(command, cwd, **kwargs)
+            self.assertEqual(command[1:3], ["attestation", "verify"])
+            self.assertFalse(kwargs["inherit_env"])
+            self.assertTrue({"GH_TOKEN", "GITHUB_TOKEN", "KIT_GITHUB_READ_TOKEN",
+                             "ACTIONS_ID_TOKEN_REQUEST_TOKEN"}.isdisjoint(kwargs["env"]))
+            flags = dict(zip(command[4::2], command[5::2]))
+            self.assertEqual(flags["--repo"], fixture.api.repo)
+            self.assertEqual(flags["--cert-identity"], identity)
+            self.assertEqual(flags["--source-ref"], main_ref)
+            if flags["--predicate-type"] == slsa:
+                self.assertEqual(flags["--source-digest"], fixture.commit)
+                self.assertEqual(flags["--signer-digest"], fixture.commit)
+            self.assertEqual(workflow._sha(Path(command[3])), archive.checksum)
+            verified = []
+            # Model the signed results gh returns after applying its command-line policy.
+            for line in Path(flags["--bundle"]).read_text().splitlines():
+                result = json.loads(line)["verificationResult"]
+                cert = result["signature"]["certificate"]
+                if (result["statement"]["predicateType"] == flags["--predicate-type"]
+                        and cert["sourceRepositoryRef"] == flags["--source-ref"]
+                        and cert["subjectAlternativeName"] == flags["--cert-identity"]
+                        and cert["sourceRepositoryDigest"] == flags.get("--source-digest",
+                                                                        cert["sourceRepositoryDigest"])):
+                    verified.append({"verificationResult": result})
+            return subprocess.CompletedProcess(command, 0 if verified else 1, json.dumps(verified), "")
+
+        def bundle(kind, *, ref=main_ref, signer=fixture.dispatch, source=fixture.commit,
+                   verification=None, claimed_signer=None, identity=identity):
+            if kind == slsa:
+                predicate = {"buildDefinition": {"resolvedDependencies": [
+                    {"uri": f"git+{repo_url}@{main_ref}", "digest": {"gitCommit": source}},
+                ]}}
+            elif kind == recovery:
+                predicate = {
+                    "tag": "v0.1.0", "source": {"repository": fixture.api.repo, "commit": source},
+                    "verification": ({"run_id": "123", "run_attempt": "2",
+                                      "receipt": {"artifact_id": "8", "sha256": receipt_digest}}
+                                     if verification is None else verification),
+                    "signer": {"commit": claimed_signer or signer, "run_id": "999", "run_attempt": "1"},
+                }
+            else:
+                predicate = {"spdxVersion": "SPDX-2.3"}
+            return {"bundle": {"verificationResult": {
+                "signature": {"certificate": {
+                    "subjectAlternativeName": identity, "sourceRepositoryRef": ref,
+                    "sourceRepositoryDigest": signer, "buildSignerDigest": signer,
+                }},
+                "statement": {"predicateType": kind, "predicate": predicate,
+                              "subject": [{"digest": {"sha256": archive.checksum}}]},
+            }}}
+
+        def set_attestations(kind, *rows):
+            fixture.responses[f"{endpoint}?predicate_type={quote(kind, safe='')}"] = rows
+
         with fake_registry([archive], indexed=[archive.name]) as (registry, _, _), \
-             patch.object(workflow.crate_upload, "Registry", return_value=registry):
-            endpoint = f"attestations/sha256:{archive.checksum}"
-            for result in (None, {"attestations": []}):
-                fixture.responses[endpoint] = result
-                with self.assertRaisesRegex(KitError, "missing an attestation"):
+             patch.object(workflow.crate_upload, "Registry", return_value=registry), \
+             patch.object(workflow, "run", side_effect=verify), \
+             patch.dict(os.environ, GH_TOKEN="test-write-token", ACTIONS_ID_TOKEN_REQUEST_TOKEN="test-oidc-token"):
+            for name, kind, candidate in (
+                ("no bundles", slsa, None),
+                ("SBOM only", slsa, bundle(sbom, signer=fixture.commit)),
+                ("empty bundle", slsa, {"bundle": {}}),
+                ("wrong source ref", slsa, bundle(slsa, ref="refs/heads/other", signer=fixture.commit)),
+                ("wrong certified source commit", slsa, bundle(slsa)),
+                ("wrong SLSA source commit", slsa, bundle(slsa, signer=fixture.commit, source=fixture.dispatch)),
+                ("wrong signer ref", recovery, bundle(recovery, identity=identity.replace("/main", "/other"))),
+                ("wrong recovery source commit", recovery, bundle(recovery, source=fixture.dispatch)),
+                ("wrong claimed signer", recovery, bundle(recovery, claimed_signer=fixture.commit)),
+                ("signer outside known history", recovery, bundle(recovery, signer="f" * 40)),
+                ("wrong receipt", recovery, bundle(recovery, verification={
+                    "run_id": "123", "run_attempt": "2", "receipt": {"artifact_id": "7", "sha256": receipt_digest},
+                })),
+            ):
+                set_attestations(kind, *([candidate] if candidate else []))
+                with self.subTest(name=name), self.assertRaisesRegex(KitError, "missing an attestation"):
                     workflow.recover(fixture.root, "0.1.0")
-                self.assertEqual(fixture.api.writes, [])
-            fixture.responses[endpoint] = {"attestations": [{"bundle": {}}]}
-            with contextlib.redirect_stdout(io.StringIO()) as out:
-                workflow.recover(fixture.root, "0.1.0")
-            self.assertIn("Nothing to do", out.getvalue())
-            self.assertEqual(fixture.output(), {"finalize": "false"})
+                set_attestations(kind)
+            for kind, candidate in ((slsa, bundle(slsa, signer=fixture.commit)), (recovery, bundle(recovery))):
+                set_attestations(kind, candidate)
+                with self.subTest(kind=kind), contextlib.redirect_stdout(io.StringIO()) as out:
+                    workflow.recover(fixture.root, "0.1.0")
+                self.assertIn("Nothing to do", out.getvalue())
+                self.assertEqual(fixture.output(), {"finalize": "false"})
+                set_attestations(kind)
+            self.assertEqual(fixture.api.writes, [])
             asset["digest"] = "sha256:" + "0" * 64
             with self.assertRaisesRegex(KitError, "incomplete or different asset"):
                 workflow.recover(fixture.root, "0.1.0")

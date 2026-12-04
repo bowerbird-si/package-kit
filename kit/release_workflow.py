@@ -459,19 +459,77 @@ def _check_recovery_release(api, tag):
     return records[0] if records else None
 
 
-def _require_attestations(api, tag, artifacts):
+SLSA_PROVENANCE = "https://slsa.dev/provenance/v1"
+RECOVERY_PROVENANCE = "https://github.com/bowerbird-si/package-kit/attestations/release-recovery/v1"
+MAIN_REF = "refs/heads/main"
+
+
+def _verified_provenance(api, path, digest, predicate_type, *, commit=None):
+    endpoint = f"attestations/sha256:{digest}?predicate_type={quote(predicate_type, safe='')}"
+    with tempfile.TemporaryDirectory() as temp:
+        bundle_file = Path(temp) / "bundles.jsonl"
+        with bundle_file.open("w") as out:
+            for record in api.pages(endpoint, "attestations"):
+                bundle = record.get("bundle")
+                if isinstance(bundle, dict) and bundle:
+                    print(json.dumps(bundle), file=out)
+        if not bundle_file.stat().st_size:
+            return []
+        identity = f"https://github.com/{api.repo}/{oss_check.RELEASE_WORKFLOW}@{MAIN_REF}"
+        command = ["gh", "attestation", "verify", str(path.resolve()), "--hostname", "github.com",
+                   "--bundle", str(bundle_file), "--repo", api.repo, "--cert-identity", identity,
+                   "--source-ref", MAIN_REF, "--predicate-type", predicate_type, "--format", "json"]
+        if commit is not None:
+            command.extend(["--source-digest", commit, "--signer-digest", commit])
+        # The API client may have a write token. gh receives only the bundles and no credentials.
+        env = dict(_child_env(), GH_CONFIG_DIR=temp, XDG_CACHE_HOME=temp, GH_PROMPT_DISABLED="1")
+        result = run(command, KIT_ROOT, env=env, inherit_env=False, check=False, capture=True)
+        return json.loads(result.stdout) if result.returncode == 0 else []
+
+
+def _matches_release_provenance(result, root, tag, receipt, binding):
+    try:
+        verified = result["verificationResult"]
+        statement = verified["statement"]
+        predicate = statement["predicate"]
+        commit, repo = receipt["commit"], receipt["repo"]
+        if statement["predicateType"] == SLSA_PROVENANCE:
+            return any(dependency["uri"] == f"git+https://github.com/{repo}@{MAIN_REF}"
+                       and dependency["digest"]["gitCommit"] == commit
+                       for dependency in predicate["buildDefinition"]["resolvedDependencies"])
+        if statement["predicateType"] != RECOVERY_PROVENANCE or (
+                predicate["source"] != {"repository": repo, "commit": commit}
+                or predicate["tag"] != tag or predicate["verification"] != _predicate_verification(receipt, binding)):
+            return False
+        certificate = verified["signature"]["certificate"]
+        signer = certificate["buildSignerDigest"]
+        if (not re.fullmatch(r"[0-9a-f]{40}", signer)
+                or signer != certificate["sourceRepositoryDigest"] or signer != predicate["signer"]["commit"]):
+            return False
+        _require_ancestor(root, commit, signer)
+        return True
+    except (KeyError, TypeError, KitError):
+        return False
+
+
+def _require_attestations(api, root, tag, artifacts, receipt, binding):
     for path in artifacts:
         digest = _sha(path)
-        result = api(f"attestations/sha256:{digest}")
-        if not result or not result.get("attestations"):
+        for predicate_type, commit in ((SLSA_PROVENANCE, receipt["commit"]), (RECOVERY_PROVENANCE, None)):
+            verified = _verified_provenance(api, path, digest, predicate_type, commit=commit)
+            if any(_matches_release_provenance(result, root, tag, receipt, binding) for result in verified):
+                break
+        else:
             raise KitError(f"published GitHub release {tag} is missing an attestation for {path.name} "
                            f"(sha256:{digest}); review it before recovering")
 
 
-def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=None):
+def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=None, receipt=None):
     record = _check_recovery_release(api, tag) if binding else _find_github_release(api, tag)
     if not record:
-        record = api("releases", method="POST", body={"tag_name": tag, "name": tag, "body": notes, "draft": True})
+        record = api("releases", method="POST", body={
+            "tag_name": tag, "name": tag, "body": notes, "draft": True, "prerelease": False,
+        })
     existing = _release_assets(api, tag, record, notes, artifacts)
     if record["draft"]:
         for path in artifacts:
@@ -486,11 +544,13 @@ def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=
         draft = api(endpoint)
         if not draft or draft.get("id") != release_id or draft.get("draft") is not True:
             raise KitError(f"GitHub release {tag} is no longer the expected draft")
+        if draft.get("prerelease") is not False:
+            raise KitError(f"GitHub release {tag} is no longer a stable draft")
         if _release_assets(api, tag, draft, notes, artifacts) != {path.name for path in artifacts}:
             raise KitError(f"GitHub release {tag} is missing expected assets")
-        api(endpoint, method="PATCH", body={"draft": False})
+        api(endpoint, method="PATCH", body={"draft": False, "prerelease": False})
     elif binding:
-        _require_attestations(api, tag, artifacts)
+        _require_attestations(api, api.root, tag, artifacts, receipt, binding)
     print(f"GitHub release: https://github.com/{api.repo}/releases/tag/{tag}")
 
 
@@ -639,7 +699,7 @@ def package_stage(root, args):
             artifacts = _rust_artifacts(args.artifacts, names, args.target)
         if recovering:
             if record := _check_recovery_release(api, tag):
-                _check_published_release(api, tag, record, notes, artifacts)
+                _check_published_release(api, tag, record, notes, artifacts, receipt, binding)
                 return
             predicate = args.artifacts.with_name(args.artifacts.name + ".predicate.json")
             _write_recovery_predicate(predicate, tag, receipt, binding, dispatch)
@@ -658,7 +718,7 @@ def package_stage(root, args):
             if set(args.artifacts.iterdir()) != set(artifacts) or _sha(artifacts[0]) != args.digest:
                 raise KitError("source archive differs from the attested archive")
         _require_current_main(api, dispatch or head)
-        _github_release(api, tag, notes, artifacts, head, dispatch=dispatch, binding=binding)
+        _github_release(api, tag, notes, artifacts, head, dispatch=dispatch, binding=binding, receipt=receipt)
 
 
 def _read_token(path):
@@ -851,6 +911,11 @@ def _require_published_crates(archives, *, recover=False):
         raise KitError(message)
 
 
+def _predicate_verification(receipt, binding):
+    return {"run_id": receipt["run_id"], "run_attempt": receipt["run_attempt"],
+            "receipt": {"artifact_id": binding[0], "sha256": binding[1]}}
+
+
 def _write_recovery_predicate(path, tag, receipt, binding, dispatch):
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
@@ -859,16 +924,15 @@ def _write_recovery_predicate(path, tag, receipt, binding, dispatch):
     predicate = {
         "source": {"repository": receipt["repo"], "commit": receipt["commit"]},
         "tag": tag,
-        "verification": {"run_id": receipt["run_id"], "run_attempt": receipt["run_attempt"],
-                         "receipt": {"artifact_id": binding[0], "sha256": binding[1]}},
+        "verification": _predicate_verification(receipt, binding),
         "signer": {"run_id": run_id, "run_attempt": attempt, "commit": dispatch},
     }
     path.write_text(json.dumps(predicate, sort_keys=True) + "\n")
 
 
-def _check_published_release(api, tag, record, notes, artifacts):
+def _check_published_release(api, tag, record, notes, artifacts, receipt, binding):
     _release_assets(api, tag, record, notes, artifacts)
-    _require_attestations(api, tag, artifacts)
+    _require_attestations(api, api.root, tag, artifacts, receipt, binding)
     print(f"GitHub release {tag} is already published. Nothing to do.")
     _output(finalize="false")
 
@@ -919,7 +983,7 @@ def recover(root, version):
                 assets = [_source_archive(root, directory, head, version, recover=True)]
                 _release_assets(api, tag, record, notes, assets)
             else:
-                _check_published_release(api, tag, record, notes, assets)
+                _check_published_release(api, tag, record, notes, assets, receipt, binding)
                 return
 
     _output(finalize="true", commit=head, run_id=run_id, attempt=attempt, digest=digest,

@@ -151,15 +151,17 @@ Recovery needs the original run's tag receipt. Rust also needs the retained veri
 bundle and matching registry checksums. Go needs all recorded module versions on the public proxy
 and a successful clean consumer build against them. Recovery creates no tags and uploads no
 packages. It stops if the GitHub release is still a draft. If a matching release is already
-published, recovery checks for an attestation for every asset digest and fails with the asset
-name and digest if one is missing. The published release stays intact.
+published, recovery uses `gh` to verify release provenance for every asset digest and fails
+with the asset name and digest if any is missing. It accepts SLSA build provenance for the
+tagged commit or recovery provenance that matches the original receipt.
 
 For a release finalized by recovery, verify each downloaded asset as follows, replacing
 `OWNER/REPO` and `ASSET`:
 
 ```sh
 gh attestation verify ASSET --repo OWNER/REPO \
-  --signer-workflow OWNER/REPO/.github/workflows/release.yml \
+  --cert-identity https://github.com/OWNER/REPO/.github/workflows/release.yml@refs/heads/main \
+  --source-ref refs/heads/main \
   --predicate-type https://github.com/bowerbird-si/package-kit/attestations/release-recovery/v1 \
   --format json
 ```
@@ -167,5 +169,9 @@ gh attestation verify ASSET --repo OWNER/REPO \
 In the verified statement's predicate, compare `source.repository`, `source.commit` and `tag`
 with the annotated release tag. Check `verification.run_id` and `verification.run_attempt`
 against the original Verify and Tag jobs, and `verification.receipt` against the artifact ID
-and ZIP SHA-256 in the tag message. The `signer` fields identify the recovery run, attempt and
-dispatch commit. Normal releases continue to use SLSA build provenance.
+and ZIP SHA-256 in the tag message. Compare `signer.commit` with
+`verificationResult.signature.certificate.buildSignerDigest` and `sourceRepositoryDigest`
+from the same certificate. That commit is the recovery dispatch on `main`. The predicate's
+`source.commit` can differ and must be an ancestor of the signer commit. In a checkout with
+full history, check this with `git merge-base --is-ancestor SOURCE_COMMIT SIGNER_COMMIT`.
+Normal releases continue to use SLSA build provenance.

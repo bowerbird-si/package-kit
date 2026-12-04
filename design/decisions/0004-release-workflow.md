@@ -108,7 +108,10 @@ with credentials disabled and has no OIDC access. Finalize requires that build t
 Finalize uses the tagged commit for the release notes and artifact subjects. It checks for
 drafts with its write token before attesting because a read-only token may not see them.
 Recovery creates no tags and uploads no packages. If a matching release is already published,
-recovery checks for an attestation for every asset digest and fails if any is missing.
+recovery fetches its attestation bundles and uses `gh attestation verify --bundle` without
+passing credentials. GitHub CLI verifies each asset's digest, signature, signing workflow,
+source ref and predicate type. The kit compares the verified SLSA source commit with the tag,
+or compares the verified recovery predicate with the tag and original receipt.
 
 The finalize job in a recovery run signs the verified subjects with the custom predicate type
 `https://github.com/bowerbird-si/package-kit/attestations/release-recovery/v1`.
@@ -116,11 +119,14 @@ The finalize job in a recovery run signs the verified subjects with the custom p
 tag. `verification.run_id` and `verification.run_attempt` identify the original successful
 Verify and Tag attempt. `verification.receipt` contains its receipt's `artifact_id` and ZIP
 `sha256`. `signer.run_id`, `signer.run_attempt` and `signer.commit` identify the recovery
-dispatch whose workflow signs the attestation. The signing commit can be newer than the
-source commit. The regular release continues to use SLSA build provenance.
+dispatch whose workflow signs the attestation. The kit matches the predicate's signer commit
+against the certificate's signer and source digests. The predicate's tagged source commit
+can differ from the dispatch commit on `main` and must be its ancestor. The regular release
+continues to use SLSA build provenance.
 
-Verify the signature, subject digest and workflow identity with
-`gh attestation verify` as shown in the [release-package skill](../../skills/release-package/SKILL.md#recover-a-stopped-release).
+Verify the signature, subject digest and exact workflow identity with
+`gh attestation verify --source-ref refs/heads/main` as shown in the
+[release-package skill](../../skills/release-package/SKILL.md#recover-a-stopped-release).
 Compare the signed source and tag against the annotated tag and the verification fields
 against its receipt and the referenced run.
 
