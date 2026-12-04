@@ -8,13 +8,15 @@ All notable changes to the package kit. The format follows
 ### Fixed
 
 - `kit release --setup` also checks the actions inside the kit's reusable workflow (for example
-  `Swatinem/rust-cache`). GitHub checks them against the same allowlist as the package's own workflows.
+  `Swatinem/rust-cache`), read at the pinned commit, including workflows it calls. GitHub checks them against
+  the caller's allowlist. A workflow that can't be read at its pin is reported as unchecked.
 
 ### Changed
 
 - The `release-package` skill says that an Actions allowlist must include every action the package's
   workflows use, at its pinned commit, and that a kit release which changes a pinned action says so in
-  this changelog. Today `release.yml` uses `rust-lang/crates-io-auth-action@63a7064947ceca9989005e118db3a5fecdc9259f`.
+  this changelog. Today the Rust `release.yml` uses
+  `rust-lang/crates-io-auth-action@63a7064947ceca9989005e118db3a5fecdc9259f`.
 
 ## [0.2.2] - 2026-12-04
 

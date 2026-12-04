@@ -368,35 +368,53 @@ GITHUB_OWNED = ("actions/", "github/")
 
 
 KIT_WORKFLOW_RE = re.compile(r"bowerbird-si/package-kit/(\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml)@([0-9a-f]{40})")
+LOCAL_WORKFLOW_RE = re.compile(r"\./(\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml)")
 
 
 def _kit_workflow(path, sha):
-    """The kit's reusable workflow at the pinned commit; its actions must be allowed too."""
+    """The kit's reusable workflow at exactly the pinned commit, or None when it can't be read."""
     from .util import KIT_ROOT, git
     try:
         return git(["show", f"{sha}:{path}"], KIT_ROOT)
     except (KitError, FileNotFoundError):
-        local = KIT_ROOT / path
-        return local.read_text() if local.is_file() else ""
+        return None
 
 
-def workflow_actions(root):
+def workflow_actions(root, unverified=None):
     """Every external action and reusable workflow the package's workflows use, as owner/repo[/path]@ref.
 
-    Actions inside the kit's reusable workflow count too: GitHub checks them against the same allowlist.
+    Actions inside the kit's reusable workflows count too: GitHub checks them against the caller's
+    allowlist. They are read at the pinned commit; a workflow that can't be read there is added to
+    `unverified` instead of being guessed from another revision.
     """
     found = set()
     workflows = root / ".github" / "workflows"
-    texts = [path.read_text() for path in sorted(workflows.glob("*.y*ml"))] if workflows.is_dir() else []
+    queue = [(path.read_text(), None) for path in sorted(workflows.glob("*.y*ml"))] if workflows.is_dir() else []
     seen = set()
-    while texts:
-        for ref in USES_RE.findall(texts.pop()):
-            if ref.startswith(("./", "docker://")):
+    while queue:
+        text, kit_sha = queue.pop()
+        for ref in USES_RE.findall(text):
+            if ref.startswith("docker://"):
                 continue
-            found.add(ref)
-            if (match := KIT_WORKFLOW_RE.fullmatch(ref)) and ref not in seen:
-                seen.add(ref)
-                texts.append(_kit_workflow(*match.groups()))
+            if match := KIT_WORKFLOW_RE.fullmatch(ref):
+                found.add(ref)
+                path, sha = match.groups()
+            elif kit_sha and (match := LOCAL_WORKFLOW_RE.fullmatch(ref)):
+                path, sha = match.group(1), kit_sha  # resolved in the kit repository at the same commit
+            elif ref.startswith("./"):
+                continue  # the package's own workflows are scanned directly
+            else:
+                found.add(ref)
+                continue
+            if (sha, path) in seen:
+                continue
+            seen.add((sha, path))
+            nested = _kit_workflow(path, sha)
+            if nested is None:
+                if unverified is not None:
+                    unverified.append(f"bowerbird-si/package-kit/{path}@{sha}")
+                continue
+            queue.append((nested, sha))
     return sorted(found)
 
 
@@ -432,14 +450,20 @@ def report_actions(api, root, repo):
             print(f"GitHub Actions allowlist: unavailable ({error}).")
             return False
     owner = repo.split("/", 1)[0]
-    blocked = [ref for ref in workflow_actions(root) if not _allowed(ref, policy, owner)]
-    if not blocked:
+    unverified = []
+    blocked = [ref for ref in workflow_actions(root, unverified) if not _allowed(ref, policy, owner)]
+    for ref in unverified:
+        print(f"GitHub Actions allowlist: could not read {ref} at its pinned commit, so the actions it uses "
+              "are unchecked. Run setup from a kit checkout that has that commit (scripts/kit fetches it).")
+    if not blocked and not unverified:
         print("GitHub Actions allowlist: every action the workflows use is allowed.")
         return True
-    print("GitHub Actions allowlist: these actions are not allowed, so the workflows fail at startup. An "
-          f"organisation admin adds each line under Settings > Actions > General ({owner}):")
-    for ref in blocked:
-        print(f"  {ref}")
+    if blocked:
+        print("GitHub Actions allowlist: these actions are not allowed, so each workflow that uses one fails at "
+              "startup. An administrator of the effective policy (the repository's, or the organisation's under "
+              f"Settings > Actions > General for {owner}) adds each line:")
+        for ref in blocked:
+            print(f"  {ref}")
     return False
 
 

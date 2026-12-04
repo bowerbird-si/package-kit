@@ -748,13 +748,15 @@ class ActionsAllowlistTests(unittest.TestCase):
     def test_blocked_actions_are_reported_with_the_exact_line(self):
         import contextlib, io, tempfile
         from pathlib import Path
+        from kit.util import KIT_ROOT
+        head = git(["rev-parse", "HEAD"], KIT_ROOT)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".github/workflows").mkdir(parents=True)
             (root / ".github/workflows/release.yml").write_text(
                 "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@" + "1" * 40 + " # v7\n"
                 "      - uses: rust-lang/crates-io-auth-action@" + "6" * 40 + " # v1\n"
-                "  b:\n    uses: bowerbird-si/package-kit/.github/workflows/package.yml@" + "2" * 40 + "\n")
+                "  b:\n    uses: bowerbird-si/package-kit/.github/workflows/package.yml@" + head + "\n")
             api = FakeGitHub()
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
@@ -785,6 +787,48 @@ class ActionsAllowlistTests(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 self.assertFalse(release_setup.report_actions(api, root, "bowerbird-si/x"))
             self.assertIn("Swatinem/rust-cache@", out.getvalue())
+
+    def test_kit_workflows_are_read_at_the_pin_only(self):
+        import tempfile
+        from pathlib import Path
+        sha = "3" * 40
+        texts = {
+            (sha, ".github/workflows/package.yml"):
+                "jobs:\n  a:\n    steps:\n      - uses: vendor/outer@" + "4" * 40 + "\n"
+                "  b:\n    uses: ./.github/workflows/child.yml\n",
+            (sha, ".github/workflows/child.yml"):
+                "jobs:\n  c:\n    steps:\n      - uses: vendor/inner@" + "5" * 40 + "\n"
+                "  d:\n    uses: ./.github/workflows/missing.yml\n",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / ".github/workflows/ci.yml").write_text(
+                "jobs:\n  kit:\n    uses: bowerbird-si/package-kit/.github/workflows/package.yml@" + sha + "\n"
+                "  local:\n    uses: ./.github/workflows/other.yml\n")
+            unverified = []
+            with patch.object(release_setup, "_kit_workflow", side_effect=lambda path, at: texts.get((at, path))):
+                refs = release_setup.workflow_actions(root, unverified)
+            self.assertIn("vendor/outer@" + "4" * 40, refs)
+            self.assertIn("vendor/inner@" + "5" * 40, refs)
+            self.assertEqual(unverified, ["bowerbird-si/package-kit/.github/workflows/missing.yml@" + sha])
+
+    def test_unreadable_pin_is_unchecked_not_guessed(self):
+        import contextlib, io, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / ".github/workflows/ci.yml").write_text(
+                "jobs:\n  kit:\n    uses: bowerbird-si/package-kit/.github/workflows/package.yml@" + "f" * 40 + "\n")
+            unverified = []
+            refs = release_setup.workflow_actions(root, unverified)
+            self.assertFalse(any(ref.startswith("Swatinem/") for ref in refs), refs)
+            self.assertEqual(len(unverified), 1)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertFalse(release_setup.report_actions(FakeGitHub(), root, "bowerbird-si/x"))
+            self.assertIn("unchecked", out.getvalue())
 
 class GitHubReadTests(unittest.TestCase):
     URL = "https://api.github.com/repos/bowerbird-si/x/environments/release"
