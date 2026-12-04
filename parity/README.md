@@ -193,10 +193,12 @@ The docs site reads `parity.toml` at the commit it publishes and builds:
 - the badge JSON at `https://oss.bowerbird.si/badges/<slug>/parity.json`, a shields.io endpoint:
 
   ```json
-  {"schemaVersion": 1, "label": "PHP parity", "message": "core · 412 fixtures", "color": "green"}
+  {"schemaVersion": 1, "label": "PHP parity", "message": "core · 412 fixtures · mews/captcha 3.5", "color": "green"}
   ```
 
-  Colours: `full` brightgreen, `core` green, `partial` yellow. `scripts/kit parity badge` prints the same
-  JSON from a checkout, so both sides agree.
+  Colours: `full` brightgreen, `core` green, `partial` yellow. The site builds it with `badge()` from
+  `kit/parity.py` at the kit commit the package pins, and `scripts/kit parity badge` prints the same JSON
+  from a checkout, so both sides agree.
+- a section with the id `php-parity` on the package page, which the README badge links to.
 
 Coverage, for a port tracker, is covered rows divided by all rows.
