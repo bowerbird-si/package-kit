@@ -1,5 +1,7 @@
 # The bowerbird-si package kit
 
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/package-kit/check.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/package-kit/actions/workflows/check.yml) [![kit release](https://img.shields.io/github/v/tag/bowerbird-si/package-kit?filter=kit-v*&style=flat&label=release&color=blue)](https://github.com/bowerbird-si/package-kit/releases) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
+
 Everything the `bowerbird-si` packages share: the standards, agent skills, the `kit` command
 (generator, checks, upgrades, releases), the PHP parity contract, and reusable CI. Every package gets real
 copies of its contributing guide, security policy, issue templates and pull request template from the
@@ -53,6 +55,7 @@ slug = "thing"           # the docs site's URL segment
 language = "rust"        # rust | go
 kind = "port"            # port | original
 description = "One sentence."
+status = "pre-release"   # until the first release tag; then alpha | beta | stable
 laravel = true           # says "not affiliated with Laravel"
 maintenance = "active"   # active | maintenance | unmaintained
 security_sensitive = false
@@ -60,7 +63,7 @@ trust_line = false       # the maintainers' decision; shows the trust line in th
 used_in_bowerbird = false
 
 [readme]
-parity_badge = false     # ports: once the docs site lists the package
+listed = false           # once the docs site lists the package: the docs badge links there
 scorecard_badge = false  # once an OpenSSF Scorecard report is published
 
 [ci]

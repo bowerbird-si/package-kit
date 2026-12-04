@@ -5,6 +5,19 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The README badge row is fuller before a release and has one look: CI, status, registry, docs, PHP
+  parity (static, from `parity.toml`), toolchain, licence and `unsafe`, all from the repository at that
+  commit, in shields.io flat style with logos, on one line, at most seven. New `[package] status`
+  (`pre-release` until the first release tag) and `[readme] listed` in `kit.toml`; `parity_badge` still
+  works as an alias of `listed`.
+- `oss-check` checks the row is the generated one, under the title, with nothing added, and that `status`
+  matches the release tags.
+
+**Upgrading:** add `status = "pre-release"` (or the released status) under `[package]` in `kit.toml`, then
+run `scripts/kit readme`.
+
 ## [0.1.1] - 2026-12-04
 
 ### Changed

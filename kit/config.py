@@ -12,6 +12,7 @@ from .util import KitError
 LANGUAGES = {"rust", "go"}
 KINDS = {"port", "original"}
 MAINTENANCE = {"active", "maintenance", "unmaintained"}
+STATUSES = ["pre-release", "alpha", "beta", "stable"]
 SERVICES = {"postgres", "redis", "mysql"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
@@ -20,11 +21,11 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9-]*[a-z0-9]$")
 
 KNOWN = {
     "kit": {"version", "commit"},
-    "package": {"name", "slug", "language", "kind", "description", "maintenance", "security_sensitive",
-                "trust_line", "used_in_bowerbird", "laravel"},
+    "package": {"name", "slug", "language", "kind", "description", "status", "maintenance",
+                "security_sensitive", "trust_line", "used_in_bowerbird", "laravel"},
     "ci": {"services", "env", "skip", "run_examples"},
     "oss_check": {"third_party", "allow_emails"},
-    "readme": {"parity_badge", "scorecard_badge"},
+    "readme": {"listed", "parity_badge", "scorecard_badge"},
     "lifecycle": {"last_supported_framework", "successor", "security_reports"},
     "bench": {"command", "baseline", "notes"},
 }
@@ -40,6 +41,7 @@ class KitToml:
     language: str
     kind: str
     description: str
+    status: str = "pre-release"
     maintenance: str = "active"
     security_sensitive: bool = False
     trust_line: bool = False
@@ -107,6 +109,9 @@ def load(root: Path) -> KitToml:
     kind = _type(pkg.get("kind"), str, "kit.toml [package] kind")
     if kind not in KINDS:
         raise KitError(f"kit.toml [package] kind must be one of {sorted(KINDS)}")
+    status = pkg.get("status", "pre-release")
+    if status not in STATUSES:
+        raise KitError(f"kit.toml [package] status must be one of {STATUSES}")
     maintenance = pkg.get("maintenance", "active")
     if maintenance not in MAINTENANCE:
         raise KitError(f"kit.toml [package] maintenance must be one of {sorted(MAINTENANCE)}")
@@ -137,7 +142,7 @@ def load(root: Path) -> KitToml:
     return KitToml(
         path=path, kit_version=version, kit_commit=commit, name=name, slug=slug, language=language, kind=kind,
         description=_type(pkg.get("description", ""), str, "kit.toml [package] description"),
-        maintenance=maintenance, **flags,
+        status=status, maintenance=maintenance, **flags,
         services=services, env={str(k): str(v) for k, v in env.items()}, skip=skip,
         run_examples=_type(ci.get("run_examples", []), list, "kit.toml [ci] run_examples"),
         third_party=_type(oss.get("third_party", []), list, "kit.toml [oss_check] third_party"),

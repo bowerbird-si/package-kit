@@ -394,23 +394,26 @@ A developer who opens a package should see within seconds that it is engineered,
 
 ### The badge row
 
-One row under the title, at most seven badges, in this order, each linking to its evidence. Leave out a
-badge whose evidence doesn't exist yet; never reorder. Enforced by `oss-check`.
+One line under the title, at most seven badges, in this order, each linking to its evidence. `kit readme`
+generates the row from the repository at that commit (`kit.toml`, the manifests, `parity.toml`, the
+release tags), so every badge is true by construction, and `oss-check` fails when the row is stale or has
+badges added to it. All badges use the same shields.io style.
 
 | # | Badge | Links to | Shown when |
 | --- | --- | --- | --- |
 | 1 | CI | the CI runs on `main` | always |
-| 2 | crates.io version (Rust) or pkg.go.dev reference (Go) | the registry page | released |
-| 3 | docs.rs | the API docs | Rust, released |
-| 4 | PHP parity, for example "PHP parity: full · 1,204 fixtures" | the package's parity page on the docs site | ports listed on the docs site |
-| 5 | MSRV (Rust) or Go version | the compatibility table | always |
-| 6 | Licence: MIT | `LICENSE` | always |
-| 7 | `unsafe` forbidden (Rust), or OpenSSF Scorecard | the crate roots, or the published Scorecard report | Rust when every first-party library crate forbids `unsafe`; Scorecard only once its report is published |
+| 2 | Status: `pre-release`, `alpha`, `beta` or `stable`, plus `maintenance` or `unmaintained` when it applies | the README's status section | always |
+| 3 | crates.io version (Rust) or pkg.go.dev reference (Go) | the registry page | released |
+| 4 | docs.rs (Rust, released), otherwise the guide | the API docs, or the guide on the docs site once listed (`docs/index.md` before) | always |
+| 5 | PHP parity, for example "parity: core · 412 fixtures" | the README's parity table | ports |
+| 6 | MSRV (Rust) or Go version | the compatibility table | always |
+| 7 | Licence: MIT | `LICENSE` | always, except a released Rust port, where it gives way to stay within seven |
+| 8 | `unsafe` forbidden (Rust), or OpenSSF Scorecard | the crate roots, or the published Scorecard report | Rust when every first-party library crate forbids `unsafe` (never for security-sensitive packages); Scorecard only once its report is published |
 
-- The parity badge is a shields.io endpoint badge whose JSON the docs site builds from `parity.toml` at
-  the commit it publishes. It shows the evidence for that commit, and links to the same evidence on the
-  site. Before a port is listed there, the README's generated parity table is the evidence and no badge
-  is shown.
+- `[package] status` in `kit.toml` is `pre-release` until the first release tag and one of `alpha`,
+  `beta` or `stable` after it. `oss-check` enforces that.
+- Colours carry meaning: green for passing, stable and full parity; blue for facts; orange for
+  pre-release and alpha.
 - No download counts until they are worth showing, no star or social counts, no vanity badges, and
   never a badge for something that isn't checked.
 

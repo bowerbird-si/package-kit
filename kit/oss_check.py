@@ -586,106 +586,51 @@ def check_parity(root: Path, cfg: config.KitToml, r: Report) -> None:
         r.error("parity", problem, "parity.toml")
 
 
-def classify_badge(img: str, link: str) -> str:
-    if "/actions/workflows/" in img and "/badge.svg" in img:
-        return "ci"
-    if "img.shields.io/crates/v/" in img or "pkg.go.dev/badge/" in img:
-        return "registry"
-    if "img.shields.io/docsrs/" in img or "docs.rs/" in img:
-        return "docs"
-    if "img.shields.io/endpoint" in img and "parity.json" in img:
-        return "parity"
-    if re.search(r"img\.shields\.io/badge/(MSRV|rustc|Go)-", img, re.I):
-        return "toolchain"
-    if re.search(r"img\.shields\.io/badge/licen[cs]e-MIT", img, re.I):
-        return "licence"
-    if re.search(r"img\.shields\.io/badge/unsafe-forbidden", img, re.I) or "securityscorecards.dev" in img:
-        return "safety"
-    return "unknown"
-
-
-def _readme_flag(root: Path, key: str) -> bool:
-    return bool(tomllib.loads((root / "kit.toml").read_text()).get("readme", {}).get(key))
-
-
-BADGE_ORDER = ["ci", "registry", "docs", "parity", "toolchain", "licence", "safety"]
-
-
 def check_badges(root: Path, cfg: config.KitToml, r: Report) -> None:
-    readme = root / "README.md"
-    if not readme.is_file():
+    """The badge row is the generated one, directly under the title, with nothing added; the status is true.
+
+    `kit readme` builds the row from the repository (order, at most seven, every value from files at this
+    commit), and check_generated fails when it is stale. Here: placement, no extra badges, and the status
+    badge's claim about releases.
+    """
+    from . import readme as readme_mod
+    path = root / "README.md"
+    if not path.is_file():
         return
-    lines = readme.read_text().splitlines()
+    lines = path.read_text().splitlines()
     try:
         title = next(i for i, line in enumerate(lines) if line.startswith("# "))
     except StopIteration:
         r.error("readme", "the README starts with `# <package name>`", "README.md")
         return
-    block = []
+    following = [line.strip() for line in lines[title + 1:] if line.strip()]
+    if not following or following[0] != "<!-- kit:badges -->":
+        r.error("badges", "the generated badge row (`<!-- kit:badges -->`) goes directly under the title; run "
+                          "`scripts/kit readme` (the readme skill)", "README.md")
+    in_block, outside = False, []
     for line in lines[title + 1:]:
-        if line.strip().startswith("<!--") and line.strip().endswith("-->"):
-            continue  # the kit:badges markers
-        if not line.strip():
-            if block:
-                break
+        stripped = line.strip()
+        if stripped == "<!-- kit:badges -->":
+            in_block = True
             continue
-        if not BADGE_RE.search(line):
+        if stripped == "<!-- /kit:badges -->":
+            in_block = False
+            continue
+        if stripped.startswith("## "):
             break
-        block.append(line)
-    found = [(classify_badge(img, link), alt, img, link) for line in block for alt, img, link in BADGE_RE.findall(line)]
-    if not found:
-        r.error("badges", "the badge row goes directly under the title (the readme skill)", "README.md")
-        return
-    if len(found) > 7:
-        r.error("badges", "at most seven badges", "README.md")
-    kinds = [k for k, *_ in found]
-    for kind, alt, img, _ in found:
-        if kind == "unknown":
-            r.error("badges", f"badge {alt!r} is not one of the seven allowed ({img})", "README.md")
-    if [k for k in kinds if k != "unknown"] != [k for k in BADGE_ORDER if k in kinds]:
-        r.error("badges", "badges must follow the order " + ", ".join(BADGE_ORDER), "README.md")
-    if len(set(kinds)) != len(kinds):
-        r.error("badges", "each badge appears once", "README.md")
-    for required in ("ci", "toolchain", "licence"):
-        if required not in kinds:
-            r.error("badges", f"the {required} badge is required", "README.md")
-    by_kind = {k: (alt, img, link) for k, alt, img, link in found}
-    repo = f"github.com/bowerbird-si/{cfg.name}"
-    if "ci" in by_kind:
-        _, img, link = by_kind["ci"]
-        if repo not in img or "ci.yml" not in img or repo not in link:
-            r.error("badges", f"the CI badge shows and links to {repo}/actions/workflows/ci.yml", "README.md")
-    if "parity" in by_kind:
-        if not cfg.is_port:
-            r.error("badges", "the parity badge is for ports", "README.md")
-        elif not _readme_flag(root, "parity_badge"):
-            r.error("badges", "parity_badge = false in kit.toml, but the README shows the parity badge", "README.md")
-        _, img, _ = by_kind["parity"]
-        if f"oss.bowerbird.si%2Fbadges%2F{cfg.slug}%2Fparity.json" not in img:
-            r.error("badges", f"the parity badge reads https://oss.bowerbird.si/badges/{cfg.slug}/parity.json",
-                    "README.md")
-    elif cfg.is_port and _readme_flag(root, "parity_badge"):
-        r.error("badges", "parity_badge = true in kit.toml, but the README lacks the parity badge", "README.md")
-    if "toolchain" in by_kind:
-        _, img, _ = by_kind["toolchain"]
-        want = rust_version(root) if cfg.language == "rust" else go_version(root)
-        shown = re.search(r"badge/[^-]+-([0-9.]+)", img)
-        if want and (not shown or shown.group(1) != want):
-            r.error("badges", f"the toolchain badge must show {want} (from the manifest)", "README.md")
-    if "safety" in by_kind:
-        _, img, _ = by_kind["safety"]
-        if "unsafe-forbidden" in img:
-            if cfg.language != "rust":
-                r.error("badges", "the unsafe badge is for Rust", "README.md")
-            else:
-                f = Report()
-                check_rust_code(root, cfg, f)
-                if any("unsafe_code" in x.message for x in f.errors):
-                    r.error("badges", "the unsafe-forbidden badge needs forbid(unsafe_code) in every library crate",
-                            "README.md")
-            if cfg.security_sensitive:
-                r.error("badges", "security-sensitive packages show the OpenSSF Scorecard badge instead",
-                        "README.md")
+        if not in_block and BADGE_RE.search(line):
+            outside.append(line)
+    if outside:
+        r.error("badges", "badges outside the generated row; the row is fixed (STANDARDS.md 16)", "README.md")
+    released = readme_mod._released(root)
+    if released and cfg.status == "pre-release":
+        r.error("badges", "the package has a release tag: set [package] status to alpha, beta or stable", "kit.toml")
+    if not released and cfg.status != "pre-release":
+        r.error("badges", f"status {cfg.status!r} claims a release, but there is no release tag yet", "kit.toml")
+
+
+def _readme_flag(root: Path, key: str) -> bool:
+    return bool(tomllib.loads((root / "kit.toml").read_text()).get("readme", {}).get(key))
 
 
 def check_generated(root: Path, cfg: config.KitToml, r: Report) -> None:

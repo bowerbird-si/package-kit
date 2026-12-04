@@ -11,6 +11,7 @@ slug = "{{slug}}"
 language = "{{lang}}"
 kind = "{{kind}}"
 description = "{{description}}"
+status = "pre-release"          # pre-release until the first release, then alpha | beta | stable
 laravel = {{laravel}}
 maintenance = "active"          # active | maintenance | unmaintained
 security_sensitive = {{security_sensitive}}
@@ -18,7 +19,7 @@ trust_line = false              # the maintainers' decision; shows the trust lin
 used_in_bowerbird = false       # true only when Bowerbird runs it
 
 [readme]
-parity_badge = false            # ports: true once the docs site lists the package
+listed = false                  # true once the docs site lists the package: the docs badge links there
 scorecard_badge = false         # true once an OpenSSF Scorecard report is published
 
 [ci]

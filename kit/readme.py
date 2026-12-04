@@ -80,40 +80,91 @@ def _forbids_unsafe(root: Path, cfg: KitToml) -> bool:
     return not any("unsafe_code" in f.message for f in r.errors)
 
 
-def badges(root: Path, cfg: KitToml) -> str:
+SHIELDS = "https://img.shields.io"
+BADGE_LIMIT = 7
+STATUS_COLOURS = {"pre-release": "orange", "alpha": "orange", "beta": "yellowgreen", "stable": "brightgreen"}
+PARITY_COLOURS = {"full": "brightgreen", "core": "green", "partial": "yellow"}
+
+
+def _shield_text(text: str) -> str:
+    """Escape a label or message for a shields.io static badge path."""
+    return quote(text.replace("-", "--").replace("_", "__"), safe="")
+
+
+def static_badge(label: str, message: str, colour: str, logo: str = "") -> str:
+    url = f"{SHIELDS}/badge/{_shield_text(label)}-{_shield_text(message)}-{colour}?style=flat"
+    return url + (f"&logo={logo}" if logo else "")
+
+
+def listed(root: Path) -> bool:
+    """Listed on the docs site: [readme] listed (or the older parity_badge) in kit.toml."""
+    flags = _readme_flags(root)
+    return bool(flags.get("listed") or flags.get("parity_badge"))
+
+
+def badge_list(root: Path, cfg: KitToml) -> list[tuple[str, str, str, str]]:
+    """The badge row as (kind, alt text, image, link), in the fixed order, at most seven.
+
+    Order: CI, status, registry, docs, PHP parity, toolchain, licence, unsafe. Every value comes from the
+    repository at this commit, so the row is true by construction; `kit readme --check` fails when stale.
+    """
     flags = _readme_flags(root)
     repo = f"bowerbird-si/{cfg.name}"
-    row = [f"[![CI](https://github.com/{repo}/actions/workflows/ci.yml/badge.svg?branch=main)]"
-           f"(https://github.com/{repo}/actions/workflows/ci.yml)"]
     released = _released(root)
+    row: list[tuple[str, str, str, str]] = [(
+        "ci", "CI",
+        f"{SHIELDS}/github/actions/workflow/status/{repo}/ci.yml?branch=main&style=flat&logo=githubactions"
+        "&logoColor=white&label=CI",
+        f"https://github.com/{repo}/actions/workflows/ci.yml")]
+    status = cfg.status if cfg.maintenance == "active" else f"{cfg.status} · {cfg.maintenance}"
+    colour = STATUS_COLOURS[cfg.status] if cfg.maintenance == "active" else (
+        "blue" if cfg.maintenance == "maintenance" else "lightgrey")
+    row.append(("status", f"status: {status}", static_badge("status", status, colour), "#status-and-licence"))
+    guide = f"https://oss.bowerbird.si/{cfg.slug}/" if listed(root) else "docs/index.md"
     if cfg.language == "rust":
         info = _rust_info(root, cfg)
         crate = info["main"]
         if released:
-            row.append(f"[![crates.io](https://img.shields.io/crates/v/{crate}.svg)](https://crates.io/crates/{crate})")
-            row.append(f"[![docs.rs](https://img.shields.io/docsrs/{crate})](https://docs.rs/{crate})")
+            row.append(("registry", "crates.io", f"{SHIELDS}/crates/v/{crate}?style=flat&logo=rust&label=crates.io",
+                        f"https://crates.io/crates/{crate}"))
+            row.append(("docs", "docs.rs", f"{SHIELDS}/docsrs/{crate}?style=flat&logo=docsdotrs&label=docs.rs",
+                        f"https://docs.rs/{crate}"))
+        else:
+            row.append(("docs", "docs", static_badge("docs", "guide", "blue", "readthedocs"), guide))
     else:
         info = _go_info(root)
         if released:
-            row.append(f"[![Go reference](https://pkg.go.dev/badge/{info['module']}.svg)]"
-                       f"(https://pkg.go.dev/{info['module']})")
-    if cfg.is_port and flags.get("parity_badge"):
-        url = quote(f"https://oss.bowerbird.si/badges/{cfg.slug}/parity.json", safe="")
-        row.append(f"[![PHP parity](https://img.shields.io/endpoint?url={url})]"
-                   f"(https://oss.bowerbird.si/{cfg.slug}/#php-parity)")
+            row.append(("registry", "Go reference", static_badge("pkg.go.dev", "reference", "blue", "go"),
+                        f"https://pkg.go.dev/{info['module']}"))
+        row.append(("docs", "docs", static_badge("docs", "guide", "blue", "readthedocs"), guide))
+    if cfg.is_port and (root / "parity.toml").is_file():
+        try:
+            p = parity.load(root)
+            row.append(("parity", f"PHP parity: {p.level}",
+                        static_badge("parity", f"{p.level} · {p.fixture_count:,} fixtures",
+                                     PARITY_COLOURS[p.level], "php"), "#php-parity"))
+        except KitError:
+            pass
     tool = info["toolchain"]
     if cfg.language == "rust":
-        row.append(f"[![MSRV {tool}](https://img.shields.io/badge/MSRV-{tool}-blue)](#compatibility)")
+        row.append(("toolchain", f"MSRV {tool}", static_badge("MSRV", tool, "blue", "rust"), "#compatibility"))
     else:
-        row.append(f"[![Go {tool}](https://img.shields.io/badge/Go-{tool}-blue)](#compatibility)")
-    row.append("[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)")
+        row.append(("toolchain", f"Go {tool}", static_badge("Go", tool, "blue", "go"), "#compatibility"))
+    row.append(("licence", "Licence: MIT", static_badge("licence", "MIT", "blue"), "LICENSE"))
     if flags.get("scorecard_badge"):
-        row.append(f"[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/{repo}/badge)]"
-                   f"(https://scorecard.dev/viewer/?uri=github.com/{repo})")
+        row.append(("safety", "OpenSSF Scorecard", f"https://api.securityscorecards.dev/projects/github.com/{repo}/badge",
+                    f"https://scorecard.dev/viewer/?uri=github.com/{repo}"))
     elif cfg.language == "rust" and not cfg.security_sensitive and _forbids_unsafe(root, cfg):
-        row.append("[![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success)]"
-                   "(https://github.com/rust-secure-code/safety-dance/)")
-    return "\n".join(row)
+        row.append(("safety", "unsafe forbidden", static_badge("unsafe", "forbidden", "brightgreen", "rust"),
+                    "https://github.com/rust-secure-code/safety-dance/"))
+    if len(row) > BADGE_LIMIT:
+        row = [b for b in row if b[0] != "licence"]  # LICENSE and the README's last section still say MIT
+    return row[:BADGE_LIMIT]
+
+
+def badges(root: Path, cfg: KitToml) -> str:
+    """One line of badges (GitHub renders a line of images as one row)."""
+    return " ".join(f"[![{alt}]({img})]({link})" for _, alt, img, link in badge_list(root, cfg))
 
 
 def count_values(root: Path, cfg: KitToml) -> tuple[int, int | None, int]:

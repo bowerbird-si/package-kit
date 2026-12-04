@@ -151,54 +151,57 @@ class ContentTests(Checks):
 class BadgeTests(Checks):
     def setUp(self):
         super().setUp()
-        self.root, cfg = self.package()
-        self.badges = readme.badges(self.root, cfg).splitlines()
-        self.readme = (self.root / "README.md").read_text()
+        self.root, self.cfg = self.package()
 
-    def row(self, badges):
-        put(self.root, "README.md", self.readme.replace("\n".join(self.badges), "\n".join(badges), 1))
-        return self.check(oss_check.check_badges)
+    def kinds(self, root=None, cfg=None):
+        return [b[0] for b in readme.badge_list(root or self.root, cfg or self.cfg)]
 
-    def test_generated_badges_pass(self):
-        self.assertEqual(self.row(self.badges), [])
+    def test_generated_row_passes_and_is_one_line(self):
+        self.assertEqual(self.check(oss_check.check_badges), [])
+        self.assertEqual(len(readme.badges(self.root, self.cfg).splitlines()), 1)
 
-    def test_row_size_order_unknown_and_required_badges(self):
-        unknown = "[![Status](https://example.com/status.svg)](https://example.com/status)"
-        ci, msrv, licence, safety = self.badges
-        for row, pattern in (([msrv, ci, licence, safety], "follow the order"),
-                             ([*self.badges, unknown], "not one of the seven"),
-                             (self.badges * 2, "at most seven badges"),
-                             ([msrv, licence, safety], "ci badge is required")):
-            with self.subTest(pattern=pattern):
-                self.assertFinding(self.row(row), "badges", pattern)
+    def test_fixed_order_before_and_after_a_release(self):
+        self.assertEqual(self.kinds(), ["ci", "status", "docs", "parity", "toolchain", "licence", "safety"])
+        commit(self.root)
+        git(["tag", "v0.1.0"], self.root)
+        replace(self.root, "kit.toml", 'status = "pre-release"', 'status = "alpha"')
+        cfg = config.load(self.root)
+        # Eight candidates for a released Rust port: the licence badge gives way.
+        self.assertEqual(self.kinds(cfg=cfg), ["ci", "status", "registry", "docs", "parity", "toolchain", "safety"])
+        go, go_cfg = self.package("go", "original")
+        self.assertEqual(self.kinds(go, go_cfg), ["ci", "status", "docs", "toolchain", "licence"])
 
-    def test_toolchain_badges_match_rust_and_go_manifests(self):
+    def test_values_come_from_the_repository(self):
+        row = readme.badges(self.root, self.cfg)
+        self.assertIn("parity-partial%20%C2%B7%200%20fixtures-yellow", row)
+        self.assertIn("status-pre--release-orange", row)
+        self.assertIn("MSRV-1.99-blue", row)
         replace(self.root, "Cargo.toml", 'rust-version = "1.99"', 'rust-version = "1.100"')
-        self.assertFinding(self.check(oss_check.check_badges), "badges", r"toolchain badge must show 1\.100")
-        self.root, _ = self.package("go", "original")
-        version = oss_check.go_version(self.root)
-        replace(self.root, "go.mod", f"go {version}", "go 9.99 // minimum toolchain")
-        self.assertFinding(self.check(oss_check.check_badges), "badges", r"toolchain badge must show 9\.99")
+        self.assertFinding(self.check(oss_check.check_generated), "readme", "badges")
 
-    def test_unsafe_badge_requires_evidence_and_is_disallowed_on_security_packages(self):
+    def test_status_must_match_the_release_state(self):
+        replace(self.root, "kit.toml", 'status = "pre-release"', 'status = "beta"')
+        self.assertFinding(self.check(oss_check.check_badges), "badges", "no release tag yet")
+        replace(self.root, "kit.toml", 'status = "beta"', 'status = "pre-release"')
+        commit(self.root)
+        git(["tag", "v0.1.0"], self.root)
+        self.assertFinding(self.check(oss_check.check_badges), "badges", "has a release tag")
+
+    def test_badges_outside_the_row_or_a_row_not_under_the_title_fail(self):
+        text = (self.root / "README.md").read_text()
+        extra = "[![Stars](https://example.com/stars.svg)](https://example.com/stars)"
+        put(self.root, "README.md", text.replace("<!-- /kit:badges -->", "<!-- /kit:badges -->\n" + extra, 1))
+        self.assertFinding(self.check(oss_check.check_badges), "badges", "outside the generated row")
+        put(self.root, "README.md", text.replace("<!-- kit:badges -->", "Intro.\n\n<!-- kit:badges -->", 1))
+        self.assertFinding(self.check(oss_check.check_badges), "badges", "directly under the title")
+
+    def test_unsafe_badge_needs_evidence_and_never_on_security_packages(self):
         replace(self.root, LIB, "#![forbid(unsafe_code)]", "")
         replace(self.root, "Cargo.toml", 'unsafe_code = "forbid"', 'unsafe_code = "warn"')
-        self.assertFinding(self.check(oss_check.check_badges), "badges", "needs forbid")
+        self.assertNotIn("safety", self.kinds())
+        replace(self.root, "Cargo.toml", 'unsafe_code = "warn"', 'unsafe_code = "forbid"')
         replace(self.root, "kit.toml", "security_sensitive = false", "security_sensitive = true")
-        self.assertFinding(self.check(oss_check.check_badges), "badges", "security-sensitive packages")
-
-    def test_parity_badge_required_exactly_when_port_opts_in(self):
-        replace(self.root, "kit.toml", "parity_badge = false", "parity_badge = true")
-        self.assertFinding(self.check(oss_check.check_badges), "badges", "README lacks the parity badge")
-        cfg = config.load(self.root)
-        row = readme.badges(self.root, cfg).splitlines()
-        self.assertEqual(self.row(row), [])
-        replace(self.root, "kit.toml", "parity_badge = true", "parity_badge = false")
-        self.assertFinding(self.row(row), "badges", "parity_badge = false")
-        replace(self.root, "kit.toml", 'kind = "port"', 'kind = "original"')
-        self.assertFinding(self.row(row), "badges", "parity badge is for ports")
-        replace(self.root, "kit.toml", "parity_badge = false", "parity_badge = true")
-        self.assertNotIn("PHP parity", readme.badges(self.root, config.load(self.root)))
+        self.assertNotIn("safety", self.kinds(cfg=config.load(self.root)))
 
 
 class RustTests(Checks):
