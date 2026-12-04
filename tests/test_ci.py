@@ -5,11 +5,12 @@ import os
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
 
-from kit import ci, new
+from kit import ci, go_proxy, new
 from kit.util import KitError, git
 
 
@@ -125,6 +126,24 @@ class CITests(GeneratedTestCase):
         report = "# example.test/mod\n## incompatible changes\nExample: removed\n"
         with patch.object(ci, "_go_tool", return_value=subprocess.CompletedProcess([], 0, report, "")):
             self.assertEqual(ci.required_bump(root), "minor")
+
+    def test_go_baseline_retries_a_proxy_miss(self):
+        root = self.generate()
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v0.1.0"], root)
+        module = "github.com/bowerbird-si/laravel-go-demo"
+        url = f"{go_proxy.PROXY}/{module}/@v/v0.1.0.info"
+        lookup = f"{go_proxy.SUMDB}/lookup/{module}@v0.1.0"
+        miss = subprocess.CompletedProcess([], 1, "", f"go: reading {url}: 404 Not Found")
+        success = subprocess.CompletedProcess([], 0, "## compatible changes\n", "")
+        with patch.object(ci, "_go_tool", side_effect=[miss, success]) as tool, \
+             patch.object(go_proxy.urllib.request, "urlopen",
+                          side_effect=urllib.error.HTTPError(lookup, 404, "", {}, None)) as fetch, \
+             patch.object(go_proxy.time, "sleep") as sleep:
+            self.assertEqual(ci.required_bump(root, exclude_version="0.1.1"), "patch")
+        self.assertEqual(tool.call_count, 2)
+        fetch.assert_called_once_with(lookup, timeout=10)
+        sleep.assert_called_once()
 
     def test_unavailable_semver_report_is_advisory_only_on_prs(self):
         root = self.generate()

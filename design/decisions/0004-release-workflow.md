@@ -59,7 +59,9 @@ and [required check troubleshooting](https://docs.github.com/en/pull-requests/ho
   A scoped first-publish token exists temporarily outside GitHub. Enable Trusted Publishing
   Only on each new crate and revoke the bootstrap token.
 - Go verification and the public-proxy consumer each run on read-only runners without
-  OIDC. The tag job has contents write access and runs no Go toolchain. The finalize job
+  OIDC. They allow about 30 minutes for exact versions to propagate. A checksum lookup can
+  confirm that the version is indexed while a proxy edge still returns a cached miss.
+  The tag job has contents write access and runs no Go toolchain. The finalize job
   has contents and attestation write access and OIDC. It builds the attested source archive
   with `git archive` at the checked dispatch commit on its own runner. It runs no Go toolchain.
 - The tag ruleset forbids updates and deletions with no bypass. **Accepted for now (4 Dec

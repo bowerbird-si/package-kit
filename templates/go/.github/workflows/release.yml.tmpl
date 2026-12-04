@@ -23,7 +23,7 @@ jobs:
   verify:
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
     outputs:
@@ -52,6 +52,8 @@ jobs:
           cache: false
       - name: Verify the release
         id: verify
+        env:
+          GOPROXY: https://proxy.golang.org
         run: |
           python3 -I kit/bin/kit --root package release verify --version "$VERSION"
 
@@ -108,7 +110,7 @@ jobs:
   consumer:
     needs: [verify, tag]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
     env:

@@ -19,7 +19,7 @@ from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from . import config, oss_check, parity, readme
+from . import config, go_proxy, oss_check, parity, readme
 from .util import KitError, end_heading, git, heading, in_ci, run
 
 STATICCHECK = "honnef.co/go/tools/cmd/staticcheck@v0.8.2"
@@ -210,6 +210,7 @@ def _go_tool(tool: str, root: Path, *args: str, capture: bool = False):
 
 def _go_bump(root: Path, exclude_version: str | None = None) -> str | None:
     bumps = []
+    retry = go_proxy.Retry()
     for module in go_modules(root):
         prefix = go_tag_prefix(root, module)
         tag = latest_tag(root, prefix, exclude_version=exclude_version)
@@ -226,7 +227,7 @@ def _go_bump(root: Path, exclude_version: str | None = None) -> str | None:
         old_path = old_module[1].strip('"') if old_module else ""
         module_path = oss_check.go_module(module).strip('"')
         base = f"{old_path}@{version}" if old_path and old_path != module_path else version
-        result = _go_tool(GORELEASE, module, f"-base={base}", capture=True)
+        result = retry.run(lambda: _go_tool(GORELEASE, module, f"-base={base}", capture=True))
         print(result.stdout, end="")
         print(result.stderr, end="", file=sys.stderr)
         changed_path = bool(old_path and old_path != module_path)

@@ -5,12 +5,14 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
+import urllib.error
 import zipfile
 from argparse import Namespace
 from unittest.mock import patch
 
-from kit import ci, config, new, oss_check, release_setup, release_workflow as workflow
+from kit import ci, config, go_proxy, new, oss_check, release_setup, release_workflow as workflow
 from kit.util import KitError, git
 from test_ci import GeneratedTestCase
 from test_crate_upload import fake_registry, make_archive
@@ -415,6 +417,64 @@ class WorkflowTests(GeneratedTestCase):
             workflow.package_stage(root, args)
         self.assertEqual(api.call_count, 4)
         self.assertTrue((args.artifacts / "source-v0.1.0.tar.gz").is_file())
+
+    def test_go_consumer_retries_after_proxy_and_checksum_database_misses(self):
+        module = "github.com/bowerbird-si/laravel-go-demo"
+        coordinate = f"{module}@v0.1.0"
+        info = f"{go_proxy.PROXY}/{module}/@v/v0.1.0.info"
+        archive = f"{go_proxy.PROXY}/{module}/@v/v0.1.0.zip"
+        lookup = f"{go_proxy.SUMDB}/lookup/{coordinate}"
+        replies = {info: iter([404, 200]), archive: iter([410, 404, 200]), lookup: iter([404, 200])}
+        requests = []
+        delays = []
+        response = contextlib.nullcontext(Namespace(status=200))
+
+        def fetch(url, *, timeout):
+            requests.append(url)
+            status = next(replies[url])
+            if status != 200:
+                raise urllib.error.HTTPError(url, status, "", {}, None)
+            return response
+
+        def go(argv, _, *, env, capture=False, check=True):
+            self.assertEqual(env["GOPROXY"], go_proxy.PROXY)
+            self.assertEqual(env["GOSUMDB"], "sum.golang.org")
+            if argv[1:3] == ["env", "GOVERSION"]:
+                return subprocess.CompletedProcess(argv, 0, "go1.27.4", "")
+            if argv[1:] == ["list", "-m", coordinate] or argv[1] == "build":
+                self.assertFalse(check)
+                url = info if argv[1] == "list" else archive
+                try:
+                    fetch(url, timeout=1)
+                except urllib.error.HTTPError as error:
+                    return subprocess.CompletedProcess(argv, 1, "", f"go: reading {url}: {error.code} Not Found")
+            stdout = "v0.1.0" if "-f" in argv else module
+            return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+        with patch.object(workflow, "run", side_effect=go), \
+             patch.object(go_proxy.urllib.request, "urlopen", side_effect=fetch), \
+             patch.object(go_proxy.time, "monotonic", side_effect=lambda: sum(delays)), \
+             patch.object(go_proxy.time, "sleep", side_effect=delays.append):
+            workflow._go_consumer({"v0.1.0": (module, self.scratch)}, "0.1.0", local=False)
+
+        self.assertEqual(requests, [info, lookup, info, archive, lookup, archive, archive])
+        self.assertEqual(delays, [15, 30, 60])
+
+    def test_go_proxy_retry_stops_at_deadline_and_leaves_other_errors_alone(self):
+        retry = go_proxy.Retry()
+        url = f"{go_proxy.PROXY}/example.test/pkg/@v/v1.2.3.mod"
+        delays = []
+        response = contextlib.nullcontext(Namespace(status=200))
+        with patch.object(go_proxy.urllib.request, "urlopen", return_value=response) as lookup, \
+             patch.object(go_proxy.time, "monotonic", side_effect=lambda: sum(delays)), \
+             patch.object(go_proxy.time, "sleep", side_effect=delays.append):
+            self.assertFalse(retry.wait(f"go: reading {url}: 403 Forbidden"))
+            self.assertFalse(retry.wait("go: malformed module path"))
+            while retry.wait(f"go: reading {url}: 404 Not Found"):
+                pass
+        self.assertEqual(delays[:4], [15, 30, 60, 120])
+        self.assertEqual(sum(delays), 30 * 60)
+        lookup.assert_called_once_with(f"{go_proxy.SUMDB}/lookup/example.test/pkg@v1.2.3", timeout=10)
 
     def test_tag_writes_receipt_for_the_checked_manifests(self):
         for language in ("rust", "go"):

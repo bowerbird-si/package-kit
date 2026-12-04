@@ -1,12 +1,14 @@
+import contextlib
 import copy
 import datetime as dt
 import json
 import tempfile
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
 
-from kit import fleet
+from kit import fleet, go_proxy
 
 
 HEAD = "a" * 40
@@ -100,6 +102,23 @@ class ResolutionTests(unittest.TestCase):
         self.assertEqual(fleet.go_resolution(replaced, HEAD, head=True), (False, version))
         self.assertEqual(fleet.go_resolution({**module, "Version": "v0.2.0"}, HEAD, head=True),
                          (False, "v0.2.0"))
+
+    def test_go_fleet_retries_the_selected_framework_version(self):
+        case = fleet.Case("latest")
+        version = "v0.2.0"
+        result = json.dumps({"Path": fleet.GO_MODULE, "Version": version})
+        url = f"{go_proxy.PROXY}/{fleet.GO_MODULE}/@v/{version}.mod"
+        missing = fleet.CommandFailed(1, f"go: reading {url}: 404 Not Found")
+        with patch.object(fleet, "command", side_effect=[result, missing, "", result, ""]) as run, \
+             patch.object(go_proxy.urllib.request, "urlopen",
+                          return_value=contextlib.nullcontext(Namespace(status=200))) as lookup, \
+             patch.object(go_proxy.time, "sleep") as sleep:
+            fleet.run_go(Path("/package"), Path("/scratch"), {}, case, "v0.2.0", go_proxy.Retry())
+        self.assertEqual(case.status, "pass")
+        get = ["go", "get", f"{fleet.GO_MODULE}@{version}"]
+        self.assertEqual([call.args[0] for call in run.call_args_list[1:3]], [get, get])
+        lookup.assert_called_once()
+        sleep.assert_called_once()
 
     def test_go_scanner_uses_the_package_toolchain(self):
         package = Path("/package")

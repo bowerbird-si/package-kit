@@ -12,12 +12,11 @@ import stat
 import sys
 import tarfile
 import tempfile
-import time
 import zipfile
 from pathlib import Path
 from urllib.parse import quote
 
-from . import ci, config, crate_upload, oss_check, release, release_setup
+from . import ci, config, crate_upload, go_proxy, oss_check, release, release_setup
 from .util import KIT_ROOT, KitError, git, kit_commit, kit_version, run
 
 
@@ -210,7 +209,7 @@ def _go_consumer(tags, version, *, local):
     env = {"GOWORK": "off", "GOFLAGS": "", "GOENV": "off"}
     if not local:
         env.update(GITHUB_TOKEN="", GH_TOKEN="", ACTIONS_ID_TOKEN_REQUEST_TOKEN="",
-                   ACTIONS_ID_TOKEN_REQUEST_URL="", GOPROXY="https://proxy.golang.org", GOPRIVATE="", GONOPROXY="none",
+                   ACTIONS_ID_TOKEN_REQUEST_URL="", GOPROXY=go_proxy.PROXY, GOPRIVATE="", GONOPROXY="none",
                    GONOSUMDB="none", GOSUMDB="sum.golang.org", GOINSECURE="")
     toolchains = []
     for _, directory in tags.values():
@@ -223,28 +222,34 @@ def _go_consumer(tags, version, *, local):
     # go.work, go.mod replacements and vendor directories are out of scope.
     with tempfile.TemporaryDirectory() as temp:
         consumer = Path(temp)
+        retry = go_proxy.Retry()
+
+        def consumer_go(*argv, capture=False):
+            command = ["go", *argv]
+            result = retry.run(lambda: run(command, consumer, env=env, check=False, capture=True))
+            if result.returncode or not capture:
+                print(result.stdout, end="")
+                print(result.stderr, end="", file=sys.stderr)
+            if result.returncode:
+                raise KitError(f"go {' '.join(argv)} failed in the clean release consumer")
+            return result
+
         run(["go", "mod", "init", "example.test/release-consumer"], consumer, env=env)
         for path, directory in tags.values():
             if local:
                 run(["go", "mod", "edit", f"-replace={path}={directory}"], consumer, env=env)
             else:
-                for attempt in range(6):
-                    result = run(["go", "list", "-m", f"{path}@v{version}"], consumer, env=env, check=False)
-                    if result.returncode == 0:
-                        break
-                    if attempt == 5:
-                        raise KitError(f"the Go proxy could not resolve {path}@v{version}; retry this run")
-                    time.sleep(5)
+                consumer_go("list", "-m", f"{path}@v{version}")
             run(["go", "mod", "edit", f"-require={path}@v{version}"], consumer, env=env)
         patterns = [f"{path}/..." for path, _ in tags.values()]
         for pattern in patterns:
-            packages = run(["go", "list", "-mod=mod", pattern], consumer, env=env, capture=True).stdout
+            packages = consumer_go("list", "-mod=mod", pattern, capture=True).stdout
             if not packages.strip():
                 raise KitError(f"no buildable Go packages matched {pattern}")
-        run(["go", "build", "-mod=mod", *patterns], consumer, env=env)
+        consumer_go("build", "-mod=mod", *patterns)
         if not local:
             for path, _ in tags.values():
-                resolved = run(["go", "list", "-m", "-f", "{{.Version}}", path], consumer, env=env, capture=True)
+                resolved = consumer_go("list", "-m", "-f", "{{.Version}}", path, capture=True)
                 if resolved.stdout.strip() != f"v{version}":
                     raise KitError(f"consumer did not resolve {path} at v{version}")
         print(f"Built a clean Go consumer for {', '.join(patterns)}.")

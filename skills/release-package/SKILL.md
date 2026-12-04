@@ -71,7 +71,8 @@ gh workflow run release.yml --ref main -f version=X.Y.Z
   major version 2.
 - **Rust upload** sends the verified `.crate` bytes in dependency order using a short-lived
   OIDC token after checking the tag receipt. **Go consumer** warms the public proxy and builds against the tagged modules
-  without replacements on a fresh read-only runner.
+  without replacements on a fresh read-only runner. The consumer allows about 30 minutes for
+  missing versions to become available through the public proxy.
 - **Finalize** creates the GitHub release from the changelog and attaches the attested
   artifacts. The attestation subjects are the verified `.crate` files for Rust and the
   `source-vX.Y.Z.tar.gz` archive for Go, created by `git archive` from the checked dispatch

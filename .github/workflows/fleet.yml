@@ -38,7 +38,7 @@ jobs:
     needs: discover
     if: needs.discover.outputs.matrix != '[]'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.language == 'go' && 90 || 60 }}
     permissions:
       contents: read
     strategy:

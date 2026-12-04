@@ -15,6 +15,11 @@ All notable changes to the package kit. The format follows
 - Manual Rust and Go release workflows with commit and version checks, package dry runs,
   artifact attestations, immutable tag setup and checksum-checked Rust publishing retries.
 
+### Fixed
+
+- Retry exact-version misses from the public Go proxy in release verification, the release
+  consumer and fleet checks, even after the checksum database has indexed the version.
+
 ### Security
 
 - Upload only verified crate archives from the isolated release job and the first-publish

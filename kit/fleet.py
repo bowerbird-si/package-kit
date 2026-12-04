@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import config, oss_check
+from . import config, go_proxy, oss_check
 from .util import KIT_REPO, KIT_ROOT, KitError
 
 ORG = "bowerbird-si"
@@ -248,8 +248,9 @@ class Case:
 class CommandFailed(Exception):
     """A completed subprocess returned an unsuccessful status."""
 
-    def __init__(self, code: int):
+    def __init__(self, code: int, output: str = ""):
         self.code = code
+        self.output = output
 
 
 def command(args: list[str], cwd: Path, env: dict, case: Case, *, capture=False, advisory=False) -> str:
@@ -257,6 +258,7 @@ def command(args: list[str], cwd: Path, env: dict, case: Case, *, capture=False,
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         result = subprocess.run(args, cwd=cwd, env=env, stdout=stdout,
                                 stderr=stderr if capture else subprocess.STDOUT)
+        failure_output = []
         for stream in (stdout, stderr) if capture else (stdout,):
             size = stream.tell()
             if advisory:
@@ -269,10 +271,13 @@ def command(args: list[str], cwd: Path, env: dict, case: Case, *, capture=False,
                 case.advisories = sorted(ids)
             if stream is stderr or not capture or result.returncode:
                 stream.seek(max(0, size - 65536))
-                case.log(stream.read().decode(errors="replace"))
+                tail = stream.read().decode(errors="replace")
+                case.log(tail)
+                if result.returncode:
+                    failure_output.append(tail)
         if result.returncode:
             case.log(f"Command exited with status {result.returncode}.")
-            raise CommandFailed(result.returncode)
+            raise CommandFailed(result.returncode, "\n".join(failure_output))
         if capture:
             stdout.seek(0)
             output = stdout.read(32 * 1024 * 1024 + 1)
@@ -369,16 +374,25 @@ def go_minimum(root: Path, scratch: Path, env: dict, case: Case) -> tuple[str, d
     return str(Path(toolchain) / "bin/go"), {**env, "GOTOOLCHAIN": "local"}
 
 
-def run_go(root: Path, scratch: Path, env: dict, case: Case, requirement: str) -> None:
+def run_go(root: Path, scratch: Path, env: dict, case: Case, requirement: str, retry: go_proxy.Retry) -> None:
+    def go_command(args, directory, environment, *, capture=False):
+        while True:
+            try:
+                return command(args, directory, environment, case, capture=capture)
+            except CommandFailed as error:
+                if case.case == "head" or not retry.wait(error.output, log=case.log):
+                    raise
+
     go = "go"
+    if case.case != "head":
+        env = {**env, "GOPROXY": go_proxy.PROXY}
     if case.case == "head":
         case.framework_ref = requested = framework_head(GO_FRAMEWORK, root, env, case)
     elif case.case == "latest":
-        version = command([go, "list", "-m", "-json", f"{GO_MODULE}@latest"], scratch, env, case, capture=True)
-        case.framework_ref = json.loads(version)["Version"]
-        requested = "latest"
+        version = go_command([go, "list", "-m", "-json", f"{GO_MODULE}@latest"], scratch, env, capture=True)
+        case.framework_ref = requested = json.loads(version)["Version"]
     else:
-        listed = command([go, "list", "-m", "-versions", "-json", GO_MODULE], scratch, env, case, capture=True)
+        listed = go_command([go, "list", "-m", "-versions", "-json", GO_MODULE], scratch, env, capture=True)
         minimum = version_tuple(re.split(r"[-+]", requirement, maxsplit=1)[0])
         matches = [version for version in json.loads(listed).get("Versions", [])
                    if RELEASE.fullmatch(version) and version_tuple(version)[:2] == minimum[:2]
@@ -388,14 +402,14 @@ def run_go(root: Path, scratch: Path, env: dict, case: Case, requirement: str) -
         case.framework_ref = requested = min(matches, key=version_tuple)
         go, env = go_minimum(root, scratch, env, case)
     case.status = "fail"
-    command([go, "get", f"{GO_MODULE}@{requested}"], root, env, case)
-    result = command([go, "list", "-mod=readonly", "-m", "-json", GO_MODULE], root, env, case, capture=True)
+    go_command([go, "get", f"{GO_MODULE}@{requested}"], root, env)
+    result = go_command([go, "list", "-mod=readonly", "-m", "-json", GO_MODULE], root, env, capture=True)
     matches, case.resolved = go_resolution(json.loads(result), case.framework_ref, head=case.case == "head")
     if not matches:
         case.status = "unused-patch" if case.case == "head" else "fail"
         case.log(f"Expected {case.framework_ref}, resolved {case.resolved or 'nothing'}.")
         return
-    command([go, "test", "./..."], root, {**env, "GOFLAGS": "-mod=readonly"}, case)
+    go_command([go, "test", "./..."], root, {**env, "GOFLAGS": "-mod=readonly"})
     case.status = "pass"
 
 
@@ -470,6 +484,7 @@ def run_package(source: str) -> tuple[dict, bool]:
             return releases
 
         cases = []
+        go_retry = go_proxy.Retry()
         for name in ("head", "latest", "lowest", "advisories"):
             case = Case(name)
             started = time.monotonic()
@@ -488,7 +503,7 @@ def run_package(source: str) -> tuple[dict, bool]:
                 else:
                     requirement = go_requirement(root)
                     if requirement:
-                        run_go(root, scratch, env, case, requirement)
+                        run_go(root, scratch, env, case, requirement, go_retry)
                     else:
                         case.status = "skipped"
                         case.log("No Laravel framework version requirement.")
