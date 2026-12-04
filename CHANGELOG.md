@@ -7,6 +7,21 @@ All notable changes to the package kit. The format follows
 
 ### Added
 
+- The `kit` command (Python 3.11+, standard library only): `kit new` (Rust or Go, port or original),
+  `kit ci` (every check CI runs, with pinned and checksummed tools and service containers), `kit upgrade`
+  and `--adopt`, `kit release` (enforces the required version bump), `kit readme`, `kit parity`,
+  `kit stats`, `kit bench`, `kit social` and `kit names`.
+- `oss-check` v0.1: licence and packaged archive, privacy (email addresses, `mailto:`, personal names by
+  hash), wording and voice, the badge row, registry metadata, Rust code signals, workflows (pins,
+  permissions, no schedules or dependency bots), agent files, vendored skills, `parity.toml`, the
+  generated README sections, the docs site's validator, GitHub metadata and private vulnerability
+  reporting, and no AI attribution in commits.
+- Templates for Rust and Go packages, ports and original packages. Each package gets real copies of its
+  contributing guide, security policy, code of conduct, issue templates and pull request template.
+- The PHP parity contract (`parity/README.md`): the pinned environment, one regeneration command,
+  provenance, the diff contract, shared fixtures between ports, and the `parity.toml` format.
+- The reusable CI (`.github/workflows/package.yml`), which runs `kit ci` with the kit fetched at the called
+  revision.
 - `STANDARDS.md`: the rules for every package, including versioning and breaking changes (15) and trust
   and authority (16).
 - Skills: `port-package`, `new-package`, `php-parity`, `review-port`, `track-upstream`,
