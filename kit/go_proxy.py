@@ -88,6 +88,38 @@ def _fetch_version(url, retry, error_message):
             raise KitError(f"{error_message}: HTTP {status}") from error
 
 
+GO_DIRECTIVE = re.compile(r"(?m)^(?:go|toolchain)[ \t]+(?:go)?(\d+)\.(\d+)(?:\.(\d+))?[ \t]*(?://.*)?$")
+
+
+def _tagged_go(root, commit, directory, go_env):
+    """A Go binary at least as new as every go.mod at the tagged commit asks for.
+
+    The dispatch commit's toolchain can be older than a tagged module needs. Go resolves the newer
+    toolchain from the public proxy, as `kit ci minimum` does; the binary then runs with GOTOOLCHAIN=local.
+    """
+    active = run(["go", "env", "GOVERSION"], directory, env=go_env, inherit_env=False, capture=True).stdout.strip()
+    match = re.fullmatch(r"go(\d+)\.(\d+)(?:\.(\d+))?", active)
+    if not match:
+        raise KitError(f"expected a stable Go toolchain, got {active!r}")
+    best = current = tuple(int(part or 0) for part in match.groups())
+    files = run(["git", "ls-tree", "-r", "--name-only", commit], root, capture=True).stdout.split("\n")
+    for name in files:
+        if name == "go.mod" or name.endswith("/go.mod"):
+            text = run(["git", "show", f"{commit}:{name}"], root, capture=True).stdout
+            for found in GO_DIRECTIVE.finditer(text):
+                best = max(best, tuple(int(part or 0) for part in found.groups()))
+    if best == current:
+        return "go"
+    version = "go{}.{}.{}".format(*best)
+    resolve = dict(go_env, GOTOOLCHAIN=version, GOPROXY="https://proxy.golang.org", GOSUMDB="sum.golang.org")
+    goroot = run(["go", "env", "GOROOT"], directory, env=resolve, inherit_env=False, capture=True).stdout.strip()
+    binary = Path(goroot) / "bin" / "go"
+    if not binary.is_file():
+        raise KitError(f"could not install Go {version} to hash the tagged module")
+    print(f"Hashing the tagged module with {version} (the dispatch commit has {active})", flush=True)
+    return str(binary)
+
+
 def _tagged_module_sum(root, repo_url, ref, commit, coordinate, env):
     # Let Go build and hash the module ZIP. It handles submodule boundaries,
     # major-version directories and the inherited root LICENSE as the proxy does.
@@ -102,7 +134,8 @@ def _tagged_module_sum(root, repo_url, ref, commit, coordinate, env):
                       GOWORK="off", GOTOOLCHAIN="local", GOPROXY="direct", GOSUMDB="off", GOTELEMETRY="off",
                       GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{local_repo.as_uri()}.insteadOf",
                       GIT_CONFIG_VALUE_0=repo_url)
-        result = run(["go", "mod", "download", "-json", coordinate], directory,
+        go = _tagged_go(root, commit, directory, go_env)
+        result = run([go, "mod", "download", "-json", coordinate], directory,
                      env=go_env, inherit_env=False, capture=True, check=False)
         if result.returncode:
             raise KitError(f"could not build the Go module ZIP for {coordinate} from {commit}: "

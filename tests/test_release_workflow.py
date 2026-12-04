@@ -1486,3 +1486,42 @@ class GitHubReadTests(unittest.TestCase):
             with self.assertRaisesRegex(KitError, "HTTP 403"):
                 release_setup.GitHub("bowerbird-si/x", None, public=True)("environments/release")
         api_call.assert_called_once()
+
+
+class TaggedGoToolchainTests(unittest.TestCase):
+    def test_hashes_with_a_toolchain_new_enough_for_the_tag(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        real_run = go_proxy.run
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            git(["init", "-q"], root)
+            (root / "go.mod").write_text("module example.com/demo\n\ngo 1.24\n")
+            (root / "sub").mkdir()
+            (root / "sub" / "go.mod").write_text("module example.com/demo/sub\n\ngo 1.27\n\ntoolchain go1.27.4\n")
+            git(["add", "-A"], root)
+            git(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "init"], root)
+            commit = git(["rev-parse", "HEAD"], root)
+            goroot = Path(tmp) / "go1.27.4"
+            (goroot / "bin").mkdir(parents=True)
+            (goroot / "bin" / "go").write_text("")
+            calls = []
+
+            def fake_run(cmd, cwd, env=None, **kwargs):
+                if cmd[0] != "go":
+                    return real_run(cmd, cwd, env=env, **kwargs)
+                calls.append((cmd, (env or {}).get("GOTOOLCHAIN")))
+                if cmd[1:] == ["env", "GOVERSION"]:
+                    return SimpleNamespace(stdout="go1.24.4\n", returncode=0)
+                return SimpleNamespace(stdout=f"{goroot}\n", returncode=0)
+
+            with patch.object(go_proxy, "run", side_effect=fake_run), contextlib.redirect_stdout(io.StringIO()):
+                binary = go_proxy._tagged_go(root, commit, Path(tmp), {"GOTOOLCHAIN": "local"})
+            self.assertEqual(binary, str(goroot / "bin" / "go"))
+            self.assertIn((["go", "env", "GOROOT"], "go1.27.4"), calls)
+            with patch.object(go_proxy, "run", side_effect=lambda cmd, cwd, env=None, **kw: (
+                    SimpleNamespace(stdout="go1.28.0\n", returncode=0) if cmd[0] == "go"
+                    else real_run(cmd, cwd, env=env, **kw))):
+                self.assertEqual(go_proxy._tagged_go(root, commit, Path(tmp), {"GOTOOLCHAIN": "local"}), "go")
