@@ -367,14 +367,36 @@ USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*['\"]?([^'\"\s#]+)", re.M)
 GITHUB_OWNED = ("actions/", "github/")
 
 
+KIT_WORKFLOW_RE = re.compile(r"bowerbird-si/package-kit/(\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml)@([0-9a-f]{40})")
+
+
+def _kit_workflow(path, sha):
+    """The kit's reusable workflow at the pinned commit; its actions must be allowed too."""
+    from .util import KIT_ROOT, git
+    try:
+        return git(["show", f"{sha}:{path}"], KIT_ROOT)
+    except (KitError, FileNotFoundError):
+        local = KIT_ROOT / path
+        return local.read_text() if local.is_file() else ""
+
+
 def workflow_actions(root):
-    """Every external action and reusable workflow the package's workflows use, as owner/repo[/path]@ref."""
+    """Every external action and reusable workflow the package's workflows use, as owner/repo[/path]@ref.
+
+    Actions inside the kit's reusable workflow count too: GitHub checks them against the same allowlist.
+    """
     found = set()
     workflows = root / ".github" / "workflows"
-    for path in sorted(workflows.glob("*.y*ml")) if workflows.is_dir() else []:
-        for ref in USES_RE.findall(path.read_text()):
-            if not ref.startswith(("./", "docker://")):
-                found.add(ref)
+    texts = [path.read_text() for path in sorted(workflows.glob("*.y*ml"))] if workflows.is_dir() else []
+    seen = set()
+    while texts:
+        for ref in USES_RE.findall(texts.pop()):
+            if ref.startswith(("./", "docker://")):
+                continue
+            found.add(ref)
+            if (match := KIT_WORKFLOW_RE.fullmatch(ref)) and ref not in seen:
+                seen.add(ref)
+                texts.append(_kit_workflow(*match.groups()))
     return sorted(found)
 
 

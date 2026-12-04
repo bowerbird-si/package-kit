@@ -17,6 +17,8 @@ organisation-wide community files.
 - Nothing in this repository may start CI in other repositories: no fleet bots, no automated pull
   requests across repositories, no automerge. The only scheduled workflow is the central daily run.
 - Workflows pin actions by full commit SHA with a version comment and set `permissions` explicitly.
+- A change to an action pin in `templates/` gets a `CHANGELOG.md` line naming the new pin: organisations
+  that allowlist actions by commit must add it before packages upgrade, or `release.yml` fails at startup.
 - Work on a branch and open a pull request. Commit messages follow Conventional Commits.
 - No AI attribution in maintainers' commits or pull requests: no `Co-Authored-By:` trailer naming an AI tool
   and no "Generated with …" line (`.claude/settings.json` turns Claude Code's off). Outside contributions are

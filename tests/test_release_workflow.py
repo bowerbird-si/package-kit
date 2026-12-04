@@ -767,6 +767,25 @@ class ActionsAllowlistTests(unittest.TestCase):
             self.assertNotIn("actions/checkout", out.getvalue())
 
 
+    def test_actions_inside_the_kit_reusable_workflow_are_checked(self):
+        import contextlib, io, tempfile
+        from pathlib import Path
+        from kit.util import KIT_ROOT
+        head = git(["rev-parse", "HEAD"], KIT_ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / ".github/workflows/ci.yml").write_text(
+                "jobs:\n  kit:\n    uses: bowerbird-si/package-kit/.github/workflows/package.yml@" + head + "\n")
+            refs = release_setup.workflow_actions(root)
+            self.assertTrue(any(ref.startswith("Swatinem/rust-cache@") for ref in refs), refs)
+            api = FakeGitHub()
+            api.allowed = {"github_owned_allowed": True, "patterns_allowed": []}
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertFalse(release_setup.report_actions(api, root, "bowerbird-si/x"))
+            self.assertIn("Swatinem/rust-cache@", out.getvalue())
+
 class GitHubReadTests(unittest.TestCase):
     URL = "https://api.github.com/repos/bowerbird-si/x/environments/release"
 
