@@ -105,13 +105,16 @@ class GitHub:
         request = urllib.request.Request(endpoint, headers={"User-Agent": USER_AGENT})
         # The API redirects to a signed storage URL. Keep the GitHub token on the first request.
         request.add_unredirected_header("Authorization", f"Bearer {token}")
-        with urllib.request.urlopen(request, timeout=30) as reply:
-            remaining = limit
-            while chunk := reply.read(min(64 * 1024, remaining + 1)):
-                remaining -= len(chunk)
-                if remaining < 0:
-                    raise KitError("GitHub release artifact exceeds the download size limit")
-                destination.write(chunk)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as reply:
+                remaining = limit
+                while chunk := reply.read(min(64 * 1024, remaining + 1)):
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        raise KitError("GitHub release artifact exceeds the download size limit")
+                    destination.write(chunk)
+        except urllib.error.HTTPError as error:
+            raise KitError(f"could not download GitHub artifact {artifact_id}: HTTP {error.code}") from error
 
     def pages(self, path, key=None):
         separator = "&" if "?" in path else "?"

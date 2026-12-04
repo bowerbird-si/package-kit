@@ -32,11 +32,16 @@ and [required check troubleshooting](https://docs.github.com/en/pull-requests/ho
   can change the environment and rules. The kit, pinned actions, GitHub runners and registries
   are trusted. Verification executes package code on a read-only runner. Archive hashes
   bind later jobs to its output and cannot protect against a compromised verifier.
-- Rust claims the verified annotated tag before publishing. The upload job checks out only
-  the pinned kit and downloads the verified bundle and the trusted tag job's immutable
-  receipt by artifact ID. The receipt binds repository, commit, version, run ID and attempt,
+- The Tag job uploads its receipt before claiming the annotated release tags. It records
+  the upload action's artifact ID and ZIP SHA-256 in each tag message. A matching existing
+  tag can be reused. A replacement receipt gets a different ID even if its bytes are identical.
+- The Rust upload job checks out only the pinned kit and checks the existing tag's receipt
+  line against the Tag job's outputs. The receipt binds repository, commit, version, run ID and attempt,
   bundle ID, manifest digest and the publishable crate names read at the checked commit.
-  Go records the checked module paths and their digest. The uploader checks each archive's
+  Go records the checked module paths and their digest. Rust jobs fetch raw ZIPs by
+  artifact ID, cap verifier ZIP downloads at 60 MiB, and check the digest, allowed files and
+  entry sizes before extraction. Go Verify passes the module digest as a job output.
+  The Rust uploader checks each archive's
   compressed size, aggregate compressed size, decompressed size, member count and
   metadata before upload. It hashes and sends one archive at a time and waits for the
   registry index checksum before sending a dependent crate. It polls after an ambiguous
@@ -47,9 +52,10 @@ and [required check troubleshooting](https://docs.github.com/en/pull-requests/ho
   leave a race for a concurrent writer. Setup reports immutable releases where available.
 - Rust bootstrap runs with isolated Python from outside the package, using a fresh checkout
   of the official kit verified against the package pin. It checks the canonical workflow,
-  the exact attempt's successful Verify and Tag jobs, the immutable tag receipt, the
-  annotated tag and the approved names and bytes before opening a mode-0600 token file.
-  The receipt artifact uses a fixed name per attempt and upload fails on a name collision.
+  the latest attempt's successful Verify and Tag jobs, and the annotated tag via the
+  public GitHub API. It downloads the receipt by the ID in the tag and checks the ZIP
+  against the SHA-256 in that same tag before trusting the approved names or opening a
+  mode-0600 token file.
   A scoped first-publish token exists temporarily outside GitHub. Enable Trusted Publishing
   Only on each new crate and revoke the bootstrap token.
 - Go verification and the public-proxy consumer each run on read-only runners without
@@ -70,13 +76,15 @@ and [required check troubleshooting](https://docs.github.com/en/pull-requests/ho
 
 ## Recovery
 
-Re-run all jobs on the original dispatch when bootstrap needs a fresh receipt or when
-Verify and Tag ran in different attempts. A tag with no registry upload can be reused
-if it is annotated and peels to the verified SHA. Bootstrap new Rust crates if needed.
-When a crate is uploaded and the release has yet to finalize, the uploader skips identical
-unyanked versions after confirming their index checksums. Finalize can continue an existing
-draft with matching notes and assets. After a main advance, inspect existing tags and versions
-before preparing the next release. Retries enforce the same main check.
+Before a tag is claimed, re-run all jobs if Verify and Tag ran in different attempts.
+After a tag is claimed, its receipt ID and digest are fixed. Bootstrap new Rust crates
+before retrying downstream jobs, then re-run failed jobs with the original successful
+Verify and Tag outputs. A full rerun creates a different receipt and cannot reuse the tag.
+If the original receipt is deleted or expires, prepare a new version. When a crate is
+already uploaded, the uploader skips the identical unyanked version after confirming its
+index checksum. Finalize can continue a draft with matching notes and assets. After a
+main advance, inspect existing tags and versions before preparing the next release.
+Retries enforce the same main check.
 
 
 ## Cargo compatibility

@@ -90,7 +90,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--commit", help=argparse.SUPPRESS)
     p.add_argument("--digest", help=argparse.SUPPRESS)
     p.add_argument("--receipt", type=Path, help=argparse.SUPPRESS)
-    p.add_argument("--stage", choices=["tag", "registry-check", "registry", "consumer", "archive", "release"], default="release", help=argparse.SUPPRESS)
+    p.add_argument("--stage", choices=["prepare-tag", "tag", "registry-check", "registry", "consumer", "archive",
+                                       "artifacts", "release"], default="release", help=argparse.SUPPRESS)
     p.add_argument("--run-id", help="GitHub release run ID for bootstrap")
     p.add_argument("--token-file", type=Path, help="mode-0600 crates.io bootstrap token file")
     p.add_argument("--version", dest="target", help="the version to release (default: proposed)")

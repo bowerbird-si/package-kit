@@ -306,8 +306,9 @@ def verify(root, version, directory):
 MANIFEST = "verified.json"
 RECEIPT = "receipt.json"
 MAX_RELEASE_JSON = 64 * 1024
-MAX_BUNDLE_ZIP = crate_upload.MAX_BUNDLE + 1024**2
+MAX_BUNDLE_ZIP = 60 * 1024**2
 ID = re.compile(r"[1-9][0-9]*")
+RECEIPT_TRAILER = "Kit-Release-Receipt:"
 
 
 def _module_paths(tags):
@@ -367,6 +368,26 @@ def _validate_rust_receipt(receipt, repo, head, version, run_id, attempt, artifa
     return names
 
 
+def _receipt_binding():
+    artifact_id = os.environ.get("RECEIPT_ARTIFACT", "")
+    digest = os.environ.get("RECEIPT_DIGEST", "")
+    if not ID.fullmatch(artifact_id) or not crate_upload.SHA256.fullmatch(digest):
+        raise KitError("missing receipt artifact ID or SHA-256 from the tag job")
+    return artifact_id, digest
+
+
+def _tag_receipt(tag, annotated, expected=None):
+    lines = [line for line in annotated.get("message", "").splitlines() if line.startswith(RECEIPT_TRAILER)]
+    match = re.fullmatch(rf"{RECEIPT_TRAILER} artifact=({ID.pattern}) sha256=({crate_upload.SHA256.pattern})",
+                         lines[0]) if len(lines) == 1 else None
+    if not match:
+        raise KitError(f"tag {tag} needs exactly one valid {RECEIPT_TRAILER} line")
+    binding = match.groups()
+    if expected is not None and binding != expected:
+        raise KitError(f"tag {tag} receipt binding differs from the tag job output")
+    return binding
+
+
 def _tag_object(api, tag, head):
     ref = api(f"git/ref/tags/{quote(tag, safe='/')}")
     if ref is None:
@@ -374,16 +395,17 @@ def _tag_object(api, tag, head):
     obj = ref["object"]
     if obj["type"] != "tag":
         raise KitError(f"existing tag {tag} is not annotated")
-    annotated = api(f"git/tags/{obj['sha']}")["object"]
-    if (annotated["sha"], annotated["type"]) != (head, "commit"):
+    annotated = api(f"git/tags/{obj['sha']}")
+    target = annotated.get("object", {}) if annotated else {}
+    if (target.get("sha"), target.get("type")) != (head, "commit"):
         raise KitError(f"existing tag {tag} does not name the verified commit")
-    return obj["sha"]
+    return annotated
 
 
-def _tag(api, tag, head):
-    if _tag_object(api, tag, head):
-        return
-    obj = api("git/tags", method="POST", body={"tag": tag, "message": tag, "object": head, "type": "commit"})
+def _tag(api, tag, head, binding):
+    artifact_id, digest = binding
+    message = f"{tag}\n\n{RECEIPT_TRAILER} artifact={artifact_id} sha256={digest}"
+    obj = api("git/tags", method="POST", body={"tag": tag, "message": message, "object": head, "type": "commit"})
     api("git/refs", method="POST", body={"ref": f"refs/tags/{tag}", "sha": obj["sha"]})
 
 
@@ -427,8 +449,10 @@ def _github_release(api, tag, notes, artifacts, head):
 
 
 def _require_tag(api, tag, head):
-    if not _tag_object(api, tag, head):
+    annotated = _tag_object(api, tag, head)
+    if not annotated:
         raise KitError(f"missing verified annotated tag {tag}")
+    return annotated
 
 
 def _workflow_bundle(args, repo, attempt, *, approved=None):
@@ -460,14 +484,21 @@ def upload(args):
     tag = f"v{args.target}"
     release_setup.require_environment(api)
     _require_current_main(api, args.commit)
-    _require_tag(api, tag, args.commit)
+    binding = _receipt_binding()
+    _tag_receipt(tag, _require_tag(api, tag, args.commit), binding)
     run_id = os.environ["GITHUB_RUN_ID"]
     attempt = os.environ.get("TAG_ATTEMPT", "")
     artifact = os.environ.get("VERIFIED_ARTIFACT", "")
     if not ID.fullmatch(attempt) or not args.receipt:
         raise KitError("registry upload requires a tag receipt from the verified run")
+    if args.stage == "registry-check":
+        download = release_setup.GitHub(repo, None)
+        _artifact_files(download, *binding, {RECEIPT: MAX_RELEASE_JSON}, args.receipt.parent, 2 * MAX_RELEASE_JSON)
     receipt = json.loads(_read_release_json(args.receipt, "tag receipt"))
     names = _validate_rust_receipt(receipt, repo, args.commit, args.target, run_id, attempt, artifact, args.digest)
+    if args.stage == "registry-check":
+        _download_verified_bundle(download, artifact, os.environ.get("VERIFIED_ZIP_DIGEST", ""),
+                                  args.artifacts, names, args.target)
     archives = _workflow_bundle(args, repo, attempt, approved=names)
     registry = crate_upload.Registry()
     ready, blocked = _registry_ready(registry, archives)
@@ -479,7 +510,7 @@ def upload(args):
         raise KitError("the crates.io OIDC action did not provide a token")
     for archive in ready:
         _require_current_main(api, args.commit)
-        _require_tag(api, tag, args.commit)
+        _tag_receipt(tag, _require_tag(api, tag, args.commit), binding)
         registry.publish(archive, token)
     if blocked:
         raise KitError("bootstrap the new crates and re-run the upload job")
@@ -490,38 +521,47 @@ def package_stage(root, args):
     tag = f"v{args.target}"
     api = release_setup.GitHub(repo, root, public=args.stage in {"archive", "consumer"})
     notes = changelog_notes(root, args.target)
-    attempt = os.environ.get("GITHUB_RUN_ATTEMPT" if args.stage == "tag" else "TAG_ATTEMPT", "")
-    if args.stage == "tag" and (
-            not args.receipt or not ID.fullmatch(attempt) or os.environ.get("VERIFY_ATTEMPT") != attempt):
+    tagging = args.stage in {"prepare-tag", "tag"}
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT" if tagging else "TAG_ATTEMPT", "")
+    if tagging and (not ID.fullmatch(attempt) or os.environ.get("VERIFY_ATTEMPT") != attempt):
         raise KitError("tagging requires verification from the same run attempt; re-run all jobs")
     names = modules = artifact = None
+    tags = {tag: None} if cfg.language == "rust" else go_tags(root, args.target, repo)
+    if args.stage == "tag":
+        binding = _receipt_binding()
+        missing = []
+        for candidate in tags:
+            annotated = _tag_object(api, candidate, head)
+            if annotated is None:
+                missing.append(candidate)
+            else:
+                _tag_receipt(candidate, annotated, binding)
+        for candidate in missing:
+            _require_current_main(api, head)
+            _tag(api, candidate, head, binding)
+            _tag_receipt(candidate, _require_tag(api, candidate, head), binding)
+        _output(attempt=attempt)
+        return
     if cfg.language == "rust":
         names, _ = crates(root, args.target)
-        archives = _workflow_bundle(args, repo, attempt, approved=names)
-        tags = {tag: None}
-        if args.stage == "tag":
+        if args.stage in {"prepare-tag", "artifacts"}:
             artifact = os.environ.get("VERIFIED_ARTIFACT", "")
-            if not ID.fullmatch(artifact):
-                raise KitError("missing verified artifact ID")
-    else:
-        tags = go_tags(root, args.target, repo)
-        modules = _module_paths(tags)
-    if args.stage == "tag":
-        if cfg.language == "go" and args.digest != _module_digest(tags):
+            _download_verified_bundle(api, artifact, os.environ.get("VERIFIED_ZIP_DIGEST", ""),
+                                      args.artifacts, names, args.target)
+        archives = _workflow_bundle(args, repo, attempt, approved=names)
+    elif args.stage == "prepare-tag":
+        if args.digest != _module_digest(tags):
             raise KitError("verified modules differ from the checked-out Go manifests")
-        for candidate in tags:
-            _tag_object(api, candidate, head)
-        for candidate in tags:
-            _require_current_main(api, head)
-            _tag(api, candidate, head)
-            _require_tag(api, candidate, head)
+        modules = _module_paths(tags)
+    if args.stage == "prepare-tag":
         record = _receipt(repo, head, args.target, os.environ["GITHUB_RUN_ID"], attempt, artifact, args.digest,
                           crates=names, modules=modules)
         args.receipt.write_text(json.dumps(record, sort_keys=True) + "\n")
-        _output(attempt=attempt)
         return
     for candidate in tags:
         _require_tag(api, candidate, head)
+    if args.stage == "artifacts":
+        return
     if args.stage == "consumer":
         if cfg.language != "go":
             raise KitError("only Go packages use a proxy consumer")
@@ -579,23 +619,24 @@ def _bootstrap_run(api, repo, run_id, kit_pin):
                 str(matches[0]["run_id"]), matches[0]["head_sha"], matches[0]["status"], matches[0]["conclusion"]
         ) != (run_id, head, "completed", "success"):
             raise KitError(f"bootstrap requires successful {name} in release attempt {attempt}; re-run all jobs")
-    artifacts = list(api.pages(f"actions/runs/{run_id}/artifacts", "artifacts"))
-    return head, attempt, artifacts
+    return head, attempt
 
 
-def _find_artifact(artifacts, name):
-    matches = [row for row in artifacts if row["name"] == name]
-    if len(matches) != 1 or matches[0]["expired"] or not ID.fullmatch(str(matches[0]["id"])):
-        raise KitError(f"missing or ambiguous release artifact {name}")
-    return matches[0]
+def _download_verified_bundle(api, artifact_id, digest, directory, names, version):
+    if any(not crate_upload.NAME.fullmatch(name) for name in names):
+        raise KitError("invalid verified crate name")
+    files = {f"{name}-{version}.crate": crate_upload.MAX_CRATE for name in names}
+    _artifact_files(api, artifact_id, digest, {MANIFEST: MAX_RELEASE_JSON, **files}, directory, MAX_BUNDLE_ZIP)
 
 
-def _artifact_files(api, artifact, files, directory, limit):
+def _artifact_files(api, artifact_id, digest, files, directory, limit):
+    if not ID.fullmatch(artifact_id) or not crate_upload.SHA256.fullmatch(digest):
+        raise KitError("missing release artifact ID or SHA-256")
     with tempfile.TemporaryFile() as bundle:
-        api.download_artifact(str(artifact["id"]), bundle, limit)
+        api.download_artifact(artifact_id, bundle, limit)
         bundle.seek(0)
-        if artifact.get("digest") != f"sha256:{hashlib.file_digest(bundle, 'sha256').hexdigest()}":
-            raise KitError("downloaded release artifact differs from GitHub's digest")
+        if hashlib.file_digest(bundle, "sha256").hexdigest() != digest:
+            raise KitError("downloaded release artifact differs from its expected digest")
         with zipfile.ZipFile(bundle) as archive:
             entries = archive.infolist()
             if len(entries) != len(files) or {entry.filename for entry in entries} != files.keys():
@@ -603,8 +644,11 @@ def _artifact_files(api, artifact, files, directory, limit):
             if any(entry.file_size > files[entry.filename] or
                    stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG) for entry in entries):
                 raise KitError("release artifact contains an oversized or non-regular file")
+            if any(entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for entry in entries):
+                raise KitError("release artifact uses an unsupported ZIP compression method")
             if sum(entry.file_size for entry in entries if entry.filename.endswith(".crate")) > crate_upload.MAX_BUNDLE:
                 raise KitError("release artifact exceeds the aggregate compressed crate limit")
+            directory.mkdir(parents=True, exist_ok=True)
             for entry in entries:
                 with archive.open(entry) as file:
                     data = file.read(entry.file_size + 1)
@@ -650,25 +694,30 @@ def bootstrap(root, args):
             run_id = str(runs["workflow_runs"][0]["id"])
     if not isinstance(run_id, str) or not ID.fullmatch(run_id):
         raise KitError("could not identify the release run; pass --run-id")
-    head, attempt, artifacts = _bootstrap_run(api, repo, run_id, kit_pin)
+    head, attempt = _bootstrap_run(api, repo, run_id, kit_pin)
     _require_current_main(api, head)
-    _require_tag(api, f"v{args.target}", head)
+    public = release_setup.GitHub(repo, None, public=True)
+    tag = f"v{args.target}"
+    binding = _tag_receipt(tag, _require_tag(public, tag, head))
     with tempfile.TemporaryDirectory() as temp:
         scratch = Path(temp)
-        receipt_artifact = _find_artifact(artifacts, f"release-receipt-{attempt}")
-        _artifact_files(api, receipt_artifact, {RECEIPT: MAX_RELEASE_JSON}, scratch, 2 * MAX_RELEASE_JSON)
+        _artifact_files(api, *binding, {RECEIPT: MAX_RELEASE_JSON}, scratch, 2 * MAX_RELEASE_JSON)
         receipt = json.loads(_read_release_json(scratch / RECEIPT, "tag receipt"))
+        artifact = receipt.get("artifact_id") if isinstance(receipt, dict) else None
         digest = receipt.get("digest") if isinstance(receipt, dict) else None
-        if not isinstance(digest, str) or not crate_upload.SHA256.fullmatch(digest):
-            raise KitError("invalid digest in tag receipt")
-        bundle = _find_artifact(artifacts, f"release-{attempt}-{digest}")
-        names = _validate_rust_receipt(receipt, repo, head, args.target, run_id, attempt, str(bundle["id"]), digest)
+        if not isinstance(artifact, str) or not isinstance(digest, str):
+            raise KitError("invalid verified bundle ID or digest in tag receipt")
+        names = _validate_rust_receipt(receipt, repo, head, args.target, run_id, attempt, artifact, digest)
         directory = args.artifacts
         if not directory:
+            bundle = api(f"actions/artifacts/{artifact}")
+            if not bundle or str(bundle["id"]) != artifact or bundle["expired"]:
+                raise KitError("the verified release bundle is missing or expired")
+            zip_digest = bundle.get("digest")
+            if not isinstance(zip_digest, str) or not zip_digest.startswith("sha256:"):
+                raise KitError("the verified release bundle has no SHA-256 digest")
             directory = scratch / "bundle"
-            directory.mkdir()
-            files = {f"{name}-{args.target}.crate": crate_upload.MAX_CRATE for name in names}
-            _artifact_files(api, bundle, {MANIFEST: MAX_RELEASE_JSON, **files}, directory, MAX_BUNDLE_ZIP)
+            _download_verified_bundle(api, artifact, zip_digest.removeprefix("sha256:"), directory, names, args.target)
         archives = _bundle(directory, repo, head, args.target, digest, run_id, attempt, approved=names)
         _bootstrap_publish(api, repo, head, args, archives)
 
@@ -728,7 +777,12 @@ def main(root, args):
             upload(args)
         else:
             cfg = config.load(root)
-            if (cfg.language == "rust" or args.stage == "release") and not (args.artifacts and args.digest):
+            if args.stage == "prepare-tag" and not (args.receipt and args.digest):
+                raise KitError("tag preparation requires a receipt path and the verified digest")
+            if args.stage == "artifacts" and cfg.language != "rust":
+                raise KitError("only Rust packs verifier artifacts")
+            needs_bundle = args.stage in {"prepare-tag", "artifacts"} and cfg.language == "rust"
+            if (needs_bundle or args.stage == "release") and not (args.artifacts and args.digest):
                 raise KitError("publish requires the verified artifacts and digest from the release run")
             if args.stage == "archive" and not args.artifacts:
                 raise KitError("archive requires an output directory")

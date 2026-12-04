@@ -2,11 +2,11 @@ import base64
 import contextlib
 import hashlib
 import io
+import json
 import os
 import shutil
 import sys
 import zipfile
-import json
 from argparse import Namespace
 from unittest.mock import patch
 
@@ -278,54 +278,78 @@ class WorkflowTests(GeneratedTestCase):
         jobs = [dict(name=name, run_id=123, head_sha=api.head, status="completed", conclusion="success")
                 for name in ("verify", "tag")]
         receipt = workflow._receipt(api.repo, api.head, args.target, "123", "2", "7", digest, crates=[archive.name])
-        artifacts = [{"id": 7, "name": f"release-2-{digest}", "expired": False},
-                     {"id": 6, "name": "release-receipt-1", "expired": False}]
-        receipt_artifact = {"id": 8, "name": "release-receipt-2", "expired": False}
+        bundle = {"id": 7, "expired": False}
+        responses["actions/artifacts/7"] = bundle
+        tag_ref = {"object": {"type": "tag", "sha": "b" * 40}}
+        tag_object = {"object": {"type": "commit", "sha": api.head}, "message": "v0.1.0"}
+        responses["git/ref/tags/v0.1.0"] = tag_ref
+        responses["git/tags/" + "b" * 40] = tag_object
         downloads = {}
 
-        def zip_files(row, files):
+        def zip_files(artifact_id, files):
             buffer = io.BytesIO()
             with zipfile.ZipFile(buffer, "w") as archive_zip:
                 for name, data in files.items():
                     archive_zip.writestr(name, data)
             value = buffer.getvalue()
-            row["digest"] = "sha256:" + hashlib.sha256(value).hexdigest()
-            downloads[str(row["id"])] = value
+            downloads[artifact_id] = value
+            return hashlib.sha256(value).hexdigest()
+
+        def set_receipt(fields):
+            checksum = zip_files("8", {workflow.RECEIPT: json.dumps(fields)})
+            tag_object["message"] = f"v0.1.0\n\nKit-Release-Receipt: artifact=8 sha256={checksum}"
+            return tag_object["message"]
+
+        def download(artifact_id, dest, limit):
+            if artifact_id not in downloads:
+                raise KitError(f"could not download GitHub artifact {artifact_id}: HTTP 404")
+            dest.write(downloads[artifact_id])
 
         def pages(endpoint, key):
-            return iter({
-                ("actions/runs/123/attempts/2/jobs", "jobs"): jobs,
-                ("actions/runs/123/artifacts", "artifacts"): artifacts,
-            }[endpoint, key])
+            self.assertEqual((endpoint, key), ("actions/runs/123/attempts/2/jobs", "jobs"))
+            return iter(jobs)
 
         with patch.object(FakeGitHub, "__call__", side_effect=responses.get), \
              patch.object(api, "pages", side_effect=pages), \
-             patch.object(api, "download_artifact", create=True,
-                          side_effect=lambda artifact_id, dest, _: dest.write(downloads[artifact_id])), \
+             patch.object(api, "download_artifact", create=True, side_effect=download) as fetch, \
              patch.object(workflow, "_bootstrap_context", return_value={"PATH": os.defpath}), \
              patch.object(workflow, "kit_commit", return_value=pin), \
              patch.object(release_setup, "GitHub", return_value=api), \
-             patch.object(workflow, "_tag_object", return_value="b" * 40) as tag, \
              patch.object(workflow, "_read_token", return_value="test-token") as token:
             for job in jobs:
                 job["conclusion"] = "failure"
                 with self.assertRaisesRegex(KitError, f"successful {job['name']} in release attempt 2"):
                     workflow.bootstrap(root, args)
                 job["conclusion"] = "success"
-            with self.assertRaisesRegex(KitError, "missing or ambiguous release artifact release-receipt-2"):
+            with self.assertRaisesRegex(KitError, "needs exactly one valid Kit-Release-Receipt"):
                 workflow.bootstrap(root, args)
-            artifacts.append(receipt_artifact)
-            mismatched = dict(receipt, digest="d" * 64)
-            artifacts.append(dict(artifacts[0], id=9, name=f"release-2-{mismatched['digest']}"))
+            message = set_receipt(receipt)
+            tag_ref["object"]["type"] = "commit"
+            with self.assertRaisesRegex(KitError, "not annotated"):
+                workflow.bootstrap(root, args)
+            tag_ref["object"]["type"] = "tag"
+            tag_object["message"] = f"{message}\n{message.splitlines()[-1]}"
+            with self.assertRaisesRegex(KitError, "needs exactly one valid Kit-Release-Receipt"):
+                workflow.bootstrap(root, args)
+            tag_object["message"] = message
+
+            # A byte-for-byte replacement has a new ID and is never consulted.
+            downloads["9"] = downloads.pop("8")
+            with self.assertRaisesRegex(KitError, "GitHub artifact 8: HTTP 404"):
+                workflow.bootstrap(root, args)
+            self.assertEqual(fetch.call_args.args[0], "8")
+            zip_files("8", {workflow.RECEIPT: json.dumps(dict(receipt, crates=["extra"]))})
+            with self.assertRaisesRegex(KitError, "differs from its expected digest"):
+                workflow.bootstrap(root, args)
+
             for fields, error in (
-                (mismatched, "tag receipt differs"),
                 (dict(receipt, crates=["extra", archive.name]), "verified crate names differ"),
                 (dict(receipt, run_attempt="1"), "tag receipt differs"),
             ):
-                zip_files(receipt_artifact, {workflow.RECEIPT: json.dumps(fields)})
+                set_receipt(fields)
                 with self.assertRaisesRegex(KitError, error):
                     workflow.bootstrap(root, args)
-            zip_files(receipt_artifact, {workflow.RECEIPT: json.dumps(receipt)})
+            set_receipt(receipt)
             manifest = directory / workflow.MANIFEST
             verified_bytes = manifest.read_bytes()
             manifest.write_bytes(verified_bytes + b" ")
@@ -336,12 +360,13 @@ class WorkflowTests(GeneratedTestCase):
             with self.assertRaisesRegex(KitError, "dispatch on main of this repository"):
                 workflow.bootstrap(root, args)
             run["head_repository"] = run["repository"]
-            tag.return_value = None
+            del responses["git/ref/tags/v0.1.0"]
             with self.assertRaisesRegex(KitError, "missing verified annotated tag"):
                 workflow.bootstrap(root, args)
-            tag.return_value = "b" * 40
+            responses["git/ref/tags/v0.1.0"] = tag_ref
             token.assert_not_called()
-            zip_files(artifacts[0], {path.name: path.read_bytes() for path in directory.iterdir()})
+            checksum = zip_files("7", {path.name: path.read_bytes() for path in directory.iterdir()})
+            bundle["digest"] = f"sha256:{checksum}"
             args.artifacts = None
             with fake_registry([archive]) as (registry, puts, _), \
                  patch.object(workflow.crate_upload, "Registry", return_value=registry):
@@ -399,13 +424,14 @@ class WorkflowTests(GeneratedTestCase):
                 cfg = config.load(root)
                 api = FakeGitHub()
                 api.repo = f"bowerbird-si/{cfg.name}"
-                args = Namespace(stage="tag", commit=api.head, target="0.1.0", receipt=self.scratch / workflow.RECEIPT)
+                args = Namespace(stage="prepare-tag", commit=api.head, target="0.1.0", receipt=self.scratch / workflow.RECEIPT)
                 if language == "rust":
                     names, _ = workflow.crates(root, args.target)
                     args.artifacts = self.scratch / "tag-crates"
-                    args.artifacts.mkdir()
-                    archive = make_archive(args.artifacts, names[0])
-                    manifest = args.artifacts / workflow.MANIFEST
+                    source = self.scratch / "verified"
+                    source.mkdir()
+                    archive = make_archive(source, names[0])
+                    manifest = source / workflow.MANIFEST
                     manifest.write_text(json.dumps({
                         "repo": api.repo, "commit": api.head, "version": args.target, "run_id": "123",
                         "run_attempt": "2", "crates": {archive.name: archive.checksum},
@@ -416,19 +442,112 @@ class WorkflowTests(GeneratedTestCase):
                     tags = workflow.go_tags(root, args.target, api.repo)
                     args.digest = workflow._module_digest(tags)
                     modules, artifact, names = workflow._module_paths(tags), None, None
+                zip_data = io.BytesIO()
+                if language == "rust":
+                    with zipfile.ZipFile(zip_data, "w") as archive_zip:
+                        for path in source.iterdir():
+                            archive_zip.write(path, path.name)
+                raw = zip_data.getvalue()
+                tag_ref = "git/ref/tags/v0.1.0"
+                tag_object = "git/tags/" + "b" * 40
+                responses = {"git/ref/heads/main": {"object": {"sha": api.head}}}
+                writes = []
+
+                def github(path, *, method="GET", body=None):
+                    if method == "POST":
+                        writes.append(path)
+                        if path == "git/tags":
+                            responses[tag_object] = {"object": {"type": body["type"], "sha": body["object"]},
+                                                     "message": body["message"]}
+                            return {"sha": "b" * 40}
+                        self.assertEqual(path, "git/refs")
+                        responses[tag_ref] = {"object": {"type": "tag", "sha": body["sha"]}}
+                    return responses.get(path)
+
                 with patch.dict(os.environ, {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2",
-                                             "VERIFY_ATTEMPT": "2", "VERIFIED_ARTIFACT": "7"}, clear=True), \
+                                             "VERIFY_ATTEMPT": "2", "VERIFIED_ARTIFACT": "7",
+                                             "VERIFIED_ZIP_DIGEST": hashlib.sha256(raw).hexdigest(),
+                                             "RECEIPT_ARTIFACT": "8", "RECEIPT_DIGEST": "d" * 64}, clear=True), \
                      patch.object(workflow, "_candidate", return_value=(cfg, api.head, api.repo)), \
                      patch.object(release_setup, "GitHub", return_value=api), \
-                     patch.object(workflow, "_tag") as tag, patch.object(workflow, "_require_tag"):
+                     patch.object(FakeGitHub, "__call__", side_effect=github), \
+                     patch.object(api, "download_artifact", create=True,
+                                  side_effect=lambda artifact_id, dest, limit: dest.write(raw)) as fetch:
                     with patch.dict(os.environ, {"VERIFY_ATTEMPT": "1"}):
                         with self.assertRaisesRegex(KitError, "same run attempt"):
                             workflow.package_stage(root, args)
-                    tag.assert_not_called()
+                    fetch.assert_not_called()
                     workflow.package_stage(root, args)
-                    tag.assert_called_once()
-                self.assertEqual(json.loads(args.receipt.read_text()), workflow._receipt(
-                    api.repo, api.head, args.target, "123", "2", artifact, args.digest, crates=names, modules=modules))
+                    self.assertEqual(writes, [])
+                    self.assertEqual(json.loads(args.receipt.read_text()), workflow._receipt(
+                        api.repo, api.head, args.target, "123", "2", artifact, args.digest,
+                        crates=names, modules=modules))
+                    if language == "rust":
+                        self.assertEqual(fetch.call_args.args[0::2], ("7", workflow.MAX_BUNDLE_ZIP))
+                    else:
+                        fetch.assert_not_called()
+                    args.stage = "tag"
+                    workflow.package_stage(root, args)
+                    self.assertEqual(writes, ["git/tags", "git/refs"])
+                    self.assertEqual(responses[tag_object]["message"],
+                                     f"v0.1.0\n\nKit-Release-Receipt: artifact=8 sha256={'d' * 64}")
+                    workflow.package_stage(root, args)
+                    self.assertEqual(writes, ["git/tags", "git/refs"])
+                    with patch.dict(os.environ, {"RECEIPT_ARTIFACT": "9"}):
+                        with self.assertRaisesRegex(KitError, "receipt binding differs"):
+                            workflow.package_stage(root, args)
+                    self.assertEqual(writes, ["git/tags", "git/refs"])
+
+    def test_verified_zip_over_download_cap_is_rejected_before_parsing(self):
+        directory = self.scratch / "unpacked"
+        api = release_setup.GitHub("bowerbird-si/sample", self.scratch, public=True)
+        api.token = "test-token"
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            archive.writestr(workflow.MANIFEST, bytes(300))
+        data.seek(0)
+        with patch.object(workflow, "MAX_BUNDLE_ZIP", 256), \
+             patch.object(release_setup.urllib.request, "urlopen", return_value=data), \
+             patch.object(workflow.zipfile, "ZipFile") as unzip:
+            with self.assertRaisesRegex(KitError, "download size limit"):
+                workflow._download_verified_bundle(api, "7", "a" * 64, directory, ["sample"], "0.1.0")
+        unzip.assert_not_called()
+        self.assertFalse(directory.exists())
+
+    def test_verified_zip_bomb_is_rejected_before_opening_entries(self):
+        directory = self.scratch / "unpacked"
+        api = FakeGitHub()
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(workflow.MANIFEST, "{}")
+            archive.writestr("sample-0.1.0.crate", bytes(workflow.crate_upload.MAX_CRATE + 1))
+        raw = data.getvalue()
+        self.assertLess(len(raw), workflow.MAX_BUNDLE_ZIP)
+        with patch.object(api, "download_artifact", create=True,
+                          side_effect=lambda artifact_id, dest, limit: dest.write(raw)), \
+             patch.object(workflow.zipfile.ZipFile, "open") as unzip:
+            with self.assertRaisesRegex(KitError, "oversized or non-regular file"):
+                workflow._download_verified_bundle(api, "7", hashlib.sha256(raw).hexdigest(),
+                                                   directory, ["sample"], "0.1.0")
+        unzip.assert_not_called()
+        self.assertFalse(directory.exists())
+
+    def test_verified_zip_refuses_compression_without_bounded_reads(self):
+        directory = self.scratch / "unpacked"
+        api = FakeGitHub()
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", compression=zipfile.ZIP_BZIP2) as archive:
+            archive.writestr(workflow.MANIFEST, "{}")
+            archive.writestr("sample-0.1.0.crate", b"sample")
+        raw = data.getvalue()
+        with patch.object(api, "download_artifact", create=True,
+                          side_effect=lambda artifact_id, dest, limit: dest.write(raw)), \
+             patch.object(workflow.zipfile.ZipFile, "open") as unzip:
+            with self.assertRaisesRegex(KitError, "unsupported ZIP compression"):
+                workflow._download_verified_bundle(api, "7", hashlib.sha256(raw).hexdigest(),
+                                                   directory, ["sample"], "0.1.0")
+        unzip.assert_not_called()
+        self.assertFalse(directory.exists())
 
     def test_registry_upload_enforces_receipt_and_sanitizes_git_environment(self):
         api = FakeGitHub()
@@ -439,11 +558,13 @@ class WorkflowTests(GeneratedTestCase):
         record = workflow._receipt(api.repo, api.head, args.target, "123", "2", "7", digest, crates=[archive.name])
         pin = workflow.kit_commit()
         with patch.dict(os.environ, {"GITHUB_REPOSITORY": api.repo, "KIT_SHA": pin, "GITHUB_RUN_ID": "123",
-                                     "TAG_ATTEMPT": "2", "VERIFIED_ARTIFACT": "7",
-                                     "CARGO_REGISTRY_TOKEN": "test-token"}), \
+                                     "TAG_ATTEMPT": "2", "VERIFIED_ARTIFACT": "7", "RECEIPT_ARTIFACT": "8",
+                                     "RECEIPT_DIGEST": "d" * 64, "CARGO_REGISTRY_TOKEN": "test-token"}), \
              patch.object(workflow, "_dispatch"), patch.object(workflow, "kit_commit", wraps=workflow.kit_commit) as git_pin, \
              patch.object(release_setup, "GitHub", return_value=api), \
-             patch.object(release_setup, "require_environment"), patch.object(workflow, "_require_tag"), \
+             patch.object(release_setup, "require_environment"), \
+             patch.object(workflow, "_require_tag",
+                          return_value={"message": f"v0.1.0\n\nKit-Release-Receipt: artifact=8 sha256={'d' * 64}"}), \
              fake_registry([archive], existing=[archive.name]) as (registry, puts, _), \
              patch.object(workflow.crate_upload, "Registry", return_value=registry):
             with self.assertRaisesRegex(KitError, "missing tag receipt"):
@@ -453,6 +574,9 @@ class WorkflowTests(GeneratedTestCase):
                 workflow.upload(args)
             self.assertEqual(puts, [])
             receipt_path.write_text(json.dumps(record))
+            with patch.dict(os.environ, {"RECEIPT_DIGEST": "a" * 64}):
+                with self.assertRaisesRegex(KitError, "receipt binding differs"):
+                    workflow.upload(args)
             with patch.object(workflow.crate_upload, "MAX_BUNDLE", 1), \
                  patch.object(workflow.crate_upload.Archive, "load") as load:
                 with self.assertRaisesRegex(KitError, "compressed size limit"):
@@ -461,6 +585,43 @@ class WorkflowTests(GeneratedTestCase):
             workflow.upload(args)
             self.assertEqual(len(puts), 1)
             self.assertEqual(set(git_pin.call_args.kwargs["env"]), {"PATH"})
+
+    def test_registry_check_downloads_only_the_verified_artifact_ids(self):
+        api = FakeGitHub()
+        bundle, archive, digest = self._rust_bundle(api.repo, api.head)
+        record = workflow._receipt(api.repo, api.head, "0.1.0", "123", "2", "7", digest, crates=[archive.name])
+        downloads = {}
+        for artifact_id, files in (
+            ("7", {path.name: path.read_bytes() for path in bundle.iterdir()}),
+            ("8", {workflow.RECEIPT: json.dumps(record)}),
+        ):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as artifact_zip:
+                for name, contents in files.items():
+                    artifact_zip.writestr(name, contents)
+            downloads[artifact_id] = data.getvalue()
+        binding = hashlib.sha256(downloads["8"]).hexdigest()
+        args = Namespace(commit=api.head, target="0.1.0", artifacts=self.scratch / "verified", digest=digest,
+                         receipt=self.scratch / "tag-receipt" / workflow.RECEIPT, stage="registry-check")
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": api.repo, "KIT_SHA": "a" * 40, "GITHUB_RUN_ID": "123",
+                                     "TAG_ATTEMPT": "2", "VERIFIED_ARTIFACT": "7", "RECEIPT_ARTIFACT": "8",
+                                     "RECEIPT_DIGEST": binding,
+                                     "VERIFIED_ZIP_DIGEST": hashlib.sha256(downloads["7"]).hexdigest()}), \
+             patch.object(workflow, "_dispatch"), patch.object(workflow, "kit_commit", return_value="a" * 40), \
+             patch.object(release_setup, "GitHub", return_value=api), \
+             patch.object(release_setup, "require_environment"), \
+             patch.object(workflow, "_require_tag", return_value={
+                 "message": f"v0.1.0\n\nKit-Release-Receipt: artifact=8 sha256={binding}"}), \
+             patch.object(api, "download_artifact", create=True,
+                          side_effect=lambda artifact_id, dest, limit: dest.write(downloads[artifact_id])) as fetch, \
+             fake_registry([archive], existing=[archive.name]) as (registry, puts, _), \
+             patch.object(workflow.crate_upload, "Registry", return_value=registry), \
+             patch.object(workflow, "_output") as output:
+            workflow.upload(args)
+            self.assertEqual([call.args[0::2] for call in fetch.call_args_list],
+                             [("8", 2 * workflow.MAX_RELEASE_JSON), ("7", workflow.MAX_BUNDLE_ZIP)])
+            output.assert_called_once_with(upload="true")
+            self.assertEqual(puts, [])
 
     def test_bootstrap_token_file_mode(self):
         token = self.scratch / "token"
@@ -481,6 +642,8 @@ class WorkflowTests(GeneratedTestCase):
             self.assertIn("ref: ${{ needs.verify.outputs.commit }}", original)
             self.assertIn("group: release", original)
             self.assertIn("attest-build-provenance@", original)
+            self.assertNotIn("actions/download-artifact@", original)
+            self.assertLess(original.index("Upload the tag receipt"), original.index("Claim and verify the release tags"))
             self.assertEqual("crates-io-auth-action@" in original, language == "rust")
             report = oss_check.Report()
             oss_check.check_workflows(root, cfg, report)

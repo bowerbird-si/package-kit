@@ -65,9 +65,10 @@ gh workflow run release.yml --ref main -f version=X.Y.Z
 - **Verify** checks the dispatched commit, manifests and dated changelog section. It runs
   `kit ci` and enforces the required bump. Rust packages run `cargo publish --workspace --dry-run`
   and verify the packaged archives. Go packages build a clean local consumer.
-- **Tag** claims the annotated release tags and checks that they peel to the verified commit.
-  It uploads a receipt with the run attempt, commit and checked crate or module names.
-  Go submodules have their own tags. Use a module path suffix of `/vN` from major version 2.
+- **Tag** uploads a receipt with the run attempt, commit and checked crate or module names.
+  Each annotated release tag points to the verified commit and records the receipt artifact ID
+  and ZIP SHA-256. Go submodules have their own tags. Use a module path suffix of `/vN` from
+  major version 2.
 - **Rust upload** sends the verified `.crate` bytes in dependency order using a short-lived
   OIDC token after checking the tag receipt. **Go consumer** warms the public proxy and builds against the tagged modules
   without replacements on a fresh read-only runner.
@@ -96,9 +97,9 @@ python3 -I "$KIT_DIR/bin/kit" --root "$PACKAGE_DIR" release bootstrap \
   --version "$VERSION" --run-id "$RUN_ID" --token-file "$TOKEN_FILE"
 ```
 
-Bootstrap downloads the tag receipt and checks that Verify and Tag succeeded in the latest
-run attempt. It checks the annotated tag, approved crate names and verified bytes before
-opening the token file. Pass `--artifacts DIRECTORY` to use a local copy of the crate
+Bootstrap checks that Verify and Tag succeeded in the latest run attempt. It downloads
+the exact receipt named by the annotated tag, checks its ZIP digest against the tag and
+verifies the approved crate names and archive bytes before opening the token file. Pass `--artifacts DIRECTORY` to use a local copy of the crate
 bundle. For a mixed workspace, bootstrap publishes new crates whose dependencies are
 available. The workflow uploads existing crates with their trusted publishers. Alternate
 bootstrap and workflow retries if dependencies cross between the two groups. Configure
@@ -107,15 +108,14 @@ bootstrap token. Re-run the workflow to finish publishing.
 
 ## 5. Resume and check
 
-Use **Re-run all jobs** on the original run when Verify or Tag ran in a different attempt
-or when you need another bootstrap. For upload or finalize failures after bootstrap, you
-can re-run the failed jobs if GitHub retains the successful tag job outputs.
-
-- If the tag exists and the crate has yet to upload, the workflow reuses the annotated tag
-  when it points at the verified commit. Bootstrap first if the crate needs it.
-- If a crate uploaded and the GitHub release has yet to finalize, a retry skips that crate
-  after the index confirms the checksum and the version is available. Finalize can resume a
-  draft with matching notes and assets.
+Use **Re-run all jobs** before a tag is claimed if Verify and Tag ran in different attempts.
+Once a tag exists, it can only be reused with the same commit, receipt ID and digest. Bootstrap
+new crates from the original run before retrying downstream jobs. Use **Re-run failed jobs**
+after bootstrap to retain the successful Verify and Tag outputs. Prepare a new version if the
+tag's receipt expires or is deleted.
+If a crate uploaded and the GitHub release has yet to finalize, a retry skips that crate
+after the index confirms the checksum and the version is available. Finalize can resume a
+draft with matching notes and assets.
 
 Check an unexpected checksum, tag or newer `main` before further release work. Fix a bad
 release with a new version.

@@ -31,6 +31,7 @@ jobs:
       attempt: ${{ steps.verify.outputs.attempt }}
       digest: ${{ steps.verify.outputs.digest }}
       artifact: ${{ steps.artifact.outputs.artifact-id }}
+      zip-digest: ${{ steps.artifact.outputs.artifact-digest }}
     steps:
       - name: Check out the package
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,12 +71,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: write
     outputs:
       attempt: ${{ steps.claim.outputs.attempt }}
       receipt: ${{ steps.receipt.outputs.artifact-id }}
+      receipt-digest: ${{ steps.receipt.outputs.artifact-digest }}
     env:
       VERIFIED_ARTIFACT: ${{ needs.verify.outputs.artifact }}
+      VERIFIED_ZIP_DIGEST: ${{ needs.verify.outputs.zip-digest }}
       VERIFY_ATTEMPT: ${{ needs.verify.outputs.attempt }}
       VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
       VERIFIED_DIGEST: ${{ needs.verify.outputs.digest }}
@@ -94,18 +98,11 @@ jobs:
           ref: ${{ env.KIT_SHA }}
           path: kit
           persist-credentials: false
-      - name: Download the verified artifacts
-        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
-        with:
-          artifact-ids: ${{ needs.verify.outputs.artifact }}
-          path: ${{ runner.temp }}/release-artifacts
-          merge-multiple: true
-      - name: Claim and verify the release tags
-        id: claim
+      - name: Prepare the tag receipt
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage tag \
+          python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage prepare-tag \
             --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts" \
             --receipt "$RUNNER_TEMP/receipt.json"
       - name: Upload the tag receipt
@@ -116,6 +113,14 @@ jobs:
           path: ${{ runner.temp }}/receipt.json
           if-no-files-found: error
           overwrite: false
+      - name: Claim and verify the release tags
+        id: claim
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECEIPT_ARTIFACT: ${{ steps.receipt.outputs.artifact-id }}
+          RECEIPT_DIGEST: ${{ steps.receipt.outputs.artifact-digest }}
+        run: |
+          python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage tag --commit "$VERIFIED_COMMIT"
 
   upload:
     needs: [verify, tag]
@@ -123,11 +128,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
+      actions: read
       contents: read
       id-token: write
     env:
+      RECEIPT_ARTIFACT: ${{ needs.tag.outputs.receipt }}
+      RECEIPT_DIGEST: ${{ needs.tag.outputs.receipt-digest }}
       TAG_ATTEMPT: ${{ needs.tag.outputs.attempt }}
       VERIFIED_ARTIFACT: ${{ needs.verify.outputs.artifact }}
+      VERIFIED_ZIP_DIGEST: ${{ needs.verify.outputs.zip-digest }}
       VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
       VERIFIED_DIGEST: ${{ needs.verify.outputs.digest }}
     steps:
@@ -138,20 +147,10 @@ jobs:
           ref: ${{ env.KIT_SHA }}
           path: kit
           persist-credentials: false
-      - name: Download the verified artifacts
-        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
-        with:
-          artifact-ids: ${{ needs.verify.outputs.artifact }}
-          path: ${{ runner.temp }}/release-artifacts
-          merge-multiple: true
-      - name: Download the tag receipt
-        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
-        with:
-          artifact-ids: ${{ needs.tag.outputs.receipt }}
-          path: ${{ runner.temp }}/tag-receipt
-          merge-multiple: true
-      - name: Check the verified archives and registry
+      - name: Download and check the receipt and verified archives
         id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 -I kit/bin/kit release publish --version "$VERSION" --stage registry-check \
             --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts" \
@@ -175,10 +174,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      actions: read
       contents: write
       attestations: write
       id-token: write
     env:
+      VERIFIED_ARTIFACT: ${{ needs.verify.outputs.artifact }}
+      VERIFIED_ZIP_DIGEST: ${{ needs.verify.outputs.zip-digest }}
       TAG_ATTEMPT: ${{ needs.tag.outputs.attempt }}
       VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
       VERIFIED_DIGEST: ${{ needs.verify.outputs.digest }}
@@ -197,12 +199,12 @@ jobs:
           ref: ${{ env.KIT_SHA }}
           path: kit
           persist-credentials: false
-      - name: Download the verified artifacts
-        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
-        with:
-          artifact-ids: ${{ needs.verify.outputs.artifact }}
-          path: ${{ runner.temp }}/release-artifacts
-          merge-multiple: true
+      - name: Download and check the verified archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage artifacts \
+            --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts"
       - name: Attest the release artifacts
         uses: actions/attest-build-provenance@e4d4f7c39adfa4c260fb5c147f0622000aa14b99 # v4.0.0
         with:

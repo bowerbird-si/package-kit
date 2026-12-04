@@ -24,6 +24,8 @@ All notable changes to the package kit. The format follows
 - Bind Rust uploads and first publishes to the tag job's receipt, and use a separately verified
   kit checkout for bootstrap. Bound uploader archive and response sizes, and reconcile interrupted
   uploads against the registry index before retrying.
+- Record the receipt artifact ID and SHA-256 in the release tag. Check the digest and bound the
+  download and extraction of verifier ZIPs in release jobs.
 
 ## [0.1.8] - 2026-12-04
 

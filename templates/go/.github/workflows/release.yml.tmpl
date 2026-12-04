@@ -81,12 +81,11 @@ jobs:
           ref: ${{ env.KIT_SHA }}
           path: kit
           persist-credentials: false
-      - name: Claim and verify the release tags
-        id: claim
+      - name: Prepare the tag receipt
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage tag \
+          python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage prepare-tag \
             --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" \
             --receipt "$RUNNER_TEMP/receipt.json"
       - name: Upload the tag receipt
@@ -97,6 +96,14 @@ jobs:
           path: ${{ runner.temp }}/receipt.json
           if-no-files-found: error
           overwrite: false
+      - name: Claim and verify the release tags
+        id: claim
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECEIPT_ARTIFACT: ${{ steps.receipt.outputs.artifact-id }}
+          RECEIPT_DIGEST: ${{ steps.receipt.outputs.artifact-digest }}
+        run: |
+          python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage tag --commit "$VERIFIED_COMMIT"
 
   consumer:
     needs: [verify, tag]
