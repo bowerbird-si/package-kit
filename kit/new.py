@@ -28,7 +28,7 @@ DEFAULT_PHP_IMAGE = ("dunglas/frankenphp:1.13.1-php8.4-bookworm"
 DEFAULT_GO = "1.27"
 EXECUTABLE = {"scripts/kit", "conformance/generate.sh"}
 SECTION_RE = re.compile(r"\{\{([#^])(\w+)\}\}(.*?)\{\{/\2\}\}", re.S)
-VAR_RE = re.compile(r"\{\{(\w+)\}\}")
+VAR_RE = re.compile(r"(?<!\$)\{\{(\w+)\}\}")
 
 
 def render(text: str, ctx: dict) -> str:

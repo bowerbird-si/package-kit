@@ -43,12 +43,16 @@ def _mkcache() -> Path:
 def _load_sync(docs_root: Path, scratch: Path):
     scripts = docs_root / "scripts"
     sys.path.insert(0, str(scripts))
+    old_dont_write_bytecode = sys.dont_write_bytecode
     try:
+        # Importing the validator or its sibling modules must not modify the cached checkout.
+        sys.dont_write_bytecode = True
         spec = importlib.util.spec_from_file_location("bowerbird_docs_sync", scripts / "sync.py")
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module  # dataclasses look their module up while the class is built
         spec.loader.exec_module(module)
     finally:
+        sys.dont_write_bytecode = old_dont_write_bytecode
         sys.path.remove(str(scripts))
     # Write into a scratch directory, never into the cached docs checkout.
     module.CONTENT = scratch / "content"

@@ -33,11 +33,19 @@ BANNED_WORDS = [
 BANNED_RE = re.compile(r"(?<![\w-])(" + "|".join(re.escape(w) for w in BANNED_WORDS) + r")(?![\w-])", re.I)
 EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF☀-➿]")
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+RETINA_ASSET_RE = re.compile(r"[1-9][0-9]*x\.(?:png|svg|jpe?g|gif|webp)", re.I)
+MAX_PRIVACY_BYTES = 2_000_000
 MAILTO_RE = re.compile(r"mailto:", re.I)
 # Addresses that are placeholders by definition (RFC 2606 and 6761), not anyone's address.
-PLACEHOLDER_DOMAINS = ("example.com", "example.org", "example.net", ".example", ".test", ".invalid", ".localhost")
+PLACEHOLDER_DOMAINS = ("example.com", "example.org", "example.net", "example", "test", "invalid", "localhost")
 BOWERBIRD_RE = re.compile(r"\bBowerbird\b(?!\s+SI\b)(?!-si\b)", re.I)
 USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*['\"]?([^'\"\s#]+)['\"]?\s*(#.*)?$")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+LINK_TARGET_RE = re.compile(
+    r"\]\((?:[^()\n]|\([^()\n]*\))*\)|^ {0,3}\[[^\]\n]+\]:\s*\S+|https?://[^\s<>]+"
+)
+UTM_RE = re.compile(r"[?&]utm_", re.I)
 TEXT_SUFFIXES = {".md", ".txt", ".toml", ".rs", ".go", ".yml", ".yaml", ".json", ".html", ".sh", ".py", ".php",
                  ".mod", ".cfg", ".ini", ".j2", ".jinja", ".svg", ""}
 # Third-party text: notices, lock files, vendored code and generated fixtures keep upstream names as written.
@@ -91,24 +99,31 @@ def _text(root: Path, rel: str) -> str | None:
     if path.suffix.lower() not in TEXT_SUFFIXES and path.name not in {"LICENSE", "NOTICE", "Makefile"}:
         return None
     try:
-        data = path.read_bytes()
+        with path.open("rb") as source:
+            data = source.read(MAX_PRIVACY_BYTES + 1)
     except OSError:
         return None
-    if b"\0" in data[:4096] or len(data) > 2_000_000:
+    if len(data) > MAX_PRIVACY_BYTES or b"\0" in data:
         return None
     return data.decode("utf-8", errors="replace")
 
 
 def _strip_code(markdown: str) -> str:
     """Markdown without fenced code blocks and inline code, keeping line numbers."""
-    out, fence = [], None
+    out, fence = [], ""
     for line in markdown.splitlines():
-        m = re.match(r"^\s{0,3}(`{3,}|~{3,})", line)
-        if m:
-            fence = None if fence and m.group(1)[0] == fence else (fence or m.group(1)[0])
+        match = FENCE_RE.match(line)
+        if fence:
+            if match:
+                marker, tail = match.groups()
+                if marker[0] == fence[0] and len(marker) >= len(fence) and not tail.strip():
+                    fence = ""
             out.append("")
-            continue
-        out.append("" if fence else re.sub(r"`[^`]*`", "", line))
+        elif match and (match[1][0] == "~" or "`" not in match[2]):
+            fence = match[1]
+            out.append("")
+        else:
+            out.append(INLINE_CODE_RE.sub(" ", line))
     return "\n".join(out)
 
 
@@ -151,7 +166,7 @@ def rust_version(root: Path) -> str:
 
 
 def go_version(root: Path) -> str:
-    m = re.search(r"(?m)^go\s+(\d+\.\d+(?:\.\d+)?)\s*$", (root / "go.mod").read_text())
+    m = re.search(r"(?m)^go[ \t]+(\d+\.\d+(?:\.\d+)?)[ \t]*(?://[^\n]*)?$", (root / "go.mod").read_text())
     return m.group(1) if m else ""
 
 
@@ -178,7 +193,7 @@ def check_licence(root: Path, cfg: config.KitToml, r: Report, network: bool) -> 
         text = lic.read_text()
         if "MIT License" not in text or "Permission is hereby granted, free of charge" not in text:
             r.error("licence", "LICENSE must be the MIT licence", "LICENSE")
-        if not re.search(r"Copyright \(c\) \d{4}(?:-\d{4})? Bowerbird SI\b", text):
+        if not re.search(r"(?m)^Copyright \(c\) \d{4}(?:-\d{4})? Bowerbird SI[ \t]*$", text):
             r.error("licence", "the copyright line must read `Copyright (c) <year> Bowerbird SI`", "LICENSE")
     if cfg.language == "rust":
         top, members = cargo_manifests(root)
@@ -225,9 +240,12 @@ def check_privacy(root: Path, cfg: config.KitToml, r: Report, files: list[str]) 
                 r.error("privacy", "a mailto: link (people reach maintainers through GitHub)", f"{rel}:{number}")
             for email in EMAIL_RE.findall(line):
                 domain = email.split("@", 1)[1].lower()
-                if email in allowed or domain.endswith(PLACEHOLDER_DOMAINS) or domain in PLACEHOLDER_DOMAINS:
+                if email in allowed or any(
+                    domain == placeholder or domain.endswith("." + placeholder)
+                    for placeholder in PLACEHOLDER_DOMAINS
+                ):
                     continue
-                if re.search(r"\.(png|svg|jpe?g|gif|webp|js|css)$", email, re.I):
+                if RETINA_ASSET_RE.fullmatch(domain):
                     continue  # retina asset names such as logo@2x.png
                 r.error("privacy", "an email address in publisher copy", f"{rel}:{number}")
             if names.contains(line):
@@ -256,9 +274,6 @@ def check_wording(root: Path, cfg: config.KitToml, r: Report) -> None:
         r.error("readme", "README.md is missing")
         return
     text = readme.read_text()
-    prose = _strip_code(text)
-    if cfg.laravel and DISCLAIMER not in text:
-        r.error("wording", f'the README must say "{DISCLAIMER}"', "README.md")
     if (TRUST_LINE in text) != cfg.trust_line:
         if cfg.trust_line:
             r.error("wording", "trust_line = true in kit.toml, but the README lacks the trust line", "README.md")
@@ -268,18 +283,24 @@ def check_wording(root: Path, cfg: config.KitToml, r: Report) -> None:
     md_files = ["README.md"] + sorted(p.relative_to(root).as_posix() for p in (root / "docs").glob("*.md")
                                       if not p.name.startswith(("_", ".")))
     for rel in md_files:
-        body = _strip_code((root / rel).read_text())
+        body = _strip_code(text if rel == "README.md" else (root / rel).read_text())
+        if rel in {"README.md", "docs/index.md"} and cfg.laravel and DISCLAIMER not in body:
+            label = "README" if rel == "README.md" else "docs index"
+            r.error("wording", f'the {label} must say "{DISCLAIMER}"', rel)
         for number, line in enumerate(body.splitlines(), 1):
-            for m in BANNED_RE.finditer(line):
+            if line.lstrip().startswith(">"):
+                continue
+            targets = LINK_TARGET_RE.findall(line)
+            prose = LINK_TARGET_RE.sub(" ", line)
+            for m in BANNED_RE.finditer(prose):
                 r.error("voice", f"banned word {m.group(1)!r}: say what it does instead", f"{rel}:{number}")
-            if line.lstrip().startswith("#") and EMOJI_RE.search(line):
+            if line.lstrip().startswith("#") and EMOJI_RE.search(prose):
                 r.error("voice", "no emoji in headings", f"{rel}:{number}")
-            if not cfg.used_in_bowerbird and BOWERBIRD_RE.search(re.sub(r"https?://\S+", "", line)):
+            if not cfg.used_in_bowerbird and BOWERBIRD_RE.search(prose):
                 r.error("wording", "name Bowerbird only when Bowerbird runs the package (used_in_bowerbird)",
                         f"{rel}:{number}")
-            if "utm_" in line:
+            if any(UTM_RE.search(target) for target in targets):
                 r.error("wording", "no UTM parameters in links", f"{rel}:{number}")
-    del prose
 
 
 def check_manifest_metadata(root: Path, cfg: config.KitToml, r: Report) -> None:
@@ -303,46 +324,76 @@ def check_manifest_metadata(root: Path, cfg: config.KitToml, r: Report) -> None:
             if not _field(m, top, key):
                 r.error("metadata", f"`{key}` is required for a published crate", rel)
         desc = _field(m, top, "description") or ""
-        if cfg.laravel and "not affiliated with Laravel" not in desc:
+        if cfg.laravel and not desc.endswith(DISCLAIMER):
             r.error("wording", 'the description must end with "Community package, not affiliated with Laravel."',
                     rel)
-
-
-def _lib_roots(root: Path) -> list[Path]:
-    top, members = cargo_manifests(root)
-    roots = []
-    for path, m in members:
-        if not publishable(m):
-            continue
-        lib = m.get("lib", {}).get("path", "src/lib.rs")
-        if (path.parent / lib).is_file():
-            roots.append(path.parent / lib)
-    return roots
 
 
 def check_rust_code(root: Path, cfg: config.KitToml, r: Report) -> None:
     if cfg.language != "rust":
         return
-    top, _ = cargo_manifests(root)
-    lints = top.get("workspace", {}).get("lints", {})
-    rust_lints = lints.get("rust", {})
-    clippy = lints.get("clippy", {})
+    top, members = cargo_manifests(root)
+    workspace_lints = top.get("workspace", {}).get("lints", {})
 
     def level(table: dict, name: str) -> str:
-        v = table.get(name)
-        return v.get("level", "") if isinstance(v, dict) else (v or "")
+        value = table.get(name)
+        return value.get("level", "") if isinstance(value, dict) else (value or "")
 
-    for lib in _lib_roots(root):
+    checked_clippy = set()
+    for path, manifest in members:
+        lib = path.parent / manifest.get("lib", {}).get("path", "src/lib.rs")
+        if not lib.is_file():
+            continue
         rel = lib.relative_to(root).as_posix()
+        lint_path = path.relative_to(root).as_posix()
+        lints = manifest.get("lints", {})
+        if lints.get("workspace") is True:
+            lints = workspace_lints
+            lint_path = "Cargo.toml"
+        rust_lints = lints.get("rust", {})
+        clippy = lints.get("clippy", {})
         head = lib.read_text()
-        if "#![forbid(unsafe_code)]" not in head and level(rust_lints, "unsafe_code") != "forbid":
-            r.error("code", "#![forbid(unsafe_code)] (or unsafe_code = \"forbid\" in [workspace.lints.rust])", rel)
-        if "#![deny(missing_docs)]" not in head and level(rust_lints, "missing_docs") not in {"deny", "forbid"}:
-            r.error("code", "#![deny(missing_docs)] (or missing_docs = \"deny\" in [workspace.lints.rust])", rel)
-    for lint in ("unwrap_used", "expect_used"):
-        if level(clippy, lint) not in {"deny", "forbid"}:
-            r.error("code", f'{lint} = "deny" in [workspace.lints.clippy] (tests may unwrap; see clippy.toml)',
-                    "Cargo.toml")
+        for lint, levels in (("unsafe_code", ("forbid",)), ("missing_docs", ("deny", "forbid"))):
+            attr = rf"(?m)^[ \t]*#!\[\s*(?:{'|'.join(levels)})\s*\(\s*{lint}\s*\)\s*\]"
+            if level(rust_lints, lint) not in levels and not re.search(attr, head):
+                r.error("code", f'#![{levels[0]}({lint})] or {lint} = "{levels[0]}" in the crate\'s Cargo lints', rel)
+        if lint_path not in checked_clippy:
+            for lint in ("unwrap_used", "expect_used"):
+                if level(clippy, lint) not in {"deny", "forbid"}:
+                    r.error("code", f'{lint} = "deny" in the crate\'s Clippy lints (tests may unwrap; see clippy.toml)',
+                            lint_path)
+            checked_clippy.add(lint_path)
+
+
+def _workflow_events(lines: list[str]) -> set[str]:
+    """Read the scalar, flow-list and block forms of the top-level GitHub Actions `on` key."""
+    lines = [re.split(r"\s+#", line, maxsplit=1)[0].rstrip() for line in lines]
+    for index, line in enumerate(lines):
+        on = re.match(r"""^(?:on|'on'|"on")\s*:\s*(.*)$""", line)
+        if not on:
+            continue
+        value = on[1]
+        if value.startswith("[") and value.endswith("]"):
+            return {item.strip().strip("'\"") for item in value[1:-1].split(",")}
+        if value:
+            return {value.strip("'\"")}
+        events = set()
+        event_indent = None
+        for line in lines[index + 1:]:
+            item = line.lstrip()
+            if not item or item.startswith("#"):
+                continue
+            indent = len(line) - len(item)
+            if not indent and not item.startswith("- "):
+                break
+            if event_indent is None:
+                event_indent = indent
+            if indent == event_indent:
+                key = re.fullmatch(r"-\s+(.+)", item) or re.match(r"""([^:]+)\s*:""", item)
+                if key:
+                    events.add(key[1].strip().strip("'\""))
+        return events
+    return set()
 
 
 def check_workflows(root: Path, cfg: config.KitToml, r: Report) -> None:
@@ -360,16 +411,17 @@ def check_workflows(root: Path, cfg: config.KitToml, r: Report) -> None:
         rel = wf.relative_to(root).as_posix()
         text = wf.read_text()
         lines = text.splitlines()
-        if not re.search(r"(?m)^permissions:", text):
+        events = _workflow_events(lines)
+        if not re.search(r"""(?m)^(?:permissions|'permissions'|"permissions")\s*:""", text):
             r.error("workflows", "set top-level `permissions:` explicitly", rel)
-        if re.search(r"(?m)^\s*schedule:", text):
+        if "schedule" in events:
             r.error("workflows", "no scheduled workflows in packages; the kit's central daily run covers them", rel)
-        if "pull_request_target" in text:
+        if "pull_request_target" in events:
             r.error("workflows", "pull_request_target is not allowed", rel)
-        if re.search(r"secrets:\s*inherit", text):
+        if re.search(r"""(?m)^\s*(?:secrets|'secrets'|"secrets")\s*:\s*(?:inherit|'inherit'|"inherit")\s*(?:#.*)?$""", text):
             r.error("workflows", "secrets: inherit is not allowed", rel)
-        if re.search(r"(?m)^\s*pull_request\s*:|^on:.*pull_request|^\s*-\s*pull_request\s*$", text) and \
-                "secrets." in text:
+        expressions = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+        if "pull_request" in events and re.search(r"\$\{\{[^}]*\bsecrets\s*[.\[]", expressions, re.I):
             r.error("workflows", "no secrets in workflows that run on pull requests", rel)
         for number, line in enumerate(lines, 1):
             m = USES_RE.match(line)
@@ -381,7 +433,7 @@ def check_workflows(root: Path, cfg: config.KitToml, r: Report) -> None:
             target, _, version = ref.partition("@")
             if not re.fullmatch(r"[0-9a-f]{40}", version):
                 r.error("workflows", f"pin {target} by full commit SHA", f"{rel}:{number}")
-            elif not m.group(2):
+            elif not (m.group(2) or "").lstrip("#").strip():
                 r.error("workflows", f"add the version as a comment after the SHA of {target}", f"{rel}:{number}")
             if target.startswith("bowerbird-si/.github/"):
                 kit_uses.append((version, f"{rel}:{number}"))
@@ -400,7 +452,7 @@ def check_agents(root: Path, cfg: config.KitToml, r: Report) -> None:
     if not (root / "AGENTS.md").is_file():
         r.error("agents", "AGENTS.md is missing")
     link = root / ".claude" / "skills"
-    if not link.is_symlink() or os.readlink(link) != "../.agents/skills":
+    if not link.is_symlink() or os.readlink(link) != "../.agents/skills" or not link.is_dir():
         r.error("agents", ".claude/skills must be a symlink to ../.agents/skills", ".claude/skills")
     for f in ("CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md"):
         if not (root / f).is_file():
@@ -536,7 +588,9 @@ def check_badges(root: Path, cfg: config.KitToml, r: Report) -> None:
     if "parity" in by_kind:
         if not cfg.is_port:
             r.error("badges", "the parity badge is for ports", "README.md")
-        _, img, link = by_kind["parity"]
+        elif not _readme_flag(root, "parity_badge"):
+            r.error("badges", "parity_badge = false in kit.toml, but the README shows the parity badge", "README.md")
+        _, img, _ = by_kind["parity"]
         if f"oss.bowerbird.si%2Fbadges%2F{cfg.slug}%2Fparity.json" not in img:
             r.error("badges", f"the parity badge reads https://oss.bowerbird.si/badges/{cfg.slug}/parity.json",
                     "README.md")
