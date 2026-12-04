@@ -11,9 +11,10 @@ import sys
 import urllib.error
 import zipfile
 from argparse import Namespace
+from pathlib import Path
 from unittest.mock import patch
 
-from kit import ci, config, go_proxy, new, oss_check, release_setup, util, release_workflow as workflow
+from kit import ci, cli, config, go_proxy, new, oss_check, release_setup, util, release_workflow as workflow
 from kit.util import KitError, git
 from test_ci import GeneratedTestCase
 from test_crate_upload import fake_registry, make_archive
@@ -272,10 +273,10 @@ class WorkflowTests(GeneratedTestCase):
                 upload.assert_called_once()
                 self.assertEqual(api.writes, [])
 
-    def _rust_bundle(self, repo, head):
+    def _rust_bundle(self, repo, head, name="sample-core"):
         directory = self.scratch / "bundle"
         directory.mkdir()
-        archive = make_archive(directory, "sample-core")
+        archive = make_archive(directory, name)
         manifest = directory / workflow.MANIFEST
         manifest.write_text(json.dumps({
             "repo": repo, "commit": head, "version": "0.1.0", "run_id": "123", "run_attempt": "2",
@@ -398,6 +399,251 @@ class WorkflowTests(GeneratedTestCase):
                 workflow.bootstrap(root, args)
                 self.assertEqual(len(puts), 1)
             token.assert_called_once_with(args.token_file)
+
+    def _recovery_fixture(self, language="rust"):
+        root = self.generate(language)
+        cfg = config.load(root)
+        repo = f"bowerbird-si/{cfg.name}"
+        version, tag, notes = "0.1.0", "v0.1.0", "- Release."
+        changelog = root / "CHANGELOG.md"
+        changelog.write_text(f"## [{version}] - 2026-12-04\n\n{notes}\n")
+        kit = root / "kit.toml"
+        pinned = kit.read_text()
+        kit.write_text(pinned.replace(cfg.kit_commit, "1" * 40))
+        if language == "go":
+            (root / "adapter").mkdir()
+            (root / "adapter/go.mod").write_text(f"module github.com/{repo}/adapter\n")
+        self.commit(root, "chore: prepare tagged release")
+        commit = git(["rev-parse", "HEAD"], root)
+        kit.write_text(pinned)
+        changelog.write_text(changelog.read_text().replace(notes, "- Changed after release."))
+        self.commit(root, "docs: upgrade kit and update changelog")
+        dispatch = git(["rev-parse", "HEAD"], root)
+        env = {
+            "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+            "GITHUB_SHA": dispatch, "GITHUB_REPOSITORY": repo, "GITHUB_RUN_ID": "999",
+            "GITHUB_WORKFLOW_REF": f"{repo}/.github/workflows/release.yml@refs/heads/main",
+            "KIT_SHA": cfg.kit_commit, "GITHUB_OUTPUT": str(self.scratch / "outputs"),
+        }
+        api = FakeGitHub()
+        api.repo, api.root, api.head, api.token = repo, root, dispatch, "test-token"
+        downloads, responses, records, assets = {}, {}, [], []
+
+        def zip_files(artifact_id, files):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive_zip:
+                for name, data in files.items():
+                    archive_zip.writestr(name, data)
+            value = buffer.getvalue()
+            downloads[artifact_id] = value
+            return hashlib.sha256(value).hexdigest()
+
+        if language == "rust":
+            names, _ = workflow.crates(root, version)
+            directory, archive, digest = self._rust_bundle(repo, commit, names[0])
+            checksum = zip_files("7", {path.name: path.read_bytes() for path in directory.iterdir()})
+            responses["actions/artifacts/7"] = {"id": 7, "expired": False, "digest": f"sha256:{checksum}"}
+            receipt = workflow._receipt(repo, commit, version, "123", "2", "7", digest, crates=names)
+            tags = [tag]
+        else:
+            go_tags = workflow.go_tags(root, version, repo)
+            receipt = workflow._receipt(repo, commit, version, "123", "2", None, workflow._module_digest(go_tags),
+                                        modules=workflow._module_paths(go_tags))
+            tags = list(go_tags)
+            archive = None
+
+        def set_receipt(fields):
+            checksum = zip_files("8", {workflow.RECEIPT: json.dumps(fields)})
+            for candidate in tags:
+                responses[f"git/tags/{candidate}"] = {
+                    "object": {"type": "commit", "sha": commit},
+                    "message": f"{candidate}\n\nKit-Release-Receipt: artifact=8 sha256={checksum}",
+                }
+            return checksum
+
+        set_receipt(receipt)
+        for candidate in tags:
+            responses[f"git/ref/tags/{candidate}"] = {"object": {"type": "tag", "sha": candidate}}
+        responses["actions/runs/123"] = {
+            "id": 123, "run_attempt": 3, "event": "workflow_dispatch", "head_branch": "main",
+            "path": oss_check.RELEASE_WORKFLOW, "head_sha": commit,
+            "repository": {"full_name": repo}, "head_repository": {"full_name": repo},
+        }
+        jobs = [dict(name=name, run_id=123, head_sha=commit, status="completed", conclusion="success")
+                for name in ("verify", "tag")]
+
+        def request(path, *, method="GET", body=None):
+            if method == "POST" and path == "releases":
+                self.assertEqual(body["body"], notes)
+                records.append(dict(body, id=7))
+                return records[-1]
+            if method == "PATCH" and path == "releases/7":
+                records[-1].update(body)
+                return records[-1]
+            self.assertEqual(method, "GET")
+            if path == "git/ref/heads/main":
+                return {"object": {"sha": api.head}}
+            return responses[path]
+
+        def pages(path, key=None):
+            return iter({
+                "actions/runs/123/attempts/2/jobs": jobs, "releases": records, "releases/7/assets": assets,
+            }[path])
+
+        def download(artifact_id, dest, limit):
+            self.assertLessEqual(len(downloads[artifact_id]), limit)
+            dest.write(downloads[artifact_id])
+
+        def output():
+            return dict(row.split("=", 1) for row in Path(env["GITHUB_OUTPUT"]).read_text().splitlines())
+
+        self.enterContext(patch.dict(os.environ, env))
+        self.enterContext(patch.object(workflow, "kit_commit", return_value=cfg.kit_commit))
+        self.enterContext(patch.object(release_setup, "GitHub", return_value=api))
+        self.enterContext(patch.object(FakeGitHub, "__call__", side_effect=request))
+        self.enterContext(patch.object(api, "pages", side_effect=pages))
+        fetch = self.enterContext(patch.object(api, "download_artifact", create=True, side_effect=download))
+        return Namespace(root=root, commit=commit, dispatch=dispatch, archive=archive, api=api, receipt=receipt,
+                         set_receipt=set_receipt, responses=responses, downloads=downloads, output=output,
+                         fetch=fetch, records=records, assets=assets, notes=notes)
+
+    def test_recovers_published_rust_crate_at_ancestor(self):
+        fixture = self._recovery_fixture()
+        archive = fixture.archive
+        with fake_registry([archive], indexed=[archive.name]) as (registry, puts, queries), \
+             patch.object(workflow.crate_upload, "Registry", return_value=registry):
+            args = cli.build_parser().parse_args(["release", "recover", "--version", "0.1.0"])
+            self.assertEqual(workflow.main(fixture.root, args), 0)
+        self.assertEqual(puts, [])
+        self.assertEqual(queries, [archive.name])
+        self.assertEqual([call.args[0] for call in fixture.fetch.call_args_list], ["8", "7"])
+        self.assertEqual(fixture.output(), {
+            "finalize": "true", "commit": fixture.commit, "run_id": "123", "attempt": "2",
+            "digest": fixture.receipt["digest"], "artifact": "7", "receipt": "8",
+            "zip_digest": hashlib.sha256(fixture.downloads["7"]).hexdigest(),
+            "receipt_digest": hashlib.sha256(fixture.downloads["8"]).hexdigest(),
+        })
+
+    def test_recovery_rejects_non_ancestor_and_invalid_receipt(self):
+        fixture = self._recovery_fixture()
+        tag = fixture.responses["git/tags/v0.1.0"]
+        # The newer commit is not an ancestor of the old one.
+        git(["checkout", "--detach", fixture.commit], fixture.root)
+        tag["object"]["sha"] = fixture.dispatch
+        fixture.api.head = fixture.commit
+        with patch.dict(os.environ, GITHUB_SHA=fixture.commit, KIT_SHA="1" * 40), \
+             patch.object(workflow, "kit_commit", return_value="1" * 40):
+            with self.assertRaisesRegex(KitError, "not an ancestor"):
+                workflow.recover(fixture.root, "0.1.0")
+        fixture.fetch.assert_not_called()
+        git(["checkout", "--detach", fixture.dispatch], fixture.root)
+        fixture.api.head = fixture.dispatch
+        fixture.set_receipt(fixture.receipt)
+        fixture.downloads["8"] += b" "
+        with self.assertRaisesRegex(KitError, "differs from its expected digest"):
+            workflow.recover(fixture.root, "0.1.0")
+        for field, value in (("commit", fixture.dispatch), ("version", "0.1.1")):
+            fixture.set_receipt(dict(fixture.receipt, **{field: value}))
+            with self.subTest(field=field), self.assertRaisesRegex(KitError, "receipt differs from"):
+                workflow.recover(fixture.root, "0.1.0")
+
+    def test_recovery_refuses_missing_crate_or_checksum_mismatch(self):
+        fixture = self._recovery_fixture()
+        archive = fixture.archive
+        for registry_archive, indexed, message in (
+            (archive, [], "Recovery only finishes fully published releases"),
+            (make_archive(self.scratch, archive.name, readme="Different bytes"),
+             [archive.name], "different or yanked"),
+        ):
+            with self.subTest(message=message), fake_registry([registry_archive], indexed=indexed) as (registry, puts, _), \
+                 patch.object(workflow.crate_upload, "Registry", return_value=registry):
+                with self.assertRaisesRegex(KitError, message):
+                    workflow.recover(fixture.root, "0.1.0")
+                self.assertEqual(puts, [])
+
+    def test_recovery_checks_existing_release_assets_and_drafts(self):
+        fixture = self._recovery_fixture()
+        archive = fixture.archive
+        record = {"id": 7, "tag_name": "v0.1.0", "body": fixture.notes, "draft": False}
+        fixture.records.append(record)
+        asset = {"name": archive.path.name, "digest": f"sha256:{archive.checksum}", "state": "uploaded"}
+        fixture.assets.append(asset)
+        with fake_registry([archive], indexed=[archive.name]) as (registry, _, _), \
+             patch.object(workflow.crate_upload, "Registry", return_value=registry):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                workflow.recover(fixture.root, "0.1.0")
+            self.assertIn("Nothing to do", out.getvalue())
+            self.assertEqual(fixture.output(), {"finalize": "false"})
+            asset["digest"] = "sha256:" + "0" * 64
+            with self.assertRaisesRegex(KitError, "incomplete or different asset"):
+                workflow.recover(fixture.root, "0.1.0")
+            record["draft"] = True
+            with self.assertRaisesRegex(KitError, "is a draft"):
+                workflow.recover(fixture.root, "0.1.0")
+
+    def test_recovery_finalize_uses_original_bundle_and_checks_dispatched_main(self):
+        fixture = self._recovery_fixture()
+        archive = fixture.archive
+        with fake_registry([archive], indexed=[archive.name]) as (registry, puts, _), \
+             patch.object(workflow.crate_upload, "Registry", return_value=registry):
+            workflow.recover(fixture.root, "0.1.0")
+            recovered = fixture.output()
+            git(["checkout", "--detach", fixture.commit], fixture.root)
+            args = Namespace(commit=fixture.commit, target="0.1.0", stage="artifacts", recover=True,
+                             digest=recovered["digest"], artifacts=self.scratch / "finalize")
+            with patch.dict(os.environ, VERIFIED_RUN_ID=recovered["run_id"], TAG_ATTEMPT=recovered["attempt"],
+                            VERIFIED_ARTIFACT=recovered["artifact"], VERIFIED_ZIP_DIGEST=recovered["zip_digest"],
+                            RECEIPT_ARTIFACT=recovered["receipt"], RECEIPT_DIGEST=recovered["receipt_digest"]):
+                workflow.package_stage(fixture.root, args)
+                self.assertEqual(workflow._sha(args.artifacts / archive.path.name), archive.checksum)
+                fixture.records.append({"id": 7, "tag_name": "v0.1.0", "body": fixture.notes, "draft": True})
+                with self.assertRaisesRegex(KitError, "is a draft"):
+                    workflow.package_stage(fixture.root, args)
+                fixture.records.clear()
+                args.stage = "release"
+                run = workflow.run
+
+                def command(argv, *arguments, **kwargs):
+                    if argv[0] == "gh":
+                        fixture.assets.append({"name": archive.path.name, "digest": f"sha256:{archive.checksum}",
+                                               "state": "uploaded"})
+                        return
+                    return run(argv, *arguments, **kwargs)
+
+                with patch.object(workflow, "run", side_effect=command):
+                    workflow.package_stage(fixture.root, args)
+                self.assertFalse(fixture.records[0]["draft"])
+                fixture.api.head = "f" * 40
+                with self.assertRaisesRegex(KitError, "main no longer points"):
+                    workflow.package_stage(fixture.root, args)
+                args.recover = False
+                # A normal retry uses the original dispatch SHA and kit pin.
+                fixture.api.head = fixture.dispatch
+                with patch.dict(os.environ, GITHUB_SHA=fixture.commit), \
+                     patch.object(workflow, "kit_commit", return_value="1" * 40):
+                    with self.assertRaisesRegex(KitError, "main no longer points"):
+                        workflow.package_stage(fixture.root, args)
+            self.assertEqual(puts, [])
+
+    def test_recovery_checks_all_go_module_versions_and_tags(self):
+        fixture = self._recovery_fixture("go")
+        calls = []
+
+        def proxy(url, *, timeout):
+            calls.append(url)
+            return io.BytesIO(b'{"Version":"v0.1.0"}')
+
+        with patch.object(go_proxy.urllib.request, "urlopen", side_effect=proxy):
+            workflow.recover(fixture.root, "0.1.0")
+            self.assertEqual(fixture.output()["finalize"], "true")
+            module = f"github.com/{fixture.api.repo}"
+            self.assertEqual(calls, [
+                f"{go_proxy.PROXY}/{module}/@v/v0.1.0.info",
+                f"{go_proxy.PROXY}/{module}/adapter/@v/v0.1.0.info",
+            ])
+            fixture.responses["git/tags/adapter/v0.1.0"]["object"]["sha"] = fixture.dispatch
+            with self.assertRaisesRegex(KitError, "does not name the verified commit"):
+                workflow.recover(fixture.root, "0.1.0")
 
     def test_bootstrap_refuses_wrapper_and_nonisolated_python(self):
         root = self.generate("rust")
@@ -712,6 +958,17 @@ class WorkflowTests(GeneratedTestCase):
             workflow._read_token(token)
         token.chmod(0o600)
         self.assertEqual(workflow._read_token(token), "test-token")
+
+    def test_actionlint_rendered_release_workflows(self):
+        actionlint = shutil.which("actionlint") or Path.home() / ".local/bin/actionlint"
+        if not Path(actionlint).is_file():
+            self.skipTest("actionlint is unavailable")
+        for language in ("rust", "go"):
+            with self.subTest(language=language):
+                root = self.generate(language)
+                result = subprocess.run([str(actionlint), str(root / oss_check.RELEASE_WORKFLOW)], cwd=root,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_rendered_release_workflows_and_policy_checks(self):
         for language in ("rust", "go"):

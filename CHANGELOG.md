@@ -24,6 +24,8 @@ All notable changes to the package kit. The format follows
   process for independent implementations, and adds a provenance review to the publish bar. The
   `track-upstream` skill re-checks the licence at every re-pin and keeps the upstream diff with the spec
   writer.
+- Release recovery can finish a GitHub release from a newer `main` once the original tag
+  and all package versions exist. Run `kit upgrade` to take the new workflow.
 
 ### Changed
 

@@ -8,6 +8,10 @@ on:
         description: Stable version in X.Y.Z form
         required: true
         type: string
+      recover:
+        description: Finish an existing tagged release whose packages are already published.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,7 +25,7 @@ concurrency:
 
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: inputs.recover == false && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -58,6 +62,7 @@ jobs:
           python3 -I kit/bin/kit --root package release verify --version "$VERSION"
 
   tag:
+    if: inputs.recover == false
     needs: verify
     environment: release
     runs-on: ubuntu-24.04
@@ -109,6 +114,7 @@ jobs:
           python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage tag --commit "$VERIFIED_COMMIT"
 
   consumer:
+    if: inputs.recover == false
     needs: [verify, tag]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -144,8 +150,49 @@ jobs:
           python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage consumer \
             --commit "$VERIFIED_COMMIT"
 
+  recover:
+    if: inputs.recover && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      finalize: ${{ steps.recover.outputs.finalize }}
+      commit: ${{ steps.recover.outputs.commit }}
+      run-id: ${{ steps.recover.outputs.run_id }}
+      attempt: ${{ steps.recover.outputs.attempt }}
+      receipt: ${{ steps.recover.outputs.receipt }}
+      receipt-digest: ${{ steps.recover.outputs.receipt_digest }}
+    steps:
+      - name: Check out the dispatch commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: package
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the pinned kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowerbird-si/package-kit
+          ref: ${{ env.KIT_SHA }}
+          path: kit
+          persist-credentials: false
+      - name: Check the release receipt and published packages
+        id: recover
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIT_GITHUB_READ_TOKEN: ${{ github.token }}
+        run: python3 -I kit/bin/kit --root package release recover --version "$VERSION"
+
   finalize:
-    needs: [verify, consumer]
+    needs: [verify, tag, consumer, recover]
+    if: >-
+      always() && !cancelled() &&
+      ((inputs.recover && needs.recover.result == 'success' && needs.recover.outputs.finalize == 'true') ||
+       (inputs.recover == false && needs.verify.result == 'success' &&
+        needs.tag.result == 'success' && needs.consumer.result == 'success'))
     environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -155,14 +202,19 @@ jobs:
       attestations: write
       id-token: write
     env:
-      VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
+      RECOVER: ${{ inputs.recover }}
+      VERIFIED_RUN_ID: ${{ needs.recover.outputs.run-id }}
+      RECEIPT_ARTIFACT: ${{ needs.recover.outputs.receipt }}
+      RECEIPT_DIGEST: ${{ needs.recover.outputs.receipt-digest }}
+      TAG_ATTEMPT: ${{ needs.recover.outputs.attempt }}
+      VERIFIED_COMMIT: ${{ inputs.recover && needs.recover.outputs.commit || needs.verify.outputs.commit }}
     steps:
       - name: Check out the package
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.verify.outputs.commit }}
+          ref: ${{ inputs.recover && needs.recover.outputs.commit || needs.verify.outputs.commit }}
           path: package
-          fetch-depth: 1
+          fetch-depth: ${{ inputs.recover && '0' || '1' }}
           persist-credentials: false
       - name: Check out the pinned kit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -171,21 +223,28 @@ jobs:
           ref: ${{ env.KIT_SHA }}
           path: kit
           persist-credentials: false
-      - name: Archive the checked dispatch commit
-        id: archive
+      - name: Archive the verified commit
+        id: prepare
         env:
           KIT_GITHUB_READ_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ inputs.recover && github.token || '' }}
         run: |
-          python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage archive \
+          mode=()
+          if [[ "$RECOVER" == true ]]; then mode+=(--recover); fi
+          python3 -I kit/bin/kit --root package release publish "${mode[@]}" --version "$VERSION" --stage archive \
             --commit "$VERIFIED_COMMIT" --artifacts "$RUNNER_TEMP/release-artifacts"
       - name: Attest the release artifacts
+        if: inputs.recover == false || steps.prepare.outputs.finalize == 'true'
         uses: actions/attest-build-provenance@e4d4f7c39adfa4c260fb5c147f0622000aa14b99 # v4.0.0
         with:
           subject-path: ${{ runner.temp }}/release-artifacts/source-v${{ inputs.version }}.tar.gz
       - name: Publish the GitHub release
+        if: inputs.recover == false || steps.prepare.outputs.finalize == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERIFIED_DIGEST: ${{ steps.archive.outputs.digest }}
+          VERIFIED_DIGEST: ${{ steps.prepare.outputs.digest }}
         run: |
-          python3 -I kit/bin/kit --root package release publish --version "$VERSION" \
+          mode=()
+          if [[ "$RECOVER" == true ]]; then mode+=(--recover); fi
+          python3 -I kit/bin/kit --root package release publish "${mode[@]}" --version "$VERSION" \
             --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts"

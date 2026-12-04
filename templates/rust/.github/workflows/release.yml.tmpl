@@ -8,6 +8,10 @@ on:
         description: Stable version in X.Y.Z form
         required: true
         type: string
+      recover:
+        description: Finish an existing tagged release whose packages are already published.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,7 +25,7 @@ concurrency:
 
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: inputs.recover == false && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -66,6 +70,7 @@ jobs:
           if-no-files-found: error
 
   tag:
+    if: inputs.recover == false
     needs: verify
     environment: release
     runs-on: ubuntu-24.04
@@ -123,6 +128,7 @@ jobs:
           python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage tag --commit "$VERIFIED_COMMIT"
 
   upload:
+    if: inputs.recover == false
     needs: [verify, tag]
     environment: release
     runs-on: ubuntu-24.04
@@ -169,8 +175,52 @@ jobs:
             --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts" \
             --receipt "$RUNNER_TEMP/tag-receipt/receipt.json"
 
+  recover:
+    if: inputs.recover && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      finalize: ${{ steps.recover.outputs.finalize }}
+      commit: ${{ steps.recover.outputs.commit }}
+      run-id: ${{ steps.recover.outputs.run_id }}
+      attempt: ${{ steps.recover.outputs.attempt }}
+      receipt: ${{ steps.recover.outputs.receipt }}
+      receipt-digest: ${{ steps.recover.outputs.receipt_digest }}
+      artifact: ${{ steps.recover.outputs.artifact }}
+      zip-digest: ${{ steps.recover.outputs.zip_digest }}
+      digest: ${{ steps.recover.outputs.digest }}
+    steps:
+      - name: Check out the dispatch commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: package
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the pinned kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowerbird-si/package-kit
+          ref: ${{ env.KIT_SHA }}
+          path: kit
+          persist-credentials: false
+      - name: Check the release receipt and published packages
+        id: recover
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIT_GITHUB_READ_TOKEN: ${{ github.token }}
+        run: python3 -I kit/bin/kit --root package release recover --version "$VERSION"
+
   finalize:
-    needs: [verify, tag, upload]
+    needs: [verify, tag, upload, recover]
+    if: >-
+      always() && !cancelled() &&
+      ((inputs.recover && needs.recover.result == 'success' && needs.recover.outputs.finalize == 'true') ||
+       (inputs.recover == false && needs.verify.result == 'success' &&
+        needs.tag.result == 'success' && needs.upload.result == 'success'))
     environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -180,18 +230,22 @@ jobs:
       attestations: write
       id-token: write
     env:
-      VERIFIED_ARTIFACT: ${{ needs.verify.outputs.artifact }}
-      VERIFIED_ZIP_DIGEST: ${{ needs.verify.outputs.zip-digest }}
-      TAG_ATTEMPT: ${{ needs.tag.outputs.attempt }}
-      VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
-      VERIFIED_DIGEST: ${{ needs.verify.outputs.digest }}
+      RECOVER: ${{ inputs.recover }}
+      VERIFIED_RUN_ID: ${{ needs.recover.outputs.run-id }}
+      RECEIPT_ARTIFACT: ${{ needs.recover.outputs.receipt }}
+      RECEIPT_DIGEST: ${{ needs.recover.outputs.receipt-digest }}
+      VERIFIED_ARTIFACT: ${{ inputs.recover && needs.recover.outputs.artifact || needs.verify.outputs.artifact }}
+      VERIFIED_ZIP_DIGEST: ${{ inputs.recover && needs.recover.outputs.zip-digest || needs.verify.outputs.zip-digest }}
+      TAG_ATTEMPT: ${{ inputs.recover && needs.recover.outputs.attempt || needs.tag.outputs.attempt }}
+      VERIFIED_COMMIT: ${{ inputs.recover && needs.recover.outputs.commit || needs.verify.outputs.commit }}
+      VERIFIED_DIGEST: ${{ inputs.recover && needs.recover.outputs.digest || needs.verify.outputs.digest }}
     steps:
       - name: Check out the package
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.verify.outputs.commit }}
+          ref: ${{ inputs.recover && needs.recover.outputs.commit || needs.verify.outputs.commit }}
           path: package
-          fetch-depth: 1
+          fetch-depth: ${{ inputs.recover && '0' || '1' }}
           persist-credentials: false
       - name: Check out the pinned kit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -201,18 +255,25 @@ jobs:
           path: kit
           persist-credentials: false
       - name: Download and check the verified archives
+        id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage artifacts \
+          mode=()
+          if [[ "$RECOVER" == true ]]; then mode+=(--recover); fi
+          python3 -I kit/bin/kit --root package release publish "${mode[@]}" --version "$VERSION" --stage artifacts \
             --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts"
       - name: Attest the release artifacts
+        if: inputs.recover == false || steps.prepare.outputs.finalize == 'true'
         uses: actions/attest-build-provenance@e4d4f7c39adfa4c260fb5c147f0622000aa14b99 # v4.0.0
         with:
           subject-path: ${{ runner.temp }}/release-artifacts/*.crate
       - name: Publish the GitHub release
+        if: inputs.recover == false || steps.prepare.outputs.finalize == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 -I kit/bin/kit --root package release publish --version "$VERSION" \
+          mode=()
+          if [[ "$RECOVER" == true ]]; then mode+=(--recover); fi
+          python3 -I kit/bin/kit --root package release publish "${mode[@]}" --version "$VERSION" \
             --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts"

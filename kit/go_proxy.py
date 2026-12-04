@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 import urllib.error
 import urllib.request
+
+from .util import KitError
 
 PROXY = "https://proxy.golang.org"
 SUMDB = "https://sum.golang.org"
@@ -64,3 +67,22 @@ class Retry:
             result = command()
             if result.returncode == 0 or not self.wait(result.stdout + "\n" + result.stderr):
                 return result
+
+
+def require_version(module, version, retry):
+    # Go's proxy protocol escapes uppercase letters in module paths with a leading '!'.
+    escaped = re.sub(r"[A-Z]", lambda match: "!" + match[0].lower(), module)
+    url = f"{PROXY}/{escaped}/@v/{version}.info"
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=30) as reply:
+                data = reply.read(65537)
+            if len(data) > 65536 or json.loads(data)["Version"] != version:
+                raise KitError(f"Go proxy did not resolve {module} at {version}")
+            return
+        except urllib.error.HTTPError as error:
+            status = error.code
+            error.close()
+            if status in (404, 410) and retry.wait(f"{url}: {status}"):
+                continue
+            raise KitError(f"Go proxy did not resolve {module} at {version}: HTTP {status}") from error

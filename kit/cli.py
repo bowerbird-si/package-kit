@@ -83,10 +83,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fixtures-from", help="--adopt, ports that share another port's fixtures")
 
     p = sub.add_parser("release", help="prepare a release")
-    p.add_argument("release_action", nargs="?", choices=["verify", "publish", "bootstrap"])
+    p.add_argument("release_action", nargs="?", choices=["verify", "publish", "bootstrap", "recover"])
     p.add_argument("--setup", action="store_true", help="check the GitHub environment, main and tag rules, and registry")
     p.add_argument("--apply", action="store_true", help="apply the release plan or create missing GitHub settings")
     p.add_argument("--artifacts", type=Path, help="directory for verified release archives")
+    p.add_argument("--recover", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--commit", help=argparse.SUPPRESS)
     p.add_argument("--digest", help=argparse.SUPPRESS)
     p.add_argument("--receipt", type=Path, help=argparse.SUPPRESS)
@@ -188,7 +189,7 @@ def dispatch(args) -> int:
         return 0
     if cmd == "release":
         from . import release, release_workflow
-        if args.setup or args.release_action:
+        if args.setup or args.release_action or args.recover:
             return release_workflow.main(root, args)
         return release.main(root, apply=args.apply, target=args.target)
     if cmd == "stats":

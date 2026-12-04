@@ -12,6 +12,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 from pathlib import Path
 from urllib.parse import quote
@@ -29,8 +30,11 @@ def _output(**values):
 
 def changelog_notes(root, version):
     release._version(version)
+    return _changelog_notes((root / "CHANGELOG.md").read_text(), version)
+
+
+def _changelog_notes(changelog, version):
     pattern = rf"(?m)^## \[{re.escape(version)}\](?=[ \t]|$).*$"
-    changelog = (root / "CHANGELOG.md").read_text()
     headings = list(re.finditer(pattern, changelog))
     heading = None
     if len(headings) == 1:
@@ -255,9 +259,10 @@ def _go_consumer(tags, version, *, local):
         print(f"Built a clean Go consumer for {', '.join(patterns)}.")
 
 
-def _source_archive(root, directory, head, version):
+def _source_archive(root, directory, head, version, *, recover=False):
     archive = directory / f"source-v{version}.tar.gz"
-    run(["git", "archive", "--format=tar.gz", f"--prefix=source-v{version}/", f"--output={archive}", head], root)
+    run(["git", "archive", "--format=tar.gz", f"--prefix=source-v{version}/", f"--output={archive}", head], root,
+        env=_child_env() if recover else None, inherit_env=not recover)
     return archive
 
 
@@ -393,7 +398,7 @@ def _tag_receipt(tag, annotated, expected=None):
     return binding
 
 
-def _tag_object(api, tag, head):
+def _tag_object(api, tag, head=None):
     ref = api(f"git/ref/tags/{quote(tag, safe='/')}")
     if ref is None:
         return None
@@ -402,7 +407,9 @@ def _tag_object(api, tag, head):
         raise KitError(f"existing tag {tag} is not annotated")
     annotated = api(f"git/tags/{obj['sha']}")
     target = annotated.get("object", {}) if annotated else {}
-    if (target.get("sha"), target.get("type")) != (head, "commit"):
+    sha = target.get("sha", "")
+    if (target.get("type") != "commit" or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)
+            or (head is not None and sha != head)):
         raise KitError(f"existing tag {tag} does not name the verified commit")
     return annotated
 
@@ -414,46 +421,58 @@ def _tag(api, tag, head, binding):
     api("git/refs", method="POST", body={"ref": f"refs/tags/{tag}", "sha": obj["sha"]})
 
 
-def _github_release(api, tag, notes, artifacts, head):
-    # Drafts are listed for the write token even before the tag has a public release.
-    def find():
-        return next((row for row in api.pages("releases") if row["tag_name"] == tag), None)
+def _find_github_release(api, tag):
+    return next((row for row in api.pages("releases") if row["tag_name"] == tag), None)
 
-    record = find() or api("releases", method="POST", body={
-        "tag_name": tag, "name": tag, "body": notes, "draft": True})
-    if record["body"].strip() != notes:
+
+def _release_assets(api, tag, record, notes, artifacts):
+    if (record.get("body") or "").strip() != notes:
         raise KitError(f"GitHub release {tag} has different notes; review it before resuming")
     expected = {path.name: f"sha256:{_sha(path)}" for path in artifacts}
-    endpoint = f"releases/{record['id']}/assets"
+    assets = set()
+    for asset in api.pages(f"releases/{record['id']}/assets"):
+        name = asset["name"]
+        if name in assets or name not in expected:
+            raise KitError(f"GitHub release {tag} has an unexpected asset {name}")
+        if asset.get("digest") != expected[name] or asset["state"] != "uploaded":
+            raise KitError(f"GitHub release {tag} has an incomplete or different asset {name}")
+        assets.add(name)
+    if assets != expected.keys() and not record["draft"]:
+        raise KitError(f"published GitHub release {tag} is missing expected assets")
+    return assets
 
-    def check_assets():
-        assets = {}
-        for asset in api.pages(endpoint):
-            name = asset["name"]
-            if name in assets or name not in expected:
-                raise KitError(f"GitHub release {tag} has an unexpected asset {name}")
-            if asset.get("digest") != expected[name] or asset["state"] != "uploaded":
-                raise KitError(f"GitHub release {tag} has an incomplete or different asset {name}")
-            assets[name] = asset
-        return assets
 
-    existing = check_assets()
+def _check_recovery_release(api, tag):
+    records = [row for row in api.pages("releases") if row["tag_name"] == tag]
+    if any(record["draft"] for record in records):
+        raise KitError(f"GitHub release {tag} is a draft; review it before recovering")
+    if len(records) > 1:
+        raise KitError(f"multiple GitHub releases match {tag}; review them before recovering")
+    return records[0] if records else None
+
+
+def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=None):
+    record = _check_recovery_release(api, tag) if binding else _find_github_release(api, tag)
+    if not record:
+        record = api("releases", method="POST", body={"tag_name": tag, "name": tag, "body": notes, "draft": True})
+    existing = _release_assets(api, tag, record, notes, artifacts)
     if record["draft"]:
         for path in artifacts:
             if path.name not in existing:
-                run(["gh", "release", "upload", tag, str(path), "--repo", api.repo], api.root)
-        _require_current_main(api, head)
-        _require_tag(api, tag, head)
-        existing = check_assets()
-        if existing.keys() != expected.keys():
+                env = {**_child_env(), "GH_TOKEN": api.token} if binding else None
+                run(["gh", "release", "upload", tag, str(path), "--repo", api.repo], api.root,
+                    env=env, inherit_env=env is None)
+        _require_current_main(api, dispatch or head)
+        annotated = _require_tag(api, tag, head)
+        if binding:
+            _tag_receipt(tag, annotated, binding)
+        if _release_assets(api, tag, record, notes, artifacts) != {path.name for path in artifacts}:
             raise KitError(f"GitHub release {tag} is missing expected assets")
         api(f"releases/{record['id']}", method="PATCH", body={"draft": False})
-    elif existing.keys() != expected.keys():
-        raise KitError(f"published GitHub release {tag} is missing expected assets")
     print(f"GitHub release: https://github.com/{api.repo}/releases/tag/{tag}")
 
 
-def _require_tag(api, tag, head):
+def _require_tag(api, tag, head=None):
     annotated = _tag_object(api, tag, head)
     if not annotated:
         raise KitError(f"missing verified annotated tag {tag}")
@@ -461,7 +480,8 @@ def _require_tag(api, tag, head):
 
 
 def _workflow_bundle(args, repo, attempt, *, approved=None):
-    return _bundle(args.artifacts, repo, args.commit, args.target, args.digest, os.environ["GITHUB_RUN_ID"], attempt,
+    run_key = "VERIFIED_RUN_ID" if getattr(args, "recover", False) else "GITHUB_RUN_ID"
+    return _bundle(args.artifacts, repo, args.commit, args.target, args.digest, os.environ[run_key], attempt,
                    approved=approved)
 
 
@@ -521,9 +541,23 @@ def upload(args):
 
 
 def package_stage(root, args):
-    cfg, head, repo = _candidate(root, args.commit, publish=True)
+    recovering = getattr(args, "recover", False)
+    dispatch = binding = receipt = None
+    if recovering:
+        cfg, dispatch, repo = _recovery_dispatch(root, commit=args.commit)
+        head = args.commit
+        api = release_setup.GitHub(repo, root)
+        _require_current_main(api, dispatch)
+        _require_ancestor(root, head, dispatch)
+        binding = _receipt_binding()
+        receipt = _recovery_receipt(api, f"v{args.target}", head, args.target, binding)
+        if (receipt["run_id"], receipt["run_attempt"]) != (
+                os.environ.get("VERIFIED_RUN_ID"), os.environ.get("TAG_ATTEMPT")):
+            raise KitError("tag receipt differs from the recovered run and attempt")
+    else:
+        cfg, head, repo = _candidate(root, args.commit, publish=True)
+        api = release_setup.GitHub(repo, root, public=args.stage in {"archive", "consumer"})
     tag = f"v{args.target}"
-    api = release_setup.GitHub(repo, root, public=args.stage in {"archive", "consumer"})
     notes = changelog_notes(root, args.target)
     tagging = args.stage in {"prepare-tag", "tag"}
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT" if tagging else "TAG_ATTEMPT", "")
@@ -548,11 +582,17 @@ def package_stage(root, args):
         return
     if cfg.language == "rust":
         names, _ = crates(root, args.target)
+        if recovering and names != _validate_rust_receipt(
+                receipt, repo, head, args.target, receipt["run_id"], attempt, os.environ["VERIFIED_ARTIFACT"], args.digest):
+            raise KitError("tag receipt differs from the checked-out Cargo manifests")
         if args.stage in {"prepare-tag", "artifacts"}:
             artifact = os.environ.get("VERIFIED_ARTIFACT", "")
             _download_verified_bundle(api, artifact, os.environ.get("VERIFIED_ZIP_DIGEST", ""),
                                       args.artifacts, names, args.target)
         archives = _workflow_bundle(args, repo, attempt, approved=names)
+    elif recovering:
+        if _go_receipt_tags(receipt, repo, args.target) != {tag: path for tag, (path, _) in tags.items()}:
+            raise KitError("tag receipt differs from the checked-out Go manifests")
     elif args.stage == "prepare-tag":
         if args.digest != _module_digest(tags):
             raise KitError("verified modules differ from the checked-out Go manifests")
@@ -563,7 +603,18 @@ def package_stage(root, args):
         args.receipt.write_text(json.dumps(record, sort_keys=True) + "\n")
         return
     for candidate in tags:
-        _require_tag(api, candidate, head)
+        annotated = _require_tag(api, candidate, head)
+        if recovering:
+            _tag_receipt(candidate, annotated, binding)
+    if recovering and args.stage in {"archive", "artifacts"}:
+        args.artifacts.mkdir(parents=True, exist_ok=True)
+        if record := _check_recovery_release(api, tag):
+            artifacts = (_rust_artifacts(args.artifacts, names, args.target) if cfg.language == "rust" else
+                         [_source_archive(root, args.artifacts, head, args.target, recover=True)])
+            _release_assets(api, tag, record, notes, artifacts)
+            _output(finalize="false")
+            return
+        _output(finalize="true")
     if args.stage == "artifacts":
         return
     if args.stage == "consumer":
@@ -574,19 +625,17 @@ def package_stage(root, args):
         if cfg.language != "go":
             raise KitError("only Go packages use a source archive")
         args.artifacts.mkdir(parents=True, exist_ok=True)
-        _output(digest=_sha(_source_archive(root, args.artifacts, head, args.target)))
+        _output(digest=_sha(_source_archive(root, args.artifacts, head, args.target, recover=recovering)))
     else:
         if cfg.language == "rust":
-            registry = crate_upload.Registry()
-            if missing := [archive.name for archive in archives if not registry.published(archive)]:
-                raise KitError("crates.io is missing verified releases: " + ", ".join(missing))
+            _require_published_crates(archives, recover=recovering)
             artifacts = _rust_artifacts(args.artifacts, names, args.target)
         else:
             artifacts = [args.artifacts / f"source-{tag}.tar.gz"]
             if set(args.artifacts.iterdir()) != set(artifacts) or _sha(artifacts[0]) != args.digest:
                 raise KitError("source archive differs from the attested archive")
-        _require_current_main(api, head)
-        _github_release(api, tag, notes, artifacts, head)
+        _require_current_main(api, dispatch or head)
+        _github_release(api, tag, notes, artifacts, head, dispatch=dispatch, binding=binding)
 
 
 def _read_token(path):
@@ -601,17 +650,22 @@ def _read_token(path):
     return token.decode("ascii")
 
 
-def _bootstrap_run(api, repo, run_id, kit_pin):
+def _release_run(api, repo, run_id, operation):
     run_record = api(f"actions/runs/{run_id}")
     if not run_record or (
             str(run_record["id"]), run_record["event"], run_record["head_branch"], run_record["path"],
             run_record["repository"]["full_name"].lower(), run_record["head_repository"]["full_name"].lower()
     ) != (run_id, "workflow_dispatch", "main", oss_check.RELEASE_WORKFLOW, repo, repo):
-        raise KitError("bootstrap requires a release.yml dispatch on main of this repository")
+        raise KitError(f"{operation} requires a release.yml dispatch on main of this repository")
     head = run_record["head_sha"]
     attempt = str(run_record["run_attempt"])
     if not re.fullmatch(r"[0-9a-f]{40}", head) or not ID.fullmatch(attempt):
         raise KitError("invalid release run commit or attempt")
+    return head, attempt
+
+
+def _bootstrap_run(api, repo, run_id, kit_pin):
+    head, attempt = _release_run(api, repo, run_id, "bootstrap")
     workflow = api(f"contents/{oss_check.RELEASE_WORKFLOW}?ref={head}")
     expected = oss_check.rendered_release("rust", kit_pin, kit_version())
     if not workflow or base64.b64decode(workflow["content"]) != expected.encode():
@@ -619,14 +673,32 @@ def _bootstrap_run(api, repo, run_id, kit_pin):
     return head, attempt
 
 
-def _require_verified_attempt(api, run_id, attempt, head):
+def _require_verified_attempt(api, run_id, attempt, head, operation="bootstrap"):
     jobs = list(api.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs"))
     for name in ("verify", "tag"):
         matches = [job for job in jobs if job["name"] == name]
         if len(matches) != 1 or (
                 str(matches[0]["run_id"]), matches[0]["head_sha"], matches[0]["status"], matches[0]["conclusion"]
         ) != (run_id, head, "completed", "success"):
-            raise KitError(f"bootstrap requires successful {name} in the tagged release attempt {attempt}")
+            raise KitError(f"{operation} requires successful {name} in the tagged release attempt {attempt}")
+
+
+def _download_receipt(api, binding, directory):
+    _artifact_files(api, *binding, {RECEIPT: MAX_RELEASE_JSON}, directory, 2 * MAX_RELEASE_JSON)
+    receipt = json.loads(_read_release_json(directory / RECEIPT, "tag receipt"))
+    if not isinstance(receipt, dict):
+        raise KitError("invalid tag receipt")
+    return receipt
+
+
+def _verified_zip_digest(api, artifact):
+    bundle = api(f"actions/artifacts/{artifact}")
+    if not bundle or str(bundle["id"]) != artifact or bundle["expired"]:
+        raise KitError("the verified release bundle is missing or expired")
+    digest = bundle.get("digest")
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:" + crate_upload.SHA256.pattern, digest):
+        raise KitError("the verified release bundle has no SHA-256 digest")
+    return digest.removeprefix("sha256:")
 
 
 def _download_verified_bundle(api, artifact_id, digest, directory, names, version):
@@ -662,6 +734,135 @@ def _artifact_files(api, artifact_id, digest, files, directory, limit):
                 if len(data) != entry.file_size:
                     raise KitError("release artifact entry differs from its declared size")
                 (directory / entry.filename).write_bytes(data)
+
+
+def _recovery_dispatch(root, *, commit=None):
+    cfg = config.load(root)
+    repo = f"bowerbird-si/{cfg.name}"
+    env = _child_env()
+    head = git(["rev-parse", "HEAD"], root, env=env)
+    dispatch = os.environ.get("GITHUB_SHA", "") if commit is not None else head
+    _dispatch(repo, dispatch)
+    if commit is not None and head != commit:
+        raise KitError("HEAD differs from the tagged release commit")
+    pin = tomllib.loads(git(["show", f"{dispatch}:kit.toml"], root, env=env))["kit"]["commit"]
+    if pin != kit_commit(env=env) or pin != os.environ.get("KIT_SHA"):
+        raise KitError("the checked out kit differs from the dispatched commit's kit.toml pin")
+    if git(["status", "--porcelain", "--untracked-files=all"], root, env=env):
+        raise KitError("release checks require a clean, committed package checkout")
+    return cfg, dispatch, repo
+
+
+def _require_ancestor(root, commit, dispatch):
+    if git(["rev-parse", "--is-shallow-repository"], root, env=_child_env()) != "false":
+        raise KitError("release recovery requires a full history checkout")
+    result = run(["git", "merge-base", "--is-ancestor", commit, dispatch], root,
+                 env=_child_env(), inherit_env=False, check=False, capture=True)
+    if result.returncode:
+        raise KitError("the tagged release commit is not an ancestor of the dispatched commit")
+
+
+def _recovery_receipt(api, tag, commit, version, binding):
+    with tempfile.TemporaryDirectory() as temp:
+        receipt = _download_receipt(api, binding, Path(temp))
+    if (receipt.get("repo"), receipt.get("commit"), receipt.get("version")) != (api.repo, commit, version):
+        raise KitError(f"tag receipt differs from the repository, commit or version of {tag}")
+    for key in ("run_id", "run_attempt"):
+        value = receipt.get(key)
+        if not isinstance(value, str) or not ID.fullmatch(value):
+            raise KitError(f"invalid {key} in tag receipt")
+    if not isinstance(receipt.get("digest"), str) or not crate_upload.SHA256.fullmatch(receipt["digest"]):
+        raise KitError("invalid verification digest in tag receipt")
+    return receipt
+
+
+def _go_receipt_tags(receipt, repo, version):
+    major, _, _ = release._version(version)
+    base = f"github.com/{repo}"
+    suffix = f"/v{major}" if major >= 2 else ""
+    modules = receipt.get("modules")
+    if not isinstance(modules, list) or not modules or not all(isinstance(path, str) for path in modules):
+        raise KitError("invalid Go modules in tag receipt")
+    digest = hashlib.sha256(json.dumps(modules).encode()).hexdigest()
+    if modules != sorted(set(modules)) or receipt != _receipt(
+            repo, receipt["commit"], version, receipt["run_id"], receipt["run_attempt"], None, digest, modules=modules):
+        raise KitError("tag receipt differs from the verified Go modules")
+    tags = {}
+    for path in modules:
+        if path == base + suffix:
+            tags[f"v{version}"] = path
+            continue
+        if not path.startswith(base + "/") or not path.endswith(suffix):
+            raise KitError(f"invalid Go module path in tag receipt: {path!r}")
+        prefix = path.removeprefix(base + "/").removesuffix(suffix)
+        if any(not re.fullmatch(r"[a-zA-Z0-9._~-]+", part) or part in {".", ".."}
+               for part in prefix.split("/")):
+            raise KitError(f"invalid Go module path in tag receipt: {path!r}")
+        tags[f"{prefix}/v{version}"] = path
+    if f"v{version}" not in tags:
+        raise KitError("no root Go module in tag receipt")
+    return tags
+
+
+def _require_published_crates(archives, *, recover=False):
+    registry = crate_upload.Registry()
+    if missing := [archive.name for archive in archives if not registry.published(archive)]:
+        message = "crates.io is missing verified releases: " + ", ".join(missing)
+        if recover:
+            message += ". Recovery only finishes fully published releases. Use a normal release or bootstrap."
+        raise KitError(message)
+
+
+def recover(root, version):
+    cfg, dispatch, repo = _recovery_dispatch(root)
+    public = release_setup.GitHub(repo, root, public=True)
+    _require_current_main(public, dispatch)
+    tag = f"v{version}"
+    annotated = _require_tag(public, tag)
+    binding = _tag_receipt(tag, annotated)
+    head = annotated["object"]["sha"]
+    _require_ancestor(root, head, dispatch)
+
+    api = release_setup.GitHub(repo, root)
+    receipt = _recovery_receipt(api, tag, head, version, binding)
+    run_id, attempt, artifact, digest = (receipt[key] for key in ("run_id", "run_attempt", "artifact_id", "digest"))
+    run_head, latest_attempt = _release_run(api, repo, run_id, "recovery")
+    if run_head != head or int(attempt) > int(latest_attempt):
+        raise KitError("tag receipt differs from the original release run commit or attempt")
+    _require_verified_attempt(api, run_id, attempt, head, "recovery")
+
+    with tempfile.TemporaryDirectory() as temp:
+        directory = Path(temp)
+        zip_digest = ""
+        if cfg.language == "rust":
+            if not isinstance(artifact, str):
+                raise KitError("invalid verified bundle ID in tag receipt")
+            names = _validate_rust_receipt(receipt, repo, head, version, run_id, attempt, artifact, digest)
+            zip_digest = _verified_zip_digest(api, artifact)
+            _download_verified_bundle(api, artifact, zip_digest, directory, names, version)
+            archives = _bundle(directory, repo, head, version, digest, run_id, attempt, approved=names)
+            _require_published_crates(archives, recover=True)
+            assets = _rust_artifacts(directory, names, version)
+        else:
+            tags = _go_receipt_tags(receipt, repo, version)
+            for candidate in tags:
+                _tag_receipt(candidate, _require_tag(public, candidate, head), binding)
+            retry = go_proxy.Retry()
+            for path in tags.values():
+                go_proxy.require_version(path, f"v{version}", retry)
+            assets = []
+
+        if record := _check_recovery_release(api, tag):
+            notes = _changelog_notes(git(["show", f"{head}:CHANGELOG.md"], root, env=_child_env()), version)
+            if cfg.language == "go":
+                assets = [_source_archive(root, directory, head, version, recover=True)]
+            _release_assets(api, tag, record, notes, assets)
+            print(f"GitHub release {tag} is already published. Nothing to do.")
+            _output(finalize="false")
+            return
+
+    _output(finalize="true", commit=head, run_id=run_id, attempt=attempt, digest=digest,
+            artifact=artifact or "", zip_digest=zip_digest, receipt=binding[0], receipt_digest=binding[1])
 
 
 def _bootstrap_context(root):
@@ -708,10 +909,7 @@ def bootstrap(root, args):
     binding = _tag_receipt(tag, _require_tag(public, tag, head))
     with tempfile.TemporaryDirectory() as temp:
         scratch = Path(temp)
-        _artifact_files(api, *binding, {RECEIPT: MAX_RELEASE_JSON}, scratch, 2 * MAX_RELEASE_JSON)
-        receipt = json.loads(_read_release_json(scratch / RECEIPT, "tag receipt"))
-        if not isinstance(receipt, dict):
-            raise KitError("invalid tag receipt")
+        receipt = _download_receipt(api, binding, scratch)
         artifact = receipt.get("artifact_id")
         digest = receipt.get("digest")
         if not isinstance(artifact, str) or not isinstance(digest, str):
@@ -723,14 +921,8 @@ def bootstrap(root, args):
         _require_verified_attempt(api, run_id, attempt, head)
         directory = args.artifacts
         if not directory:
-            bundle = api(f"actions/artifacts/{artifact}")
-            if not bundle or str(bundle["id"]) != artifact or bundle["expired"]:
-                raise KitError("the verified release bundle is missing or expired")
-            zip_digest = bundle.get("digest")
-            if not isinstance(zip_digest, str) or not zip_digest.startswith("sha256:"):
-                raise KitError("the verified release bundle has no SHA-256 digest")
             directory = scratch / "bundle"
-            _download_verified_bundle(api, artifact, zip_digest.removeprefix("sha256:"), directory, names, args.target)
+            _download_verified_bundle(api, artifact, _verified_zip_digest(api, artifact), directory, names, args.target)
         archives = _bundle(directory, repo, head, args.target, digest, run_id, attempt, approved=names)
         _bootstrap_publish(api, repo, head, args, archives)
 
@@ -759,6 +951,9 @@ def _bootstrap_publish(api, repo, head, args, archives):
 
 def main(root, args):
     try:
+        if getattr(args, "recover", False) and (
+                args.setup or args.release_action != "publish" or args.stage not in {"artifacts", "archive", "release"}):
+            raise KitError("--recover is only for the finalize stages of release publish")
         if args.setup:
             if args.release_action or args.target:
                 raise KitError("--setup can only be combined with --apply")
@@ -778,6 +973,8 @@ def main(root, args):
                 with tempfile.TemporaryDirectory() as temp:
                     verify(root, args.target, Path(temp))
                 print("Temporary artifacts removed. Use --artifacts to keep a copy.")
+        elif args.release_action == "recover":
+            recover(root, args.target)
         elif args.release_action == "bootstrap":
             if not args.token_file:
                 raise KitError("bootstrap requires --token-file")

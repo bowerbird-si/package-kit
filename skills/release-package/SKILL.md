@@ -134,3 +134,20 @@ Check crates.io and docs.rs or pkg.go.dev. Update the supported lines and dates 
 `SECURITY.md` for a breaking release. Update the pinned commit and status in the docs site
 catalogue. When a port covers about 75% of its upstream package, a maintainer adds the community
 port tracker entry; don't open that pull request from a package session.
+
+
+## Recover a stopped release
+
+Use recovery when the tagged commit is in the current `main` history, every package version
+is published, and the GitHub release is missing. If `release.yml` lacks the `recover` input,
+run the newer kit's `bin/kit upgrade` from the package directory and merge the changes to
+`main`. Then run:
+
+```sh
+gh workflow run release.yml --ref main -f version=X.Y.Z -f recover=true
+```
+
+Recovery needs the original tag receipt. Rust also needs the retained verified crate bundle
+and matching registry checksums. Go needs all recorded module versions on the public proxy.
+Recovery never uploads crates or creates tags. It stops if a GitHub release for the tag is
+still a draft. A matching published GitHub release needs no further work.

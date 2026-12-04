@@ -92,9 +92,15 @@ successful Verify and Tag outputs. Bootstrap can still use the original receipt
 after a downstream retry. A full rerun creates a different receipt and cannot reuse the tag.
 If the original receipt is deleted or expires, prepare a new version. When a crate is
 already uploaded, the uploader skips the identical unyanked version after confirming its
-index checksum. Finalize can continue a draft with matching notes and assets. After a
-main advance, inspect existing tags and versions before preparing the next release.
-Retries enforce the same main check.
+index checksum. Finalize can continue a draft with matching notes and assets. Retries enforce the same main check.
+
+A finalize-only recovery dispatch uses the current `main` and its kit pin. The immutable
+tag must point into that commit's history. Its receipt still binds the repository, version,
+tagged commit, and original successful Verify and Tag attempt. Recovery checks the verified
+Rust bundle and registry checksums, or all bound Go tags and exact versions on the proxy.
+Finalize uses the tagged commit for the release notes and artifact subjects. It checks for
+drafts with its write token before attesting because a read-only token may not see them.
+Recovery creates no tags and uploads no packages. A writer could already dispatch releases.
 
 
 ## Cargo compatibility
