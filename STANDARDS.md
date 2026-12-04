@@ -466,5 +466,5 @@ badges added to it. All badges use the same shields.io style.
   level). It is set on the repository and used by the docs site.
 - History shows the work: Conventional Commits, pull requests with a test section, a changelog entry per
   release. Start with a small scaffold, then add features in pull requests.
-- **(ports only)** Once a port covers about 75% of its PHP package (covered rows divided by all rows),
-  list it on the community port tracker ([package-port.laravel.cloud](https://package-port.laravel.cloud)).
+- **(ports only)** Once a port covers about 75% of its PHP package (covered rows divided by all rows), a
+  maintainer adds it to the community port tracker ([package-port.laravel.cloud](https://package-port.laravel.cloud)).

@@ -7,6 +7,7 @@ All notable changes to the package kit. The format follows
 
 ### Changed
 
+- A maintainer adds ports to the community port tracker; package sessions don't open those pull requests.
 - `kit ci` prints the Go toolchain that builds each pinned Go tool and the exact toolchain of the
   `minimum` step, so a flaky run is easier to tell from a real failure.
 

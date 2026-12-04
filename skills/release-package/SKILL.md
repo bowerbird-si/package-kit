@@ -132,5 +132,5 @@ release with a new version.
 
 Check crates.io and docs.rs or pkg.go.dev. Update the supported lines and dates in
 `SECURITY.md` for a breaking release. Update the pinned commit and status in the docs site
-catalogue. Ports that cover about 75% of their upstream package can be listed on the community
-port tracker.
+catalogue. When a port covers about 75% of its upstream package, a maintainer adds the community
+port tracker entry; don't open that pull request from a package session.
