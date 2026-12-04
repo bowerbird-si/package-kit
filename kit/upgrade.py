@@ -20,7 +20,7 @@ WORKFLOW_PIN = re.compile(
 )
 ADOPT_FILES = (
     "kit.toml", "scripts/kit", WORKFLOW, "CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md",
-    "CHANGELOG.md", "docs/index.md", "design/README.md",
+    "CHANGELOG.md", "design/README.md",
 )
 SKILLS_LINK = ".claude/skills"
 SKILLS_TARGET = "../.agents/skills"
@@ -136,12 +136,22 @@ def _adopt(root: Path, args) -> int:
     if not args.lang or not args.kind:
         raise KitError("kit upgrade --adopt needs --lang and --kind")
     name = args.name or root.name
-    args_for_context = Namespace(name=name, lang=args.lang, kind="original", upstream=None, slug=args.slug,
+    upstream = getattr(args, "upstream", None)
+    real_port = args.kind == "port" and bool(upstream)
+    args_for_context = Namespace(name=name, lang=args.lang, kind="port" if real_port else "original",
+                                 upstream=upstream if real_port else None, slug=args.slug,
                                  description="", security_sensitive=False,
                                  no_laravel=not name.startswith(f"laravel-{args.lang}-"))
     ctx = new.context(args_for_context)
     files = [(rel, "common") for rel in ADOPT_FILES]
-    if args.kind == "port":
+    if not _exists(root / "docs" / "index.md"):
+        # A docs folder is written whole, so the index never links a page that doesn't exist.
+        files += [("docs/index.md", "common"), ("docs/getting-started.md", "common")]
+        if args.kind == "port":
+            files.append(("docs/migrating-from-php.md", "port"))
+    if real_port:
+        files.append(("parity.toml", "port"))
+    elif args.kind == "port":
         # The adopt CLI has no upstream flag. Supply a valid scaffold for the
         # maintainer to complete without requesting a placeholder from Packagist.
         ctx.update(kind="port", port=True, original=False, upstream_package="vendor/package",

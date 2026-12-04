@@ -70,6 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kind", choices=["port", "original"])
     p.add_argument("--name", help="--adopt: the package name (default: the folder name)")
     p.add_argument("--slug", help="--adopt: the docs site slug")
+    p.add_argument("--upstream", help="--adopt, ports: vendor/package@version of the PHP package")
 
     p = sub.add_parser("release", help="prepare a release")
     p.add_argument("--apply", action="store_true", help="write the version and changelog")
