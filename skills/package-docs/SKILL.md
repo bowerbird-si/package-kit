@@ -17,7 +17,8 @@ The docs site (`https://oss.bowerbird.si`, repository `bowerbird-si/docs`) publi
 - `docs/index.md` is the overview and the entry point. It links every page, in reading order: that
   order is the site's navigation. **A page that isn't linked from the index fails the docs build**,
   unless the site's catalogue entry lists it in `extra_pages` or `exclude`.
-- One `# Title` per page, first line. Plain Markdown, relative links (`[Strings](strings.md)`,
+- One `# Title` per page, first line. The first paragraph is a full sentence of 40 to 200 characters: the
+  site uses it as the page's search description ("Add the crate:" is too short). Plain Markdown, relative links (`[Strings](strings.md)`,
   `[the limit section](strings.md#limit)`). Images and other assets sit next to the pages.
 - Files and folders whose names start with `_` or `.` are drafts and never published.
 - Code examples are literal: `{{ … }}` and `{% … %}` stay as written.
