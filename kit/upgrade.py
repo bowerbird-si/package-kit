@@ -262,6 +262,8 @@ def _adopt(root: Path, args) -> int:
                    upstream_url=up.url, translate=kind == "translate", independent=kind == "independent",
                    upstream_license_text="Copy the upstream LICENSE text here, unchanged.",
                    licence_pending=kind == "unknown")
+        follower = up.fixture_source not in ("", "self")
+        ctx.update(follower=follower, owner=not follower, fixtures_source=up.fixture_source if follower else "")
     if args.kind == "port":
         files.append(("NOTICE", "port"))
         print(f"! check NOTICE, README.md and CONTRIBUTING.md against the upstream licence "

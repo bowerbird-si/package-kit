@@ -13,7 +13,7 @@ from kit.util import git
 UPSTREAM = {
     "commit": "a" * 40,
     "license": "MIT",
-    "license_text": "MIT License\n\nCopyright (c) Upstream Authors",
+    "license_text": "MIT License\n\nCopyright (c) Upstream Authors\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software, to deal in the Software without restriction.",
     "url": "https://github.com/mews/captcha",
     "version": "3.5.1",
 }

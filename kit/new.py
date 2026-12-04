@@ -83,10 +83,13 @@ def licence_text(repo: str, commit: str) -> str:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "bowerbird-kit"})
             with urllib.request.urlopen(req, timeout=20) as resp:
-                text = resp.read(256 * 1024).decode("utf-8", "replace").strip()
+                raw = resp.read(256 * 1024 + 1)
         except (urllib.error.URLError, TimeoutError):
             continue
-        if text:
+        if len(raw) > 256 * 1024:
+            print(f"! {name} of {match.group(1)} is over 256 KiB; copy it into NOTICE by hand")
+            return ""
+        if text := raw.decode("utf-8", "replace").strip():
             return text
     return ""
 

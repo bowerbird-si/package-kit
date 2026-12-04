@@ -427,12 +427,23 @@ def _sync_abilities(p: Parity, owner: Parity) -> tuple[list[str], list[str]]:
     return [a.id for a in added], extra
 
 
+def _same_upstream(p: Parity, owner: Parity) -> None:
+    """A follower ports the same upstream release, under the same licence, as the fixture owner."""
+    mine = (p.package, p.version, p.commit, p.license)
+    theirs = (owner.package, owner.version, owner.commit, owner.license)
+    if mine != theirs:
+        raise KitError(f"[upstream] is {mine[0]} {mine[1]} ({mine[3]}) but the fixture owner's is {theirs[0]} "
+                       f"{theirs[1]} ({theirs[3]}); copy the owner's [upstream] package, version, commit and "
+                       "license, and re-check the licence rules (STANDARDS.md section 2)")
+
+
 def sync(p: Parity) -> None:
     """Copy shared fixtures from their owner's repository at the pinned commit, with the owner's count."""
     dest = p.root / p.fixture_path
     old_format = _format_version(dest) if dest.is_dir() else ""
     with _Owner(p.fixture_source) as owner:
         owner_parity = owner.parity()
+        _same_upstream(p, owner_parity)
         if dest.exists():
             shutil.rmtree(dest)
         shutil.copytree(owner.fixtures, dest)
@@ -465,6 +476,10 @@ def follower_check(p: Parity) -> list[str]:
                 problems.append(f"{p.fixture_path}/{rel} is {state} compared with {owner.repo}@{owner.sha[:12]}; "
                                 "run `scripts/kit parity sync`")
         owner_parity = owner.parity()
+        try:
+            _same_upstream(p, owner_parity)
+        except KitError as error:
+            problems.append(str(error))
         if owner_parity.fixture_count != p.fixture_count:
             problems.append(f"[fixtures] count is {p.fixture_count} but the owner's is "
                             f"{owner_parity.fixture_count}; run `scripts/kit parity sync`")

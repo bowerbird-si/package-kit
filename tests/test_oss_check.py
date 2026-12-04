@@ -467,7 +467,7 @@ class UpstreamLicence(unittest.TestCase):
                          description="Rust port of vendor/demo: demo.", dir=str(root), security_sensitive=False,
                          no_laravel=False)
         info = {"commit": "a" * 40, "license": licence, "url": "https://github.com/vendor/demo", "version": "1.0.0",
-                "license_text": f"{licence} licence text"}
+                "license_text": f"{licence} licence text. Copyright (c) Upstream Authors. " + "x" * 100}
         with patch.object(new, "packagist", return_value=info):
             self.assertEqual(new.main(args), 0)
         return root
@@ -486,11 +486,13 @@ class UpstreamLicence(unittest.TestCase):
                 ("MPL-2.0", "independent"), ("GPL-3.0-only OR MIT", "translate"),
                 ("(MIT) OR (GPL-2.0-or-later)", "translate"), ("GPL-3.0 AND (MIT OR BSD-3-Clause)", "independent"),
                 ("GPL-2.0 WITH Classpath-exception-2.0", "independent"), ("proprietary", "unknown"),
-                ("", "unknown"), ("NOASSERTION", "unknown"), ("MIT OR", "unknown")):
+                ("", "unknown"), ("NOASSERTION", "unknown"), ("MIT OR", "unknown"), ("Zlib", "independent"),
+                ("MIT-only", "unknown"), ("ISC AND (MIT OR GPL-3.0)", "translate")):
             with self.subTest(expression=expression):
                 self.assertEqual(licences.classify(expression), kind)
         self.assertEqual(licences.chosen("GPL-3.0-only OR MIT"), ("MIT", ["MIT"]))
         self.assertEqual(licences.chosen("MIT AND BSD-3-Clause")[1], ["MIT", "BSD-3-Clause"])
+        self.assertEqual(licences.chosen("ISC AND (MIT OR GPL-3.0)"), ("ISC AND MIT", ["ISC", "MIT"]))
 
     def test_independent_port_needs_provenance_and_no_ported_code(self):
         for licence in ("LGPL-3.0-or-later", "Apache-2.0"):
@@ -515,6 +517,10 @@ class UpstreamLicence(unittest.TestCase):
         self.assertNotIn("## Provenance", (root / "README.md").read_text())
         notice = (root / "NOTICE").read_text()
         self.assertIn("MIT licence text", notice)
+        # Deleting the licence body fails even though the "Licence: MIT" line remains.
+        body = notice[notice.index("MIT licence text"):]
+        (root / "NOTICE").write_text(notice.replace(body, ""))
+        self.assertEqual(len(self.findings(root)), 1)
         # The kit's own "MIT License" header doesn't count as the upstream's notice.
         (root / "NOTICE").write_text(notice.split("-----")[0])
         self.assertTrue(self.findings(root))
@@ -531,3 +537,15 @@ class UpstreamLicence(unittest.TestCase):
                                                                'license = "proprietary"\nporting = "independent"'))
         # The maintainer's decision makes it independent: Provenance and the independent NOTICE are then needed.
         self.assertTrue(all(f.where in {"README.md", "NOTICE"} for f in self.findings(root)))
+
+
+class FollowerUpstream(unittest.TestCase):
+    def test_follower_must_port_the_owners_upstream_and_licence(self):
+        from types import SimpleNamespace
+        from kit import parity
+        from kit.util import KitError
+        owner = SimpleNamespace(package="vendor/demo", version="2.0.0", commit="b" * 40, license="Apache-2.0")
+        follower = SimpleNamespace(package="vendor/demo", version="1.0.0", commit="a" * 40, license="MIT")
+        with self.assertRaisesRegex(KitError, "fixture owner's is vendor/demo 2.0.0 \\(Apache-2.0\\)"):
+            parity._same_upstream(follower, owner)
+        parity._same_upstream(owner, owner)

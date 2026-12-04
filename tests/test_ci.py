@@ -32,7 +32,7 @@ class GeneratedTestCase(unittest.TestCase):
             security_sensitive=False, no_laravel=False,
         )
         with patch.object(new, "packagist", return_value={"commit": "a" * 40, "license": "MIT",
-                                                             "license_text": "MIT License"}):
+                                                             "license_text": "MIT License\n\nCopyright (c) Upstream Authors\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software, to deal in the Software without restriction."}):
             self.assertEqual(new.main(args), 0)
         return root
 

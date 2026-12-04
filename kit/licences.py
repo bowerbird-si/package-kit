@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import re
 
+# Zlib isn't here: it requires altered versions to be marked as such.
 NOTICE_ONLY = {
     "0bsd", "bsd-2-clause", "bsd-3-clause", "bsl-1.0", "cc0-1.0", "isc", "mit", "mit-0", "postgresql",
-    "unlicense", "zlib",
+    "unlicense",
 }
 KNOWN = (
     "afl-", "agpl-", "apache-", "artistic-", "cddl-", "cecill", "cpal-", "epl-", "eupl-", "gpl-", "lgpl-",
-    "mpl-", "ms-pl", "ms-rl", "osl-", "php-",
+    "mpl-", "ms-pl", "ms-rl", "osl-", "php-", "zlib",
 )
 TOKEN_RE = re.compile(r"\(|\)|[A-Za-z0-9.+-]+")
 RANK = {"translate": 0, "independent": 1, "unknown": 2}
@@ -79,8 +80,7 @@ class _Parser:
 
 def _one(spdx):
     lower = spdx.lower()
-    base = re.sub(r"(\+|-or-later|-only)$", "", lower)
-    if lower in NOTICE_ONLY or base in NOTICE_ONLY:
+    if lower in NOTICE_ONLY:  # exact ids only: "MIT-only" isn't MIT
         return "translate"
     if lower.startswith(KNOWN) or lower in {"gpl", "lgpl", "agpl", "mpl"}:
         return "independent"
@@ -127,9 +127,16 @@ def chosen(expression: str) -> tuple[str, list[str]]:
     tree = _parse(expression)
     if tree is None:
         return expression.strip(), []
-    while tree[0] == "OR":
-        target = _kind(tree)
-        tree = next(child for child in tree[1] if _kind(child) == target)
+
+    def select(node):
+        if node[0] == "ID":
+            return node
+        if node[0] == "AND":
+            return ("AND", [select(child) for child in node[1]])
+        target = _kind(node)
+        return select(next(child for child in node[1] if _kind(child) == target))
+
+    tree = select(tree)
 
     def ids(node):
         return [node[1]] if node[0] == "ID" else [i for child in node[1] for i in ids(child)]
