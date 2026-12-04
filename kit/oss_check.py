@@ -364,6 +364,46 @@ def check_wording(root: Path, cfg: config.KitToml, r: Report) -> None:
                 r.error("wording", "no UTM parameters in links", f"{rel}:{number}")
 
 
+def _upstream(root: Path) -> str:
+    """The PHP package a port follows (vendor/package), or ""."""
+    try:
+        return parity.load(root).package if (root / "parity.toml").is_file() else ""
+    except KitError:
+        return ""
+
+
+def check_findability(root: Path, cfg: config.KitToml, r: Report) -> None:
+    """Warnings: people (and agents) find a port by its PHP name, so it is in the keywords and first sentence."""
+    upstream = _upstream(root) if cfg.is_port else ""
+    lang = {"rust": "Rust", "go": "Go"}[cfg.language]
+    if upstream:
+        lead = f"{lang} port of"
+        if not cfg.description.startswith(f"{lead} {upstream}"):
+            r.warn("findability", f'start the kit.toml description with "{lead} {upstream}: "', "kit.toml")
+        readme = root / "README.md"
+        if readme.is_file():
+            body = re.sub(r"(?s)<!-- kit:badges -->.*?<!-- /kit:badges -->", "", readme.read_text())
+            paragraph = next((p.strip() for p in body.split("\n\n")[1:] if p.strip() and not p.startswith("#")), "")
+            if not re.match(rf"{lead} \[?`?{re.escape(upstream)}", paragraph):
+                r.warn("findability", f'start the README\'s first sentence with "{lead} `{upstream}`"', "README.md")
+    if cfg.language != "rust" or not (root / "Cargo.toml").is_file():
+        return
+    top, members = cargo_manifests(root)
+    vendor, _, short = upstream.partition("/")
+    for path, m in members:
+        if not publishable(m):
+            continue
+        rel = path.relative_to(root).as_posix()
+        keywords = [str(k).lower() for k in (_field(m, top, "keywords") or [])]
+        if cfg.laravel and "laravel" not in keywords:
+            r.warn("findability", "add `laravel` to keywords", rel)
+        if upstream and not ({short, vendor} & set(keywords)):
+            r.warn("findability", f"add the PHP package's names to keywords ({short}, {vendor})", rel)
+        desc = _field(m, top, "description") or ""
+        if upstream and not desc.startswith(f"{lang} port of {upstream}"):
+            r.warn("findability", f'start the description with "{lang} port of {upstream}: "', rel)
+
+
 def check_manifest_metadata(root: Path, cfg: config.KitToml, r: Report) -> None:
     if cfg.language != "rust":
         return
@@ -668,7 +708,7 @@ def _github(path: str):
         return json.load(resp)
 
 
-def check_github(cfg: config.KitToml, r: Report) -> None:
+def check_github(root: Path, cfg: config.KitToml, r: Report) -> None:
     try:
         data = _github(f"repos/bowerbird-si/{cfg.name}")
     except urllib.error.HTTPError as error:
@@ -685,7 +725,11 @@ def check_github(cfg: config.KitToml, r: Report) -> None:
     homepage = f"https://oss.bowerbird.si/{cfg.slug}/"
     if (data.get("homepage") or "").rstrip("/") + "/" != homepage:
         r.error("github", f"set the repository homepage to {homepage}")
-    missing = REQUIRED_TOPICS[cfg.language] - set(data.get("topics", []))
+    wanted = set(REQUIRED_TOPICS[cfg.language]) if cfg.laravel else {cfg.language}
+    upstream = _upstream(root)
+    if upstream:
+        wanted.add(re.sub(r"[^a-z0-9-]", "-", upstream.lower().replace("/", "-")))
+    missing = wanted - set(data.get("topics", []))
     if missing:
         r.error("github", f"add the repository topics {', '.join(sorted(missing))} (and the package's domain)")
     try:
@@ -707,6 +751,7 @@ def run_checks(root: Path, network: bool = False, rev_range: str | None = None) 
     check_wording(root, cfg, r)
     check_badges(root, cfg, r)
     check_manifest_metadata(root, cfg, r)
+    check_findability(root, cfg, r)
     check_rust_code(root, cfg, r)
     check_workflows(root, cfg, r)
     check_agents(root, cfg, r)
@@ -717,7 +762,7 @@ def run_checks(root: Path, network: bool = False, rev_range: str | None = None) 
     if rev_range:
         check_commits(root, r, rev_range)
     if network:
-        check_github(cfg, r)
+        check_github(root, cfg, r)
     return r
 
 

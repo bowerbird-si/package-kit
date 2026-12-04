@@ -5,6 +5,24 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-04
+
+### Changed
+
+- Security-sensitive releases need an independent review: a maintainer, or independent agent reviews (a
+  `review-port` audit and a security review) that didn't author the change. Anything they can't settle
+  goes to a maintainer (`STANDARDS.md` §9, the `release-package`, `review-port` and `port-package` skills).
+
+### Added
+
+- Findability (`STANDARDS.md` §16): a port's description, `kit.toml` description and README first sentence
+  start with "Rust port of vendor/package" (or "Go port of …"); its crates.io keywords hold `laravel`, the
+  domain and the PHP package's names; its GitHub topics include the PHP package. `kit new` writes them,
+  `oss-check` warns on gaps, and `oss-check --network` requires the topics.
+
+**Upgrading a port:** prefix the descriptions and the README's first sentence, add the PHP package's names to
+`keywords` and its `vendor-package` topic on GitHub.
+
 ## [0.1.3] - 2026-12-04
 
 ### Added

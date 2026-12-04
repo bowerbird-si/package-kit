@@ -83,6 +83,44 @@ def latest_go_patch(minor: str) -> str:
     return ""
 
 
+KEYWORD_RE = re.compile(r"[a-z][a-z0-9_-]{0,19}")
+
+
+def findability(ctx: dict, thing: str) -> None:
+    """Keywords, the summary and the crate description that let people (and agents) find a port by its PHP name.
+
+    A port's summary starts with "Rust port of vendor/package: ", and its keywords hold `laravel`, the domain
+    and the PHP vendor and package names (STANDARDS.md 16).
+    """
+    words = ["laravel"] if ctx["laravel"] else []
+    words.append(thing)
+    prefix = ""
+    if ctx["port"]:
+        vendor, _, short = ctx["upstream_package"].partition("/")
+        words += [short, vendor]
+        prefix = f"{ctx['lang_name']} port of {ctx['upstream_package']}: "
+    keywords = []
+    for word in words:
+        word = re.sub(r"[^a-z0-9_-]", "-", word.lower()).strip("-_")[:20]
+        if KEYWORD_RE.fullmatch(word) and word not in keywords:
+            keywords.append(word)
+    ctx["keywords"] = ", ".join(f'"{k}"' for k in keywords[:5])
+    rest = ctx["description"]
+    if prefix and len(rest) > 1 and rest[1].islower():
+        rest = rest[0].lower() + rest[1:]  # "…: self-hosted image captcha", keeping acronyms such as PHP
+    ctx["summary"] = prefix + rest
+    ctx["readme_lead"] = (f"{ctx['lang_name']} port of [`{ctx['upstream_package']}`]({ctx['upstream_url']}): "
+                          if ctx["port"] else "") + rest
+    ctx["crate_description"] = ctx["summary"] + (" Community package, not affiliated with Laravel."
+                                                 if ctx["laravel"] else "")
+    ctx["go_doc_sentence"] = (f"is a Go port of {ctx['upstream_package']}: " if ctx["port"] else
+                              f"is the {ctx['name']} module: ") + rest
+    topics = ["laravel", f"laravel-{ctx['lang']}", ctx["lang"], thing] if ctx["laravel"] else [ctx["lang"], thing]
+    if ctx["port"]:
+        topics.append(re.sub(r"[^a-z0-9-]", "-", ctx["upstream_package"].lower().replace("/", "-")))
+    ctx["topics"] = " ".join(dict.fromkeys(topics))
+
+
 def context(args) -> dict:
     name, lang, kind = args.name, args.lang, args.kind
     laravel = not args.no_laravel
@@ -151,6 +189,7 @@ def context(args) -> dict:
     ctx["go_toolchain"] = latest_go_patch(DEFAULT_GO) if lang == "go" else ""
     ctx.setdefault("regen_command", "conformance/generate.sh")
     ctx.setdefault("regen_output", "conformance/fixtures")
+    findability(ctx, thing)
     ctx["quickstart_rust"] = render(QUICKSTART_RUST, ctx).rstrip("\n")
     ctx["quickstart_go"] = render(QUICKSTART_GO, ctx).rstrip("\n")
     return ctx

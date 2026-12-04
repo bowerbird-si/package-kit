@@ -1,3 +1,4 @@
+import re
 import unittest
 import os
 import shutil
@@ -426,3 +427,21 @@ class ContributorCommitTests(PackageTestCase):
         r = oss_check.Report()
         oss_check.check_commits(root, r, f"{base}..HEAD")
         self.assertEqual(r.errors, [])
+
+
+class FindabilityTests(PackageTestCase):
+    def test_generated_port_is_findable_and_gaps_warn(self):
+        root, cfg = self.package()
+        r = oss_check.Report()
+        oss_check.check_findability(root, cfg, r)
+        self.assertEqual(r.findings, [])
+        manifest = root / "crates/laravel-rust-demo/Cargo.toml"
+        manifest.write_text(re.sub(r"(?m)^keywords = .*$", 'keywords = ["demo"]', manifest.read_text()))
+        replace(root, "kit.toml", "Rust port of mews/captcha: ", "")
+        r = oss_check.Report()
+        oss_check.check_findability(root, config.load(root), r)
+        messages = " ".join(f.message for f in r.findings)
+        self.assertTrue(all(f.warning for f in r.findings))
+        self.assertIn("add `laravel` to keywords", messages)
+        self.assertIn("PHP package's names", messages)
+        self.assertIn("kit.toml description", messages)
