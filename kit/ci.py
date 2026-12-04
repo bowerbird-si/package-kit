@@ -15,6 +15,7 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -34,12 +35,16 @@ class SkipStep(KitError):
     """The check has no work to do in this environment."""
 
 
-def latest_tag(root: Path, prefix: str = "") -> str | None:
+def latest_tag(root: Path, prefix: str = "", *, exclude_version: str | None = None) -> str | None:
     """Highest stable version reachable from HEAD, ignoring tags on other branches."""
     if not git(["rev-parse", "--verify", "HEAD"], root, check=False):
         return None
     tags = git(["tag", "--merged", "HEAD", "--list", f"{prefix}v*", "--sort=-version:refname"], root)
-    return next((tag for tag in tags.splitlines() if STABLE_VERSION.fullmatch(tag[len(prefix) + 1:])), None)
+    for tag in tags.splitlines():
+        version = tag[len(prefix) + 1:]
+        if STABLE_VERSION.fullmatch(version) and version != exclude_version:
+            return tag
+    return None
 
 
 def go_modules(root: Path) -> list[Path]:
@@ -117,12 +122,18 @@ def pinned_tool(name: str) -> str:
     return str(binary)
 
 
-def registry_version(crate: str) -> str | None:
+def registry_version(crate: str, *, exclude_version: str | None = None) -> str | None:
     request = urllib.request.Request(f"https://crates.io/api/v1/crates/{crate}",
                                      headers={"User-Agent": "bowerbird-kit (https://github.com/bowerbird-si/package-kit)"})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
-            version = json.load(response)["crate"]["max_stable_version"]
+            data = json.load(response)
+            version = data["crate"]["max_stable_version"]
+            if version == exclude_version and exclude_version is not None:
+                stable = [row["num"] for row in data["versions"]
+                          if row["num"] != exclude_version and not row["yanked"]
+                          and STABLE_VERSION.fullmatch(row["num"])]
+                version = max(stable, key=lambda v: tuple(map(int, v.split("."))), default=None)
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return None
@@ -151,21 +162,21 @@ def _rust_compare(root: Path, version: str, baseline: list[str]) -> str:
     return max(bumps, key=BUMP_ORDER.__getitem__)
 
 
-def rust_registry_baselines(root: Path) -> dict[str, str]:
+def rust_registry_baselines(root: Path, *, exclude_version: str | None = None) -> dict[str, str]:
     _, members = oss_check.cargo_manifests(root)
     baselines = {}
     for _, manifest in members:
         if oss_check.publishable(manifest):
             name = manifest["package"]["name"]
-            if version := registry_version(name):
+            if version := registry_version(name, exclude_version=exclude_version):
                 baselines[name] = version
     return baselines
 
 
-def _rust_bump(root: Path, tag: str | None) -> str | None:
+def _rust_bump(root: Path, tag: str | None, exclude_version: str | None) -> str | None:
     if tag:
         return _rust_compare(root, tag[1:], ["--workspace", "--baseline-rev", tag])
-    baselines = rust_registry_baselines(root)
+    baselines = rust_registry_baselines(root, exclude_version=exclude_version)
     if not baselines:
         print("first release: no baseline")
         return None
@@ -197,11 +208,11 @@ def _go_tool(tool: str, root: Path, *args: str, capture: bool = False):
                check=not capture, capture=capture)
 
 
-def _go_bump(root: Path) -> str | None:
+def _go_bump(root: Path, exclude_version: str | None = None) -> str | None:
     bumps = []
     for module in go_modules(root):
         prefix = go_tag_prefix(root, module)
-        tag = latest_tag(root, prefix)
+        tag = latest_tag(root, prefix, exclude_version=exclude_version)
         if not tag:
             print(f"{module.relative_to(root)}: first release: no baseline")
             continue
@@ -233,11 +244,14 @@ def _go_bump(root: Path) -> str | None:
     return max(bumps, key=BUMP_ORDER.__getitem__, default=None)
 
 
-def required_bump(root: Path) -> str | None:
+def required_bump(root: Path, *, exclude_version: str | None = None) -> str | None:
     """Return the largest API bump required under the kit's 0.x policy."""
     cfg = config.load(root)
     try:
-        bump = _rust_bump(root, latest_tag(root)) if cfg.language == "rust" else _go_bump(root)
+        if cfg.language == "rust":
+            bump = _rust_bump(root, latest_tag(root, exclude_version=exclude_version), exclude_version)
+        else:
+            bump = _go_bump(root, exclude_version)
     except (OSError, ValueError, KeyError, tarfile.TarError) as error:
         raise KitError(f"semver comparison failed: {error}") from error
     if bump:
@@ -473,9 +487,12 @@ def _steps(root: Path, cfg: config.KitToml) -> dict:
     return steps
 
 
-def main(root: Path, steps: list[str], list_only: bool) -> int:
+def main(root: Path, steps: list[str], list_only: bool, *,
+         release_semver: Callable[[], None] | None = None) -> int:
     cfg = config.load(root)
     available = _steps(root, cfg)
+    if release_semver:
+        available["semver"] = ("Enforce the required release bump", release_semver)
     if unknown := (set(steps) | cfg.skip.keys()) - available.keys():
         raise KitError(f"unknown CI steps for this package: {', '.join(sorted(unknown))}; see kit ci --list")
     if list_only:
@@ -490,7 +507,7 @@ def main(root: Path, steps: list[str], list_only: bool) -> int:
             heading(name)
             state, reason = "PASS", ""
             try:
-                if name in cfg.skip:
+                if name in cfg.skip and not (name == "semver" and release_semver):
                     raise SkipStep(cfg.skip[name])
                 available[name][1]()
             except SkipStep as error:

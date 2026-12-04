@@ -497,6 +497,23 @@ def _workflow_events(lines: list[str]) -> set[str]:
     return set()
 
 
+RELEASE_WORKFLOW = ".github/workflows/release.yml"
+
+
+def rendered_release(language, commit, version, *, pinned=False):
+    from . import new
+    template = new.TEMPLATES / language / (RELEASE_WORKFLOW + ".tmpl")
+    if pinned and commit != kit_commit():
+        relative = template.relative_to(KIT_ROOT).as_posix()
+        result = subprocess.run(["git", "show", f"{commit}:{relative}"], cwd=KIT_ROOT, capture_output=True)
+        if result.returncode:
+            raise KitError("cannot read the release workflow template at the pinned kit commit; use scripts/kit")
+        source = result.stdout.decode()
+    else:
+        source = template.read_text()
+    return new.render(source, {"kit_commit": commit, "kit_version": version})
+
+
 def check_workflows(root: Path, cfg: config.KitToml, r: Report) -> None:
     wf_dir = root / ".github" / "workflows"
     for bot in (".github/renovate.json", "renovate.json", ".renovaterc", ".renovaterc.json",
@@ -507,12 +524,23 @@ def check_workflows(root: Path, cfg: config.KitToml, r: Report) -> None:
     if not wf_dir.is_dir():
         r.error("workflows", ".github/workflows/ci.yml is missing (the thin wrapper around the kit)")
         return
+    if not (root / RELEASE_WORKFLOW).is_file():
+        r.error("workflows", "release.yml is missing; run kit upgrade", RELEASE_WORKFLOW)
     kit_uses = []
+    calls_kit = False
     for wf in sorted(wf_dir.glob("*.y*ml")):
         rel = wf.relative_to(root).as_posix()
         text = wf.read_text()
         lines = text.splitlines()
         events = _workflow_events(lines)
+        if wf.name in {"release.yml", "release.yaml"}:
+            try:
+                expected = rendered_release(cfg.language, cfg.kit_commit, cfg.kit_version, pinned=True)
+            except KitError as error:
+                r.error("pin", str(error), rel)
+            else:
+                if rel != RELEASE_WORKFLOW or wf.is_symlink() or wf.read_bytes() != expected.encode():
+                    r.error("workflows", "release workflow differs from the pinned kit template; run kit upgrade", rel)
         if not re.search(r"""(?m)^(?:permissions|'permissions'|"permissions")\s*:""", text):
             r.error("workflows", "set top-level `permissions:` explicitly", rel)
         if "schedule" in events:
@@ -537,8 +565,9 @@ def check_workflows(root: Path, cfg: config.KitToml, r: Report) -> None:
             elif not (m.group(2) or "").lstrip("#").strip():
                 r.error("workflows", f"add the version as a comment after the SHA of {target}", f"{rel}:{number}")
             if target.startswith("bowerbird-si/package-kit/"):
+                calls_kit = True
                 kit_uses.append((version, f"{rel}:{number}"))
-    if not kit_uses:
+    if not calls_kit:
         r.error("workflows", "no workflow calls the kit (bowerbird-si/package-kit/.github/workflows/package.yml)")
     for version, where in kit_uses:
         if version != cfg.kit_commit:

@@ -10,6 +10,18 @@ All notable changes to the package kit. The format follows
 - `oss-check` runs the docs site's `check-package` at `a8fab6e`: a Go proxy 404 right after a first publish falls
   back to `sum.golang.org` before failing, and renamed framework dependencies count.
 
+### Added
+
+- Manual Rust and Go release workflows with commit and version checks, package dry runs,
+  artifact attestations, immutable tag setup and checksum-checked Rust publishing retries.
+
+### Security
+
+- Upload only verified crate archives from the isolated release job and the first-publish
+  bootstrap command. Claim the verified tag before uploading.
+- Check main branch protection at setup, separate Go builds from release writes and verify
+  the full draft asset list before publishing. Reject drift from the pinned release workflow.
+
 ## [0.1.8] - 2026-12-04
 
 ### Fixed

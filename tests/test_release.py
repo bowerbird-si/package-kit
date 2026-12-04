@@ -53,7 +53,8 @@ class ReleaseTests(GeneratedTestCase):
         before = manifest.read_bytes()
         with patch.object(ci, "required_bump", return_value="patch"), contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(release.main(root, apply=True, target=None), 0)
-        self.assertIn("git tag -a adapter/v0.3.0 -m adapter/v0.3.0", out.getvalue())
+        self.assertIn("adapter/v0.3.0", out.getvalue())
+        self.assertIn("gh workflow run release.yml --ref main -f version=0.3.0", out.getvalue())
         self.assertIn("migration note", out.getvalue())
         self.assertEqual(manifest.read_bytes(), before)
         changelog = (root / "CHANGELOG.md").read_text()

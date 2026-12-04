@@ -1,0 +1,323 @@
+"""Inspect and install the GitHub settings used by the release workflow."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import urllib.error
+import urllib.request
+from urllib.parse import quote
+
+from .util import KitError, run
+
+USER_AGENT = "bowerbird-kit (https://github.com/bowerbird-si/package-kit)"
+BRANCH_POLICY = {"protected_branches": False, "custom_branch_policies": True}
+TAG_PATTERNS = ["refs/tags/v*", "refs/tags/*/v*", "refs/tags/**/v*"]
+TAG_RULESET = {
+    "name": "Immutable release tags",
+    "target": "tag",
+    "enforcement": "active",
+    "bypass_actors": [],
+    "conditions": {"ref_name": {"include": TAG_PATTERNS, "exclude": []}},
+    "rules": [{"type": "update"}, {"type": "deletion"}],
+}
+
+
+CI_CHECK = "kit / kit ci"
+GITHUB_ACTIONS_APP = 15368
+MAIN_RULESET = {
+    "name": "Protected main (package CI)",
+    "target": "branch",
+    "enforcement": "active",
+    "bypass_actors": [],
+    "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+    "rules": [
+        {"type": "non_fast_forward"},
+        {"type": "deletion"},
+        {"type": "required_status_checks", "parameters": {
+            "strict_required_status_checks_policy": False,
+            "required_status_checks": [{"context": CI_CHECK, "integration_id": GITHUB_ACTIONS_APP}],
+        }},
+    ],
+}
+
+
+def request_json(url, *, method="GET", body=None, token=None):
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json", "Cache-Control": "no-cache"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
+                                     method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as reply:
+            return json.load(reply) if reply.status != 204 else None
+    except urllib.error.HTTPError as error:
+        if error.code == 404 and method == "GET":
+            return None
+        raise KitError(f"{method} {url}: HTTP {error.code}") from error
+
+
+def crate_record(name, version=None):
+    path = quote(name, safe="")
+    if version is not None:
+        path += "/" + quote(version, safe="")
+    return request_json(f"https://crates.io/api/v1/crates/{path}")
+
+
+class GitHub:
+    def __init__(self, repo, root, *, public=False):
+        self.repo = repo
+        self.root = root
+        self.token = None if public else (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
+        self.public = public
+
+    def __call__(self, path, *, method="GET", body=None):
+        endpoint = f"repos/{self.repo}" + (f"/{path}" if path else "")
+        if self.token or self.public:
+            return request_json(f"https://api.github.com/{endpoint}", method=method, body=body, token=self.token)
+        command = ["gh", "api", endpoint, "--method", method]
+        if body is not None:
+            reply = subprocess.run([*command, "--input", "-"], cwd=self.root, input=json.dumps(body),
+                                   text=True, capture_output=True)
+        else:
+            reply = run(command, self.root, capture=True, check=False)
+        if reply.returncode:
+            if method == "GET" and "(HTTP 404)" in reply.stderr:
+                return None
+            raise KitError(f"gh api {endpoint}: {reply.stderr.strip()}")
+        return json.loads(reply.stdout) if reply.stdout else None
+
+    def pages(self, path, key=None):
+        separator = "&" if "?" in path else "?"
+        for page in range(1, 101):
+            result = self(f"{path}{separator}per_page=100&page={page}")
+            if result is None:
+                raise KitError(f"GitHub could not list {path}")
+            rows = result[key] if key else result
+            yield from rows
+            if len(rows) < 100:
+                return
+        raise KitError(f"too many GitHub API pages for {path}")
+
+
+ENVIRONMENT = "environments/release"
+POLICIES = f"{ENVIRONMENT}/deployment-branch-policies"
+
+
+def environment_status(api):
+    env = api(ENVIRONMENT)
+    if env is None:
+        return None, None
+    policies = (list(api.pages(POLICIES, "branch_policies"))
+                if env.get("deployment_branch_policy") == BRANCH_POLICY else None)
+    return env, policies
+
+
+def main_only(policies):
+    return policies is not None and [(policy["name"], policy.get("type")) for policy in policies] == [
+        ("main", "branch")]
+
+
+def has_reviewers(env):
+    return any(rule["type"] == "required_reviewers" for rule in env.get("protection_rules", []))
+
+
+def require_environment(api):
+    env, policies = environment_status(api)
+    if not env or not main_only(policies):
+        raise KitError("the release environment must allow only main; run kit release --setup")
+    if has_reviewers(env):
+        raise KitError("the release environment has required reviewers; run kit release --setup")
+
+
+def gh_json(repo, path, method, body):
+    return f"printf '%s' {shlex.quote(json.dumps(body, separators=(',', ':')))} | " + shlex.join(
+        ["gh", "api", "--method", method, f"repos/{repo}/{path}", "--input", "-"])
+
+
+def report_environment(api, apply):
+    env, policies = environment_status(api)
+    if env is None:
+        print("Missing GitHub environment: release.")
+    if policies is None:
+        put = {"deployment_branch_policy": BRANCH_POLICY}
+        if apply and env is None:
+            api(ENVIRONMENT, method="PUT", body=put)
+            policies = []
+        else:
+            print("Set the release environment to selected branches and tags.")
+            print("  " + gh_json(api.repo, ENVIRONMENT, "PUT", put))
+    if not main_only(policies):
+        print("Restrict deployments to the main branch.")
+        for policy in policies or []:
+            if (policy["name"], policy.get("type")) != ("main", "branch"):
+                print(f"  gh api --method DELETE repos/{api.repo}/{POLICIES}/{policy['id']}")
+        if not any((policy["name"], policy.get("type")) == ("main", "branch") for policy in policies or []):
+            body = {"name": "main", "type": "branch"}
+            if apply and policies is not None:
+                api(POLICIES, method="POST", body=body)
+            else:
+                print("  " + gh_json(api.repo, POLICIES, "POST", body))
+    if apply:
+        env, policies = environment_status(api)
+    if env and has_reviewers(env):
+        print("Remove required reviewers from the release environment.")
+        return False
+    if main_only(policies):
+        print("GitHub environment: release allows only main.")
+    return main_only(policies)
+
+
+def report_ruleset(api, apply):
+    found = False
+    for summary in api.pages("rulesets?includes_parents=true"):
+        if (summary["target"], summary["enforcement"]) != ("tag", "active"):
+            continue
+        ruleset = api(f"rulesets/{summary['id']}")
+        if not ruleset or ruleset.get("bypass_actors") != []:
+            continue
+        refs = ruleset.get("conditions", {}).get("ref_name", {})
+        types = {rule["type"] for rule in ruleset["rules"]}
+        if not refs.get("exclude") and (set(TAG_PATTERNS) <= set(refs.get("include", []))
+                                       or "~ALL" in refs.get("include", [])) and {"update", "deletion"} <= types:
+            found = True
+            print("GitHub tag ruleset: release tags are immutable.")
+            break
+    else:
+        print("Missing active release tag ruleset denying updates and deletions without bypass.")
+        if apply:
+            api("rulesets", method="POST", body=TAG_RULESET)
+            found = True
+            print("Created the immutable release tag ruleset.")
+        else:
+            print("  " + gh_json(api.repo, "rulesets", "POST", TAG_RULESET))
+    print("GitHub's built-in Actions token cannot bypass a creation rule. Restricting tag creation to "
+          "automation requires an installed release GitHub App and a separate creation ruleset.")
+    return found
+
+
+def _main_status(api):
+    repository = api("")
+    if not repository or not repository.get("permissions", {}).get("admin"):
+        raise KitError("Repository admin access is required to establish all main bypass settings.")
+    rules = list(api.pages("rules/branches/main"))
+    classic = api("branches/main/protection")
+    reviews = [rule.get("parameters", {}) for rule in rules if rule["type"] == "pull_request"]
+    checks = [check for rule in rules if rule["type"] == "required_status_checks"
+              for check in rule["parameters"]["required_status_checks"]]
+    no_force = any(rule["type"] == "non_fast_forward" for rule in rules)
+    no_delete = any(rule["type"] == "deletion" for rule in rules)
+    bypass = []
+    for identifier in sorted({rule["ruleset_id"] for rule in rules}):
+        rule = api(f"rulesets/{identifier}")
+        if rule is None or rule.get("bypass_actors") is None:
+            raise KitError(f"Cannot establish bypass actors for active main ruleset {identifier}.")
+        bypass.extend(f"ruleset {identifier} {actor['actor_type']} (ID {actor.get('actor_id')}, "
+                      f"{actor.get('bypass_mode')})" for actor in rule["bypass_actors"])
+    if classic is not None:
+        if not classic.get("enforce_admins", {}).get("enabled"):
+            bypass.append("classic branch protection administrator bypass")
+        classic_reviews = classic.get("required_pull_request_reviews")
+        if classic_reviews:
+            reviews.append({
+                "required_approving_review_count": classic_reviews.get("required_approving_review_count", 0),
+                "dismiss_stale_reviews_on_push": classic_reviews.get("dismiss_stale_reviews"),
+                "require_last_push_approval": classic_reviews.get("require_last_push_approval"),
+            })
+            for kind, actors in classic_reviews.get("bypass_pull_request_allowances", {}).items():
+                bypass.extend(f"classic PR bypass ({kind}, ID {actor.get('id')})" for actor in actors)
+        status = classic.get("required_status_checks") or {}
+        checks.extend(dict(check, integration_id=check.get("app_id")) for check in status.get("checks", []))
+        checks.extend({"context": name} for name in status.get("contexts", [])
+                      if not any(check["context"] == name for check in checks))
+        no_force |= classic.get("allow_force_pushes", {}).get("enabled") is False
+        no_delete |= classic.get("allow_deletions", {}).get("enabled") is False
+    return reviews, checks, no_force, no_delete, bypass
+
+
+def report_main(api, apply):
+    def inspect():
+        reviews, checks, no_force, no_delete, bypass = _main_status(api)
+        approvals = max((review.get("required_approving_review_count", 0) for review in reviews), default=0)
+        fresh = any(review.get("dismiss_stale_reviews_on_push") or review.get("require_last_push_approval")
+                    for review in reviews)
+        ci = any(check["context"] == CI_CHECK and check.get("integration_id") == GITHUB_ACTIONS_APP
+                 for check in checks)
+        print(f"main PR required: {bool(reviews)}. Approving reviews: {approvals}. "
+              f"Stale reviews dismissed or last push approval required: {fresh}.")
+        print("main required checks: " + (", ".join(sorted({
+            f"{check['context']} (app {check.get('integration_id')})" for check in checks})) or "none"))
+        print(f"main force pushes blocked: {no_force}. Deletion blocked: {no_delete}.")
+        print("main bypass actors: " + (", ".join(bypass) or "none"))
+        if reviews:
+            print("A required PR rule can block direct fast-forward pushes to main.")
+        return reviews, ci, no_force, no_delete, bypass, bool(reviews and fresh and (approvals or ci))
+
+    reviews, ci, no_force, no_delete, bypass, reviewed = inspect()
+    if not bypass and no_force and no_delete and ((ci and not reviews) or reviewed):
+        return True
+    if bypass or reviews:
+        print("Review the existing main protection settings in GitHub before applying the default.")
+    elif apply:
+        api("rulesets", method="POST", body=MAIN_RULESET)
+        reviews, ci, no_force, no_delete, bypass, _ = inspect()
+        return ci and no_force and no_delete and not bypass and not reviews
+    else:
+        print("  " + gh_json(api.repo, "rulesets", "POST", MAIN_RULESET))
+    return False
+
+
+def report_immutable_releases(api):
+    try:
+        record = api("immutable-releases")
+    except KitError:
+        print("GitHub immutable releases: status unavailable through the API.")
+    else:
+        print("GitHub immutable releases: " + ("enabled." if record and record.get("enabled")
+                                               else "disabled or unavailable."))
+
+
+def first_publish(crates):
+    print("First publish requires a crates.io API token: " + ", ".join(crates))
+    print("  Dispatch the release from main. The workflow claims the verified tag before uploading.")
+    print("  Create a short-lived publish-new token scoped to the new crate names and save it in a mode-0600 file.")
+    print("  scripts/kit release bootstrap --version X.Y.Z --run-id RUN_ID --token-file PATH")
+    print("  See https://crates.io/docs/trusted-publishing")
+
+
+def after_bootstrap(repo, crates):
+    if crates:
+        print("Configure each new crate's trusted publisher: " + ", ".join(crates))
+    else:
+        print("Confirm the trusted publisher of every crate bootstrapped for this release.")
+    print(f"  Repository: {repo}. Workflow: release.yml. Environment: release.")
+    print("  Enable Trusted Publishing Only, revoke the bootstrap token and re-run the failed upload job.")
+
+
+def setup(root, repo, crates, apply):
+    api = GitHub(repo, root)
+    environment_ok = report_environment(api, apply)
+    ruleset_ok = report_ruleset(api, apply)
+    try:
+        main_ok = report_main(api, apply)
+    except KitError as error:
+        print(f"GitHub main protection could not be established: {error}")
+        main_ok = False
+    report_immutable_releases(api)
+    missing = []
+    for name in crates:
+        if crate_record(name) is None:
+            missing.append(name)
+        else:
+            print(f"{name}: confirm the trusted publisher for {repo}, release.yml, environment release "
+                  "(the public crates.io API does not expose this configuration).")
+    if missing:
+        first_publish(missing)
+    complete = environment_ok and ruleset_ok and main_ok
+    if not complete:
+        print("Release setup incomplete.")
+    return int(not complete)

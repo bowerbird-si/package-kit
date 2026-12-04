@@ -220,6 +220,8 @@ The `release-package` skill has the steps; versioning rules are in [15](#15-vers
   a submodule's tag carries its path (`adapter/v0.3.0`). For major version N ≥ 2 the module path and
   imports end in `/vN`. Before tagging, build a clean consumer against the candidate; after pushing the
   tags, build it again against each tagged module with no local replacements.
+  Anyone with write access to a Go package repository can publish a module version by
+  creating a tag. Grant write access only to people trusted to release.
 - Release artifacts carry **GitHub artifact attestations** (build provenance). The GitHub release notes
   come from the changelog, migration notes included.
 - Released tags never move.
@@ -262,6 +264,7 @@ The `release-package` skill has the steps; versioning rules are in [15](#15-vers
 - Workflows pin every action by full commit SHA with a version comment, set `permissions` explicitly,
   never use `secrets: inherit` or `pull_request_target`, and use no secrets in pull request workflows.
   Enforced by `oss-check`.
+- The pinned kit owns `release.yml`. `kit upgrade` renders it and `oss-check` rejects local edits.
 - Runners: GitHub-hosted `ubuntu-24.04`.
 
 ## 15. Versioning and breaking changes

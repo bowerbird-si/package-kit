@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-import shlex
 import tomllib
 from collections import defaultdict
 from pathlib import Path
@@ -207,7 +206,13 @@ def _update_manifest(contents: str, edits: dict[tuple[str, ...], tuple], version
     spans, inline_ends, assignments = _manifest_spans(contents)
     replacements = []
     quoted = f'"{version}"'
+    parsed = tomllib.loads(contents)
     for field, where in edits.items():
+        value = parsed
+        for key in field:
+            value = value.get(key, {})
+        if value == version:
+            continue
         if field in spans:
             start, end = spans[field]
             replacements.append((start, end, quoted))
@@ -374,11 +379,9 @@ def _release(root: Path, apply: bool, target: str | None) -> int:
                          if not oss_check.go_module(module).strip('"').endswith(f"/v{major}")]
             if incorrect:
                 print(f"  Update module paths and imports to /v{major} before tagging.")
-    print("\nAfter merge, run these on the release commit")
-    tag_prefixes = dict.fromkeys(prefixes) if modules else ("",)
-    for prefix in tag_prefixes:
-        release_tag = shlex.quote(f"{prefix}v{proposed}")
-        print(f"  git tag -a {release_tag} -m {release_tag}")
+    print(f"\nOpen a pull request titled chore(release): v{proposed} and fast-forward it after CI passes.")
+    print("After merge and release environment setup, dispatch on main:")
+    print(f"  gh workflow run release.yml --ref main -f version={proposed}")
     if apply:
         _write_release(root, updates, changelog, contents)
         print("\nApplied the release plan.")

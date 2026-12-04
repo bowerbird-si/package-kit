@@ -10,7 +10,7 @@ import tomllib
 from argparse import Namespace
 from pathlib import Path
 
-from . import config, new, skills
+from . import config, new, oss_check, skills
 from .util import KIT_ROOT, KitError, git, kit_commit, kit_version
 
 WORKFLOW = ".github/workflows/ci.yml"
@@ -46,6 +46,28 @@ def migrate_kit_toml(root: Path) -> list[str]:
     if changes:
         path.write_text(text)
     return changes
+
+
+KIT_LINK_RE = re.compile(r"(https://github\.com/bowerbird-si/package-kit/blob/)[0-9a-f]{40}/")
+
+
+def repin_links(root: Path, commit: str) -> list[str]:
+    """Point every SHA-pinned link to the kit (STANDARDS.md, CONTRIBUTING.md, …) at the new kit commit.
+
+    Only the package's own Markdown files at the root and in docs/ and .github/; vendored skills are replaced
+    whole by skills.vendor.
+    """
+    changed = []
+    candidates = [*root.glob("*.md"), *root.glob("docs/*.md"), *root.glob(".github/**/*.md")]
+    for path in sorted(set(candidates)):
+        if path.is_symlink() or not path.is_file():
+            continue
+        text = path.read_text()
+        new = KIT_LINK_RE.sub(lambda m: f"{m.group(1)}{commit}/", text)
+        if new != text:
+            path.write_text(new)
+            changed.append(path.relative_to(root).as_posix())
+    return changed
 
 
 def _attribution_off(root: Path) -> None:
@@ -135,6 +157,8 @@ def _upgrade(root: Path) -> int:
     wrapper, count = WORKFLOW_PIN.subn(lambda m: f"{m['uses']}{commit} # kit-v{version}", workflow.read_text())
     if count != 1:
         raise KitError(f"{WORKFLOW} must contain one call to the kit's reusable workflow")
+    release = root / oss_check.RELEASE_WORKFLOW
+    release_wrapper = oss_check.rendered_release(cfg.language, commit, version)
     link = root / SKILLS_LINK
     if link.exists() and not link.is_symlink():
         raise KitError(f"move {SKILLS_LINK} before upgrading so the kit can install its symlink")
@@ -142,6 +166,9 @@ def _upgrade(root: Path) -> int:
     removed = sorted(_old_skills(cfg.kit_commit) - set(skills.kit_skills()))
     config.set_pin(cfg.path, version, commit)
     workflow.write_text(wrapper)
+    if release.is_symlink():
+        release.unlink()
+    release.write_text(release_wrapper)
     skills.vendor(root, remove=removed)
     _write_template(root, "scripts/kit", {})
     _write_template(root, "CLAUDE.md", {})
@@ -149,6 +176,9 @@ def _upgrade(root: Path) -> int:
     _attribution_off(root)
     for change in migrate_kit_toml(root):
         print(f"kit.toml: {change}")
+    repinned = repin_links(root, commit)
+    if repinned:
+        print("Re-pinned kit links in: " + ", ".join(repinned))
     added = []
     for rel in UPGRADE_ADDS:  # kit-owned files a newer kit introduced: added when missing, never overwritten
         if not _exists(root / rel):
@@ -212,6 +242,7 @@ def _adopt(root: Path, args) -> int:
         print(f"! {ctx['regen_command']} doesn't exist: set [regenerate] command in parity.toml to the "
               "command that regenerates your fixtures")
     files = [(rel, "common") for rel in ADOPT_FILES]
+    files.append((oss_check.RELEASE_WORKFLOW, args.lang))
     if args.lang == "rust":
         files += [("deny.toml", "rust"), ("clippy.toml", "rust")]
     if not _exists(root / "docs" / "index.md"):

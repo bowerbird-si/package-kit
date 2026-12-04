@@ -1,0 +1,94 @@
+{
+  "sample-core": {
+    "name": "sample-core",
+    "vers": "0.1.0",
+    "deps": [],
+    "features": {
+      "feature-a": []
+    },
+    "badges": {},
+    "readme": "Release package.\n",
+    "readme_file": "README.md",
+    "license_file": "LICENSE",
+    "description": "Fixture",
+    "documentation": "https://docs.example.test",
+    "homepage": "https://home.example.test",
+    "repository": "https://source.example.test",
+    "license": "MIT",
+    "links": null,
+    "rust_version": "1.99",
+    "authors": [
+      "Bowerbird SI"
+    ],
+    "keywords": [
+      "example"
+    ],
+    "categories": [
+      "development-tools"
+    ]
+  },
+  "sample-adapter": {
+    "name": "sample-adapter",
+    "vers": "0.1.0",
+    "deps": [
+      {
+        "name": "sample-core",
+        "version_req": "^0.1.0",
+        "features": [
+          "feature-a"
+        ],
+        "optional": true,
+        "target": null,
+        "kind": "normal",
+        "default_features": false,
+        "explicit_name_in_toml": "renamed"
+      },
+      {
+        "name": "example-dev",
+        "version_req": "^1",
+        "features": [],
+        "optional": false,
+        "target": null,
+        "kind": "dev",
+        "default_features": true
+      },
+      {
+        "name": "example-build",
+        "version_req": ">=1.2, <2",
+        "features": [],
+        "optional": false,
+        "target": "cfg(all(unix, target_arch = \"x86_64\"))",
+        "kind": "build",
+        "default_features": true
+      }
+    ],
+    "features": {
+      "default": [
+        "dep:renamed"
+      ],
+      "extra": [
+        "renamed?/feature-a"
+      ]
+    },
+    "badges": {},
+    "readme": "Adapter example. π\n",
+    "readme_file": "README.md",
+    "license_file": "LICENSE",
+    "description": "Fixture",
+    "documentation": "https://docs.example.test",
+    "homepage": "https://home.example.test",
+    "repository": "https://source.example.test",
+    "license": "MIT",
+    "links": null,
+    "rust_version": "1.99",
+    "authors": [
+      "Bowerbird SI"
+    ],
+    "keywords": [
+      "example"
+    ],
+    "categories": [
+      "development-tools"
+    ]
+  }
+}

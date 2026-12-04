@@ -5,7 +5,7 @@ import os
 from argparse import Namespace
 from unittest.mock import patch
 
-from kit import config, skills, upgrade
+from kit import config, oss_check, skills, upgrade
 from kit.util import KitError, git
 from test_ci import GeneratedTestCase
 
@@ -30,6 +30,8 @@ class UpgradeTests(GeneratedTestCase):
         self.commit(fake_kit, "chore: publish kit skill")
         old_sha = git(["rev-parse", "HEAD"], fake_kit)
         config.set_pin(old_cfg.path, "0.1.0", old_sha)
+        release = root / oss_check.RELEASE_WORKFLOW
+        release.write_text("package-specific drift\n")
         workflow = root / upgrade.WORKFLOW
         workflow.write_text(workflow.read_text().replace(old_cfg.kit_commit, old_sha))
         old_skill.unlink()
@@ -48,6 +50,7 @@ class UpgradeTests(GeneratedTestCase):
         cfg = config.load(root)
         self.assertEqual((cfg.kit_version, cfg.kit_commit), ("0.2.0", sha))
         self.assertIn(f"@{sha} # kit-v0.2.0", workflow.read_text())
+        self.assertEqual(release.read_text(), oss_check.rendered_release("go", sha, "0.2.0"))
         self.assertEqual(vendored.read_bytes(), (skills.SKILLS / vendored.parent.name / "SKILL.md").read_bytes())
         self.assertFalse(previous.exists())
         self.assertTrue(custom.is_dir())
@@ -76,6 +79,7 @@ class UpgradeTests(GeneratedTestCase):
         self.assertEqual(security.read_text(), "Existing policy.\n")
         self.assertTrue(config.load(root).is_port)
         self.assertTrue((root / "parity.toml").is_file())
+        self.assertTrue((root / oss_check.RELEASE_WORKFLOW).is_file())
         self.assertTrue((root / ".claude/skills").is_symlink())
 
 
@@ -112,3 +116,17 @@ class MigrateTests(unittest.TestCase):
             self.assertNotIn("parity_badge", text)
             self.assertIn("scorecard_badge = false", text)
             self.assertEqual(upgrade.migrate_kit_toml(root), [])
+
+
+class RepinTests(unittest.TestCase):
+    def test_kit_links_follow_the_new_commit(self):
+        import tempfile
+        from pathlib import Path
+        from kit import upgrade
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, new = "a" * 40, "b" * 40
+            (root / "CONTRIBUTING.md").write_text(f"[s](https://github.com/bowerbird-si/package-kit/blob/{old}/STANDARDS.md)\n")
+            (root / "README.md").write_text("no links\n")
+            self.assertEqual(upgrade.repin_links(root, new), ["CONTRIBUTING.md"])
+            self.assertIn(new, (root / "CONTRIBUTING.md").read_text())

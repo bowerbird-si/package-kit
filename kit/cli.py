@@ -7,6 +7,10 @@
     kit parity regenerate|check|sync|badge     the PHP parity contract (ports)
     kit upgrade [--adopt --lang L --kind K]    move the package to this kit's commit
     kit release [--apply] [--version X.Y.Z]    prepare a release: version, changelog, tag plan
+    kit release --setup [--apply]             check or create release protection settings
+    kit release verify --version X.Y.Z        check a committed release candidate
+    kit release bootstrap --version X.Y.Z --token-file PATH
+                                               upload verified first-publish Rust artifacts
     kit stats                                  the facts the docs site shows, as JSON
     kit bench                                  run the benchmarks and record their method
     kit social                                 the social preview image
@@ -27,6 +31,8 @@ from .util import KitError, kit_version
 
 def _root(args) -> Path:
     root = Path(args.root).resolve()
+    if args.command == "release" and args.release_action == "publish" and args.stage in {"registry-check", "registry"}:
+        return root
     if not (root / "kit.toml").is_file() and args.command not in {"new", "upgrade", "fleet", "names"}:
         raise KitError(f"{root} has no kit.toml; run this in a package's root, or pass --root")
     return root
@@ -77,7 +83,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fixtures-from", help="--adopt, ports that share another port's fixtures")
 
     p = sub.add_parser("release", help="prepare a release")
-    p.add_argument("--apply", action="store_true", help="write the version and changelog")
+    p.add_argument("release_action", nargs="?", choices=["verify", "publish", "bootstrap"])
+    p.add_argument("--setup", action="store_true", help="check the GitHub environment, main and tag rules, and registry")
+    p.add_argument("--apply", action="store_true", help="apply the release plan or create missing GitHub settings")
+    p.add_argument("--artifacts", type=Path, help="directory for verified release archives")
+    p.add_argument("--commit", help=argparse.SUPPRESS)
+    p.add_argument("--digest", help=argparse.SUPPRESS)
+    p.add_argument("--stage", choices=["tag", "registry-check", "registry", "consumer", "archive", "release"], default="release", help=argparse.SUPPRESS)
+    p.add_argument("--run-id", help="GitHub release run ID for bootstrap")
+    p.add_argument("--token-file", type=Path, help="mode-0600 crates.io bootstrap token file")
     p.add_argument("--version", dest="target", help="the version to release (default: proposed)")
 
     sub.add_parser("stats", help="the facts the docs site shows, as JSON")
@@ -170,7 +184,9 @@ def dispatch(args) -> int:
             print(f"✓ parity.toml is valid; the matrix supports level {p.computed_level()!r}")
         return 0
     if cmd == "release":
-        from . import release
+        from . import release, release_workflow
+        if args.setup or args.release_action:
+            return release_workflow.main(root, args)
         return release.main(root, apply=args.apply, target=args.target)
     if cmd == "stats":
         import json

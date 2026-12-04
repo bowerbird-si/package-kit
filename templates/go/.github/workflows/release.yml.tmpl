@@ -1,0 +1,161 @@
+# Managed by kit upgrade. Dispatch from main after the release PR is merged and green.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable version in X.Y.Z form
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  KIT_SHA: {{kit_commit}} # kit-v{{kit_version}}
+  VERSION: ${{ inputs.version }}
+
+concurrency:
+  group: release
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.verify.outputs.commit }}
+    steps:
+      - name: Check out the package
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: package
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the pinned kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowerbird-si/package-kit
+          ref: ${{ env.KIT_SHA }}
+          path: kit
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: package/go.mod
+          cache: false
+      - name: Verify the release
+        id: verify
+        run: |
+          python3 -I kit/bin/kit --root package release verify --version "$VERSION"
+
+  tag:
+    needs: verify
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
+    steps:
+      - name: Check out the package
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          path: package
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check out the pinned kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowerbird-si/package-kit
+          ref: ${{ env.KIT_SHA }}
+          path: kit
+          persist-credentials: false
+      - name: Claim and verify the release tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage tag \
+            --commit "$VERIFIED_COMMIT"
+
+  consumer:
+    needs: [verify, tag]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
+    steps:
+      - name: Check out the package
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          path: package
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check out the pinned kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowerbird-si/package-kit
+          ref: ${{ env.KIT_SHA }}
+          path: kit
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: package/go.mod
+          cache: false
+      - name: Build a clean consumer against the public Go proxy
+        run: |
+          python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage consumer \
+            --commit "$VERIFIED_COMMIT"
+
+  finalize:
+    needs: [verify, consumer]
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    env:
+      VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
+    steps:
+      - name: Check out the package
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          path: package
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check out the pinned kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowerbird-si/package-kit
+          ref: ${{ env.KIT_SHA }}
+          path: kit
+          persist-credentials: false
+      - name: Archive the checked dispatch commit
+        id: archive
+        run: |
+          python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage archive \
+            --commit "$VERIFIED_COMMIT" --artifacts "$RUNNER_TEMP/release-artifacts"
+      - name: Attest the release artifacts
+        uses: actions/attest-build-provenance@e4d4f7c39adfa4c260fb5c147f0622000aa14b99 # v4.0.0
+        with:
+          subject-path: ${{ runner.temp }}/release-artifacts/source-v${{ inputs.version }}.tar.gz
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_DIGEST: ${{ steps.archive.outputs.digest }}
+        run: |
+          python3 -I kit/bin/kit --root package release publish --version "$VERSION" \
+            --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts"
