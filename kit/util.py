@@ -73,12 +73,12 @@ def end_heading() -> None:
 
 
 def run(cmd: list[str] | str, cwd: Path, env: dict[str, str] | None = None, check: bool = True,
-        capture: bool = False, *, inherit_env: bool = True) -> subprocess.CompletedProcess:
+        capture: bool = False, *, inherit_env: bool = True, timeout: float | None = None) -> subprocess.CompletedProcess:
     shown = cmd if isinstance(cmd, str) else shlex.join(cmd)
     print(f"$ {shown}", flush=True)
     full_env = {**(os.environ if inherit_env else {}), **(env or {})}
     result = subprocess.run(cmd, cwd=cwd, env=full_env, shell=isinstance(cmd, str), text=True,
-                            capture_output=capture)
+                            capture_output=capture, timeout=timeout)
     if check and result.returncode != 0:
         if capture:
             sys.stdout.write(result.stdout)

@@ -9,6 +9,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -434,6 +435,8 @@ def _find_github_release(api, tag):
 def _release_assets(api, tag, record, notes, artifacts):
     if record.get("tag_name") != tag:
         raise KitError(f"GitHub release {tag} has a different tag; review it before resuming")
+    if record.get("prerelease") is not False:
+        raise KitError(f"GitHub release {tag} is not a stable release; review it before resuming")
     if (record.get("body") or "").strip() != notes:
         raise KitError(f"GitHub release {tag} has different notes; review it before resuming")
     expected = {path.name: f"sha256:{_sha(path)}" for path in artifacts}
@@ -464,27 +467,35 @@ RECOVERY_PROVENANCE = "https://github.com/bowerbird-si/package-kit/attestations/
 MAIN_REF = "refs/heads/main"
 
 
-def _verified_provenance(api, path, digest, predicate_type, *, commit=None):
-    endpoint = f"attestations/sha256:{digest}?predicate_type={quote(predicate_type, safe='')}"
-    with tempfile.TemporaryDirectory() as temp:
-        bundle_file = Path(temp) / "bundles.jsonl"
-        with bundle_file.open("w") as out:
-            for record in api.pages(endpoint, "attestations"):
-                bundle = record.get("bundle")
-                if isinstance(bundle, dict) and bundle:
-                    print(json.dumps(bundle), file=out)
-        if not bundle_file.stat().st_size:
+def _verified_provenance(api, path, bundle_file, predicate_type, *, commit=None):
+    identity = f"https://github.com/{api.repo}/{oss_check.RELEASE_WORKFLOW}@{MAIN_REF}"
+    command = ["gh", "attestation", "verify", str(path.resolve()), "--hostname", "github.com",
+               "--bundle", str(bundle_file), "--repo", api.repo, "--cert-identity", identity,
+               "--source-ref", MAIN_REF, "--predicate-type", predicate_type, "--format", "json"]
+    if commit is not None:
+        command.extend(["--source-digest", commit, "--signer-digest", commit])
+    # The API client may have a write token. gh receives only the bundles and no credentials.
+    temp = str(bundle_file.parent)
+    env = dict(_child_env(), GH_CONFIG_DIR=temp, XDG_CACHE_HOME=temp, GH_PROMPT_DISABLED="1")
+    try:
+        result = run(command, KIT_ROOT, env=env, inherit_env=False, check=False, capture=True, timeout=120)
+    except subprocess.TimeoutExpired as error:
+        raise KitError("gh attestation verify timed out after 120 seconds") from error
+    except OSError as error:
+        raise KitError(f"could not run gh attestation verify: {error.strerror or error}") from error
+    if result.returncode:
+        # gh filters the local bundles by predicate and reports an error if none match.
+        if (result.returncode == 1 and result.stderr.rstrip().endswith(
+                f"Error: no attestations found with predicate type: {predicate_type}")):
             return []
-        identity = f"https://github.com/{api.repo}/{oss_check.RELEASE_WORKFLOW}@{MAIN_REF}"
-        command = ["gh", "attestation", "verify", str(path.resolve()), "--hostname", "github.com",
-                   "--bundle", str(bundle_file), "--repo", api.repo, "--cert-identity", identity,
-                   "--source-ref", MAIN_REF, "--predicate-type", predicate_type, "--format", "json"]
-        if commit is not None:
-            command.extend(["--source-digest", commit, "--signer-digest", commit])
-        # The API client may have a write token. gh receives only the bundles and no credentials.
-        env = dict(_child_env(), GH_CONFIG_DIR=temp, XDG_CACHE_HOME=temp, GH_PROMPT_DISABLED="1")
-        result = run(command, KIT_ROOT, env=env, inherit_env=False, check=False, capture=True)
-        return json.loads(result.stdout) if result.returncode == 0 else []
+        raise KitError(f"gh attestation verify exited with status {result.returncode}")
+    try:
+        verified = json.loads(result.stdout)
+    except ValueError as error:
+        raise KitError("gh attestation verify returned invalid JSON") from error
+    if not isinstance(verified, list):
+        raise KitError("gh attestation verify returned an unexpected result")
+    return verified
 
 
 def _matches_release_provenance(result, root, tag, receipt, binding):
@@ -514,14 +525,33 @@ def _matches_release_provenance(result, root, tag, receipt, binding):
 
 def _require_attestations(api, root, tag, artifacts, receipt, binding):
     for path in artifacts:
-        digest = _sha(path)
-        for predicate_type, commit in ((SLSA_PROVENANCE, receipt["commit"]), (RECOVERY_PROVENANCE, None)):
-            verified = _verified_provenance(api, path, digest, predicate_type, commit=commit)
-            if any(_matches_release_provenance(result, root, tag, receipt, binding) for result in verified):
-                break
-        else:
-            raise KitError(f"published GitHub release {tag} is missing an attestation for {path.name} "
-                           f"(sha256:{digest}); review it before recovering")
+        digest = f"sha256:{_sha(path)}"
+        with tempfile.TemporaryDirectory() as temp:
+            bundle_file = Path(temp) / "bundles.jsonl"
+            with bundle_file.open("w") as out:
+                for record in api.pages(f"attestations/{digest}", "attestations", allow_missing_first_page=True):
+                    bundle = record.get("bundle")
+                    if isinstance(bundle, dict) and bundle:
+                        print(json.dumps(bundle), file=out)
+            failures = []
+            matched = False
+            if bundle_file.stat().st_size:
+                for predicate_type, commit in ((SLSA_PROVENANCE, receipt["commit"]), (RECOVERY_PROVENANCE, None)):
+                    try:
+                        verified = _verified_provenance(api, path, bundle_file, predicate_type, commit=commit)
+                    except KitError as error:
+                        failures.append(str(error))
+                        continue
+                    if any(_matches_release_provenance(result, root, tag, receipt, binding) for result in verified):
+                        matched = True
+                        break
+            if matched:
+                continue
+            if failures:
+                detail = "; ".join(dict.fromkeys(failures))
+                raise KitError(f"could not verify release provenance for {path.name} ({digest}): {detail}")
+            raise KitError(f"published GitHub release {tag} is missing a matching attestation for {path.name} "
+                           f"({digest}); review it before recovering")
 
 
 def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=None, receipt=None):
@@ -973,8 +1003,9 @@ def recover(root, version):
             for candidate in tags:
                 _tag_receipt(candidate, _require_tag(public, candidate, head), binding)
             retry = go_proxy.Retry()
-            for path in tags.values():
-                go_proxy.require_version(path, f"v{version}", retry)
+            for candidate, path in tags.items():
+                go_proxy.require_version(path, f"v{version}", retry, root=root, repo=repo,
+                                         tag=candidate, commit=head, env=_child_env())
             assets = []
 
         if record := _check_recovery_release(api, tag):

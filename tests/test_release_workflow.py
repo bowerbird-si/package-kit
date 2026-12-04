@@ -14,7 +14,6 @@ import zipfile
 from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import quote
 
 from kit import ci, cli, config, go_proxy, new, oss_check, release_setup, util, release_workflow as workflow
 from kit.util import KitError, git
@@ -523,8 +522,9 @@ class WorkflowTests(GeneratedTestCase):
                 return records[-1].copy()
             return responses.get(path)
 
-        def pages(path, key=None):
+        def pages(path, key=None, *, allow_missing_first_page=False):
             if key == "attestations":
+                self.assertTrue(allow_missing_first_page)
                 return iter(responses.get(path, []))
             return iter({
                 ("actions/runs/123/attempts/2/jobs", "jobs"): jobs,
@@ -623,7 +623,7 @@ class WorkflowTests(GeneratedTestCase):
     def test_recovery_checks_existing_release_assets_and_drafts(self):
         fixture = self._recovery_fixture()
         archive = fixture.archive
-        record = {"id": 7, "tag_name": "v0.1.0", "body": fixture.notes, "draft": False}
+        record = {"id": 7, "tag_name": "v0.1.0", "body": fixture.notes, "draft": False, "prerelease": False}
         fixture.records.append(record)
         asset = {"name": archive.path.name, "digest": f"sha256:{archive.checksum}", "state": "uploaded"}
         fixture.assets.append(asset)
@@ -642,6 +642,7 @@ class WorkflowTests(GeneratedTestCase):
                 return run(command, cwd, **kwargs)
             self.assertEqual(command[1:3], ["attestation", "verify"])
             self.assertFalse(kwargs["inherit_env"])
+            self.assertEqual(kwargs["timeout"], 120)
             self.assertTrue({"GH_TOKEN", "GITHUB_TOKEN", "KIT_GITHUB_READ_TOKEN",
                              "ACTIONS_ID_TOKEN_REQUEST_TOKEN"}.isdisjoint(kwargs["env"]))
             flags = dict(zip(command[4::2], command[5::2]))
@@ -663,7 +664,9 @@ class WorkflowTests(GeneratedTestCase):
                         and cert["sourceRepositoryDigest"] == flags.get("--source-digest",
                                                                         cert["sourceRepositoryDigest"])):
                     verified.append({"verificationResult": result})
-            return subprocess.CompletedProcess(command, 0 if verified else 1, json.dumps(verified), "")
+            error = f"Error: no attestations found with predicate type: {flags['--predicate-type']}"
+            return subprocess.CompletedProcess(command, 0 if verified else 1, json.dumps(verified),
+                                               "" if verified else error)
 
         def bundle(kind, *, ref=main_ref, signer=fixture.dispatch, source=fixture.commit,
                    verification=None, claimed_signer=None, identity=identity):
@@ -690,39 +693,42 @@ class WorkflowTests(GeneratedTestCase):
                               "subject": [{"digest": {"sha256": archive.checksum}}]},
             }}}
 
-        def set_attestations(kind, *rows):
-            fixture.responses[f"{endpoint}?predicate_type={quote(kind, safe='')}"] = rows
-
         with fake_registry([archive], indexed=[archive.name]) as (registry, _, _), \
              patch.object(workflow.crate_upload, "Registry", return_value=registry), \
              patch.object(workflow, "run", side_effect=verify), \
              patch.dict(os.environ, GH_TOKEN="test-write-token", ACTIONS_ID_TOKEN_REQUEST_TOKEN="test-oidc-token"):
-            for name, kind, candidate in (
-                ("no bundles", slsa, None),
-                ("SBOM only", slsa, bundle(sbom, signer=fixture.commit)),
-                ("empty bundle", slsa, {"bundle": {}}),
-                ("wrong source ref", slsa, bundle(slsa, ref="refs/heads/other", signer=fixture.commit)),
-                ("wrong certified source commit", slsa, bundle(slsa)),
-                ("wrong SLSA source commit", slsa, bundle(slsa, signer=fixture.commit, source=fixture.dispatch)),
-                ("wrong signer ref", recovery, bundle(recovery, identity=identity.replace("/main", "/other"))),
-                ("wrong recovery source commit", recovery, bundle(recovery, source=fixture.dispatch)),
-                ("wrong claimed signer", recovery, bundle(recovery, claimed_signer=fixture.commit)),
-                ("signer outside known history", recovery, bundle(recovery, signer="f" * 40)),
-                ("wrong receipt", recovery, bundle(recovery, verification={
+            for name, candidate in (
+                ("no bundles", None),
+                ("SBOM only", bundle(sbom, signer=fixture.commit)),
+                ("empty bundle", {"bundle": {}}),
+                ("wrong source ref", bundle(slsa, ref="refs/heads/other", signer=fixture.commit)),
+                ("wrong certified source commit", bundle(slsa)),
+                ("wrong SLSA source commit", bundle(slsa, signer=fixture.commit, source=fixture.dispatch)),
+                ("wrong signer ref", bundle(recovery, identity=identity.replace("/main", "/other"))),
+                ("wrong recovery source commit", bundle(recovery, source=fixture.dispatch)),
+                ("wrong claimed signer", bundle(recovery, claimed_signer=fixture.commit)),
+                ("signer outside known history", bundle(recovery, signer="f" * 40)),
+                ("wrong receipt", bundle(recovery, verification={
                     "run_id": "123", "run_attempt": "2", "receipt": {"artifact_id": "7", "sha256": receipt_digest},
                 })),
             ):
-                set_attestations(kind, *([candidate] if candidate else []))
-                with self.subTest(name=name), self.assertRaisesRegex(KitError, "missing an attestation"):
+                fixture.responses[endpoint] = [candidate] if candidate else []
+                with self.subTest(name=name), self.assertRaisesRegex(KitError, "missing a matching attestation"):
                     workflow.recover(fixture.root, "0.1.0")
-                set_attestations(kind)
-            for kind, candidate in ((slsa, bundle(slsa, signer=fixture.commit)), (recovery, bundle(recovery))):
-                set_attestations(kind, candidate)
-                with self.subTest(kind=kind), contextlib.redirect_stdout(io.StringIO()) as out:
+            for candidate in (bundle(slsa, signer=fixture.commit), bundle(recovery), bundle(recovery)):
+                fixture.responses[endpoint] = [candidate]
+                fixture.api.pages.reset_mock()
+                with contextlib.redirect_stdout(io.StringIO()) as out:
                     workflow.recover(fixture.root, "0.1.0")
                 self.assertIn("Nothing to do", out.getvalue())
                 self.assertEqual(fixture.output(), {"finalize": "false"})
-                set_attestations(kind)
+                self.assertEqual([call.args[0] for call in fixture.api.pages.call_args_list
+                                  if call.args[0].startswith("attestations/")], [endpoint])
+
+            record["prerelease"] = True
+            with self.assertRaisesRegex(KitError, "not a stable release"):
+                workflow.recover(fixture.root, "0.1.0")
+            record["prerelease"] = False
             self.assertEqual(fixture.api.writes, [])
             asset["digest"] = "sha256:" + "0" * 64
             with self.assertRaisesRegex(KitError, "incomplete or different asset"):
@@ -730,6 +736,25 @@ class WorkflowTests(GeneratedTestCase):
             record["draft"] = True
             with self.assertRaisesRegex(KitError, "is a draft"):
                 workflow.recover(fixture.root, "0.1.0")
+
+    def test_recovery_reports_attestation_verifier_timeout_and_tool_failure(self):
+        path = self.scratch / "asset"
+        path.write_bytes(b"asset")
+        api = FakeGitHub()
+        verification_errors = [
+            (subprocess.TimeoutExpired("gh", 120), "timed out after 120 seconds"),
+            (FileNotFoundError("gh"), "could not run gh"),
+            (subprocess.CompletedProcess(["gh"], 1, "", "error creating Sigstore verifier"),
+             "exited with status 1"),
+        ]
+        for result, message in verification_errors:
+            with self.subTest(message=message), \
+                 patch.object(api, "pages", return_value=[{"bundle": {"mediaType": "bundle"}}]), \
+                 patch.object(workflow, "run", side_effect=[result, result]) as command, \
+                 self.assertRaisesRegex(KitError, f"could not verify release provenance for asset .*{message}"):
+                workflow._require_attestations(api, self.scratch, "v0.1.0", [path], {"commit": "a" * 40}, ())
+            self.assertEqual(command.call_count, 2)
+            self.assertTrue(all(call.kwargs["timeout"] == 120 for call in command.call_args_list))
 
     def test_recovery_finalize_uses_original_bundle_and_checks_dispatched_main(self):
         fixture = self._recovery_fixture()
@@ -782,13 +807,20 @@ class WorkflowTests(GeneratedTestCase):
                         workflow.package_stage(fixture.root, args)
             self.assertEqual(puts, [])
 
+    def _go_proxy_info(self, fixture, url, *, commit=None):
+        tag = "adapter/v0.1.0" if "/adapter/" in url else "v0.1.0"
+        return io.BytesIO(json.dumps({
+            "Version": "v0.1.0", "Origin": {"VCS": "git", "URL": f"https://github.com/{fixture.api.repo}",
+                                            "Ref": f"refs/tags/{tag}", "Hash": commit or fixture.commit},
+        }).encode())
+
     def test_recovery_checks_all_go_module_versions_and_tags(self):
         fixture = self._recovery_fixture("go")
         calls = []
 
         def proxy(url, *, timeout):
             calls.append(url)
-            return io.BytesIO(b'{"Version":"v0.1.0"}')
+            return self._go_proxy_info(fixture, url)
 
         with patch.object(go_proxy.urllib.request, "urlopen", side_effect=proxy):
             workflow.recover(fixture.root, "0.1.0")
@@ -802,10 +834,56 @@ class WorkflowTests(GeneratedTestCase):
             with self.assertRaisesRegex(KitError, "does not name the verified commit"):
                 workflow.recover(fixture.root, "0.1.0")
 
+    def test_recovery_rejects_go_proxy_origin_for_a_different_commit(self):
+        fixture = self._recovery_fixture("go")
+
+        def proxy(url, *, timeout):
+            return self._go_proxy_info(fixture, url, commit=fixture.dispatch if "/adapter/" in url else None)
+
+        with patch.object(go_proxy.urllib.request, "urlopen", side_effect=proxy), \
+             self.assertRaisesRegex(KitError, "Go proxy origin .*adapter.*does not match"):
+            workflow.recover(fixture.root, "0.1.0")
+
+    @unittest.skipUnless(shutil.which("go"), "Go is needed to build a module ZIP")
+    def test_recovery_checks_go_zip_sum_when_proxy_omits_origin(self):
+        fixture = self._recovery_fixture("go")
+        module = f"github.com/{fixture.api.repo}/adapter"
+        prefix = f"{module}@v0.1.0"
+        # The nested module inherits the repository license. The archived go.mod
+        # must come from the tagged commit, even if it has changed on main.
+        files = {"LICENSE": (fixture.root / "LICENSE").read_bytes(),
+                 "go.mod": (fixture.root / "adapter/go.mod").read_bytes()}
+        (fixture.root / "adapter/go.mod").write_text(f"module {module}\n\ngo 1.20\n")
+        self.commit(fixture.root, "chore: update the module on main")
+        dispatch = git(["rev-parse", "HEAD"], fixture.root)
+        fixture.api.head = dispatch
+        entries = "".join(f"{hashlib.sha256(data).hexdigest()}  {prefix}/{name}\n"
+                          for name, data in sorted(files.items()))
+        tagged_sum = "h1:" + base64.b64encode(hashlib.sha256(entries.encode()).digest()).decode()
+        wrong_sum = "h1:" + "A" * 43 + "="
+
+        for checksum in (tagged_sum, wrong_sum):
+            def proxy(url, *, timeout):
+                if url == f"{go_proxy.SUMDB}/lookup/{prefix}":
+                    return io.BytesIO(f"1\n{module} v0.1.0 {checksum}\n"
+                                      f"{module} v0.1.0/go.mod {tagged_sum}\n".encode())
+                if "/adapter/" in url:
+                    return io.BytesIO(b'{"Version":"v0.1.0"}')
+                return self._go_proxy_info(fixture, url)
+
+            with self.subTest(checksum=checksum), patch.dict(os.environ, GITHUB_SHA=dispatch), \
+                 patch.object(go_proxy.urllib.request, "urlopen", side_effect=proxy):
+                if checksum == tagged_sum:
+                    workflow.recover(fixture.root, "0.1.0")
+                    self.assertEqual(fixture.output()["finalize"], "true")
+                else:
+                    with self.assertRaisesRegex(KitError, "Go checksum database ZIP sum .*does not match"):
+                        workflow.recover(fixture.root, "0.1.0")
+
     def test_recovery_go_consumer_fails_after_successful_proxy_info(self):
         fixture = self._recovery_fixture("go")
         with patch.object(go_proxy.urllib.request, "urlopen",
-                          side_effect=lambda *a, **k: io.BytesIO(b'{"Version":"v0.1.0"}')) as proxy:
+                          side_effect=lambda url, **kwargs: self._go_proxy_info(fixture, url)) as proxy:
             workflow.recover(fixture.root, "0.1.0")
         self.assertEqual(proxy.call_count, 2)
         recovered = fixture.output()
@@ -1366,6 +1444,22 @@ class GitHubReadTests(unittest.TestCase):
             with self.assertRaises(release_setup.HTTPStatusError):
                 release_setup.request_json(self.URL, method="PUT", body={}, token="t")
         sleep.assert_not_called()
+
+    def test_attestation_list_treats_only_first_page_404_as_empty(self):
+        api = release_setup.GitHub("bowerbird-si/sample", None, public=True)
+        endpoint = "attestations/sha256:" + "a" * 64
+        with patch.object(release_setup.urllib.request, "urlopen",
+                          side_effect=self.http_error(404, "Not Found")):
+            self.assertEqual(list(api.pages(endpoint, "attestations", allow_missing_first_page=True)), [])
+            with self.assertRaisesRegex(KitError, "could not list releases"):
+                list(api.pages("releases"))
+        with patch.object(release_setup, "request_json", side_effect=[{"attestations": [{}] * 100}, None]):
+            with self.assertRaisesRegex(KitError, "could not list attestations"):
+                list(api.pages(endpoint, "attestations", allow_missing_first_page=True))
+        with patch.object(release_setup.urllib.request, "urlopen",
+                          side_effect=self.http_error(403, "Forbidden")):
+            with self.assertRaisesRegex(KitError, "HTTP 403"):
+                list(api.pages(endpoint, "attestations", allow_missing_first_page=True))
 
     def test_public_read_falls_back_to_anonymous_when_the_token_lacks_access(self):
         calls = []

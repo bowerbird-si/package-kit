@@ -30,6 +30,12 @@ All notable changes to the package kit. The format follows
   `actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6` (v4.2.2). Organisations that
   allowlist actions by commit need this pin before packages upgrade.
 
+### Fixed
+
+- A repeat release recovery accepts matching recovery provenance on an already published stable
+  release. Recovery checks Go proxy versions against the tagged commit and reports attestation
+  verifier failures and timeouts with the affected asset.
+
 ### Changed
 
 - A maintainer adds ports to the community port tracker; package sessions don't open those pull requests.

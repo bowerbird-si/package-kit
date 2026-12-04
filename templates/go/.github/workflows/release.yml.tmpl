@@ -190,6 +190,11 @@ jobs:
           ref: ${{ env.KIT_SHA }}
           path: kit
           persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: package/go.mod
+          cache: false
       - name: Check the release receipt and published packages
         id: recover
         env:

@@ -193,11 +193,13 @@ class GitHub:
                 failure, _ = _http_error("POST", url, error)
                 raise failure from error
 
-    def pages(self, path, key=None):
+    def pages(self, path, key=None, *, allow_missing_first_page=False):
         separator = "&" if "?" in path else "?"
         for page in range(1, 101):
             result = self(f"{path}{separator}per_page=100&page={page}")
             if result is None:
+                if page == 1 and allow_missing_first_page:
+                    return
                 raise KitError(f"GitHub could not list {path}")
             rows = result[key] if key else result
             yield from rows

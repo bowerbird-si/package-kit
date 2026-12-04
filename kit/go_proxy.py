@@ -1,14 +1,17 @@
-"""Retry exact-version misses from the public Go proxy."""
+"""Check public Go module versions and retry exact-version misses."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
-from .util import KitError
+from .util import KitError, run
 
 PROXY = "https://proxy.golang.org"
 SUMDB = "https://sum.golang.org"
@@ -69,20 +72,73 @@ class Retry:
                 return result
 
 
-def require_version(module, version, retry):
-    # Go's proxy protocol escapes uppercase letters in module paths with a leading '!'.
-    escaped = re.sub(r"[A-Z]", lambda match: "!" + match[0].lower(), module)
-    url = f"{PROXY}/{escaped}/@v/{version}.info"
+def _fetch_version(url, retry, error_message):
     while True:
         try:
             with urllib.request.urlopen(url, timeout=30) as reply:
                 data = reply.read(65537)
-            if len(data) > 65536 or json.loads(data)["Version"] != version:
-                raise KitError(f"Go proxy did not resolve {module} at {version}")
-            return
+            if len(data) > 65536:
+                raise KitError(f"{error_message}: response exceeds the size limit")
+            return data
         except urllib.error.HTTPError as error:
             status = error.code
             error.close()
             if status in (404, 410) and retry.wait(f"{url}: {status}"):
                 continue
-            raise KitError(f"Go proxy did not resolve {module} at {version}: HTTP {status}") from error
+            raise KitError(f"{error_message}: HTTP {status}") from error
+
+
+def _tagged_module_sum(root, repo_url, ref, commit, coordinate, env):
+    # Let Go build and hash the module ZIP. It handles submodule boundaries,
+    # major-version directories and the inherited root LICENSE as the proxy does.
+    with tempfile.TemporaryDirectory() as temp:
+        directory = Path(temp)
+        local_repo = directory / "source.git"
+        git_env = dict(env, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="file")
+        run(["git", "init", "--bare", str(local_repo)], directory, env=git_env, inherit_env=False, capture=True)
+        run(["git", "fetch", "--no-tags", root.resolve().as_uri(), f"{commit}:{ref}"], local_repo,
+            env=git_env, inherit_env=False, capture=True)
+        go_env = dict(git_env, HOME=temp, GOMODCACHE=str(directory / "modules"), GOENV="off",
+                      GOWORK="off", GOTOOLCHAIN="local", GOPROXY="direct", GOSUMDB="off", GOTELEMETRY="off",
+                      GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{local_repo.as_uri()}.insteadOf",
+                      GIT_CONFIG_VALUE_0=repo_url)
+        result = run(["go", "mod", "download", "-json", coordinate], directory,
+                     env=go_env, inherit_env=False, capture=True, check=False)
+        if result.returncode:
+            raise KitError(f"could not build the Go module ZIP for {coordinate} from {commit}: "
+                           f"{result.stdout.strip() or result.stderr.strip()}")
+        checksum = json.loads(result.stdout).get("Sum", "")
+        if not re.fullmatch(r"h1:[A-Za-z0-9+/]{43}=", checksum):
+            raise KitError(f"Go did not return a module ZIP checksum for {coordinate} from {commit}")
+        return checksum
+
+
+def require_version(module, version, retry, *, root, repo, tag, commit, env):
+    # Go's proxy protocol escapes uppercase letters in module paths with a leading '!'.
+    escaped = re.sub(r"[A-Z]", lambda match: "!" + match[0].lower(), module)
+    coordinate = f"{module}@{version}"
+    url = f"{PROXY}/{escaped}/@v/{version}.info"
+    error = f"Go proxy did not resolve {coordinate}"
+    info = json.loads(_fetch_version(url, retry, error))
+    if not isinstance(info, dict) or info.get("Version") != version:
+        raise KitError(error)
+
+    repo_url, ref = f"https://github.com/{repo}", f"refs/tags/{tag}"
+    expected = {"VCS": "git", "URL": repo_url, "Ref": ref, "Hash": commit}
+    origin = info.get("Origin")
+    if origin is not None:
+        if not isinstance(origin, dict) or any(
+                key in origin and origin[key] != value for key, value in expected.items()):
+            raise KitError(f"Go proxy origin for {coordinate} does not match {ref} at {commit}")
+        if expected.keys() <= origin.keys():
+            return
+
+    # Older proxy entries may omit origin fields. Require the module ZIP sum
+    # (the version line without /go.mod) recorded by the public checksum database.
+    record = _fetch_version(f"{SUMDB}/lookup/{escaped}@{version}", retry,
+                            f"could not read Go checksum database record for {coordinate}")
+    prefix = f"{module} {version} ".encode()
+    sums = [line.removeprefix(prefix) for line in record.splitlines() if line.startswith(prefix)]
+    checksum = _tagged_module_sum(root, repo_url, ref, commit, coordinate, env)
+    if sums != [checksum.encode()]:
+        raise KitError(f"Go checksum database ZIP sum for {coordinate} does not match {commit}")

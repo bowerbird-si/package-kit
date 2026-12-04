@@ -148,12 +148,16 @@ gh workflow run release.yml --ref main -f version=X.Y.Z -f recover=true
 ```
 
 Recovery needs the original run's tag receipt. Rust also needs the retained verified crate
-bundle and matching registry checksums. Go needs all recorded module versions on the public proxy
-and a successful clean consumer build against them. Recovery creates no tags and uploads no
-packages. It stops if the GitHub release is still a draft. If a matching release is already
-published, recovery uses `gh` to verify release provenance for every asset digest and fails
-with the asset name and digest if any is missing. It accepts SLSA build provenance for the
-tagged commit or recovery provenance that matches the original receipt.
+bundle and matching registry checksums. Go needs all recorded module versions on the public proxy.
+Each version must resolve to the tagged commit, using the proxy origin or, when origin fields
+are missing, the checksum database's module ZIP hash. The clean consumer must also build.
+
+Recovery creates no tags and uploads no packages. It stops if the GitHub release is a draft or
+prerelease. A published stable release with matching notes and assets is a no-op after GitHub CLI
+verifies provenance for every asset digest. It accepts SLSA build provenance for the tagged commit
+or recovery provenance that matches the original receipt. An empty attestation lookup or a missing
+matching statement reports the asset name and digest. A verifier failure or timeout reports that
+provenance could not be verified and leaves recovery incomplete.
 
 For a release finalized by recovery, verify each downloaded asset as follows, replacing
 `OWNER/REPO` and `ASSET`:
