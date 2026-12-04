@@ -5,6 +5,16 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-04
+
+### Fixed
+
+- `[readme] listed` comes before the listing, not after: set it to `true` once the package's listing on the
+  docs site is approved, in the release pull request, because the site lists only packages that say
+  `true`. The template comment, the `readme` and `release-package` skills and `STANDARDS.md` §11 say so.
+- `kit upgrade` renames the old `parity_badge` key to `listed`, with the new comment.
+- `oss-check --network` warns when the docs catalogue lists the package but `listed` is false.
+
 ## [0.1.7] - 2026-12-04
 
 ### Changed

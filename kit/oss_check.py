@@ -711,6 +711,29 @@ def _github(path: str):
         return json.load(resp)
 
 
+DOCS_CATALOGUE = "https://raw.githubusercontent.com/bowerbird-si/docs/main/packages.toml"
+
+
+def check_listing(root: Path, cfg: config.KitToml, r: Report) -> None:
+    """Warn when the docs catalogue lists the package but kit.toml says `listed = false` (or the reverse)."""
+    try:
+        req = urllib.request.Request(DOCS_CATALOGUE, headers={"User-Agent": "bowerbird-kit"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            catalogue = tomllib.loads(resp.read(2_000_000).decode())
+    except (urllib.error.URLError, TimeoutError, ValueError, tomllib.TOMLDecodeError) as error:
+        r.warn("listing", f"could not read the docs catalogue: {error}")
+        return
+    slugs = {p.get("slug") for p in catalogue.get("package", []) if isinstance(p, dict)}
+    from . import readme as readme_mod
+    listed = readme_mod.listed(root)
+    if cfg.slug in slugs and not listed:
+        r.warn("listing", "the docs site lists this package: set [readme] listed = true (the site lists only "
+                          "packages that say true)", "kit.toml")
+    if listed and cfg.slug not in slugs:
+        r.warn("listing", "listed = true, but the docs catalogue doesn't list this package yet; fine while its "
+                          "listing is pending", "kit.toml")
+
+
 def check_github(root: Path, cfg: config.KitToml, r: Report) -> None:
     try:
         data = _github(f"repos/bowerbird-si/{cfg.name}")
@@ -766,6 +789,7 @@ def run_checks(root: Path, network: bool = False, rev_range: str | None = None) 
         check_commits(root, r, rev_range)
     if network:
         check_github(root, cfg, r)
+        check_listing(root, cfg, r)
     return r
 
 

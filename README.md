@@ -63,7 +63,7 @@ trust_line = false       # the maintainers' decision; shows the trust line in th
 used_in_bowerbird = false
 
 [readme]
-listed = false           # once the docs site lists the package: the docs badge links there
+listed = false           # true once the listing on oss.bowerbird.si is approved; the site lists only those
 scorecard_badge = false  # once an OpenSSF Scorecard report is published
 
 [ci]

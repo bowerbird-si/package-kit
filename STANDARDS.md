@@ -223,7 +223,8 @@ The `release-package` skill has the steps; versioning rules are in [15](#15-vers
 - Release artifacts carry **GitHub artifact attestations** (build provenance). The GitHub release notes
   come from the changelog, migration notes included.
 - Released tags never move.
-- After a release, update the package's entry on the docs site (its pinned commit and status).
+- A package whose listing on the docs site is approved sets `[readme] listed = true` in its release pull
+  request, so the tagged commit can be listed. After the release, the docs site pins that commit.
 
 ## 12. Lifecycle
 

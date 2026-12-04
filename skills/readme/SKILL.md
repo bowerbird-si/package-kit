@@ -52,7 +52,9 @@ badges beside it.
 | 7 | Licence | MIT (left out for a released Rust port, to stay within seven) | MIT |
 | 8 | Safety | `unsafe` forbidden (every first-party library crate), or OpenSSF Scorecard once its report is published | Scorecard once published |
 
-The docs badge links the guide on the docs site once `[readme] listed = true`, and `docs/index.md` before.
+The docs badge links the guide on the docs site when `[readme] listed = true`, and `docs/index.md` otherwise.
+Set `listed = true` as soon as the package's listing is approved, before the site lists it: the site only
+lists packages that say `true` at the pinned commit.
 In the release pull request that adds the first dated changelog section, set `status` to `alpha`, `beta`
 or `stable` and run `scripts/kit readme`; the badges then stay the same when the tag is created.
 

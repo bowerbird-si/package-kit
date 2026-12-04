@@ -30,6 +30,24 @@ SKILLS_LINK = ".claude/skills"
 SKILLS_TARGET = "../.agents/skills"
 
 
+LISTED_COMMENT = ("# true once the package's listing on oss.bowerbird.si is approved; "
+                  "the site lists only packages with true")
+
+
+def migrate_kit_toml(root: Path) -> list[str]:
+    """Bring kit.toml keys up to date without touching anything else: `parity_badge` becomes `listed`."""
+    path = root / "kit.toml"
+    text = path.read_text()
+    changes = []
+    pattern = re.compile(r"(?m)^parity_badge(\s*)=\s*(true|false)[^\n]*$")
+    if pattern.search(text) and not re.search(r"(?m)^listed\s*=", text):
+        text = pattern.sub(lambda m: f"listed = {m.group(2)}".ljust(32) + LISTED_COMMENT, text, count=1)
+        changes.append("[readme] parity_badge is now listed")
+    if changes:
+        path.write_text(text)
+    return changes
+
+
 def _attribution_off(root: Path) -> None:
     """Claude Code's commit and PR attribution off, keeping any other settings in the file."""
     path = root / ".claude" / "settings.json"
@@ -129,6 +147,8 @@ def _upgrade(root: Path) -> int:
     _write_template(root, "CLAUDE.md", {})
     _ensure_skill_link(root)
     _attribution_off(root)
+    for change in migrate_kit_toml(root):
+        print(f"kit.toml: {change}")
     added = []
     for rel in UPGRADE_ADDS:  # kit-owned files a newer kit introduced: added when missing, never overwritten
         if not _exists(root / rel):

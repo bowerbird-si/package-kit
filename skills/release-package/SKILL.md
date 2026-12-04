@@ -31,7 +31,15 @@ scripts/kit release --apply    # writes the version and changelog on a release b
 
 `kit release` reads Conventional Commits since the last tag and the semver report, and refuses a version
 smaller than the required bump. Check its proposal with the `versioning` skill and edit the changelog draft: plain sentences, **Breaking:** markers, a migration note for a
-breaking release. Open a pull request titled `chore(release): vX.Y.Z` and merge it when CI is green.
+breaking release. In the same pull request:
+
+- set `[package] status` to `alpha`, `beta` or `stable` for the first release (`oss-check` requires it
+  once the changelog has a dated section);
+- set `[readme] listed = true` if the package's listing on the docs site is approved, so the tagged commit
+  is one the site can list;
+- run `scripts/kit readme`.
+
+Open a pull request titled `chore(release): vX.Y.Z` and merge it when CI is green.
 
 ## 3. Check the package
 

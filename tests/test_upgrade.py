@@ -96,3 +96,19 @@ class DetectTests(unittest.TestCase):
             (root / "go.mod").unlink()
             git(["remote", "remove", "origin"], root)
             self.assertEqual(upgrade.detect_name(root, "go"), "checkout")
+
+
+class MigrateTests(unittest.TestCase):
+    def test_parity_badge_becomes_listed(self):
+        import tempfile
+        from pathlib import Path
+        from kit import upgrade
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "kit.toml").write_text('[readme]\nparity_badge = true            # old comment\nscorecard_badge = false\n')
+            self.assertEqual(upgrade.migrate_kit_toml(root), ["[readme] parity_badge is now listed"])
+            text = (root / "kit.toml").read_text()
+            self.assertIn("listed = true", text)
+            self.assertNotIn("parity_badge", text)
+            self.assertIn("scorecard_badge = false", text)
+            self.assertEqual(upgrade.migrate_kit_toml(root), [])
