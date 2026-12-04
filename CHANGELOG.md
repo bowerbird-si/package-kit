@@ -7,8 +7,8 @@ All notable changes to the package kit. The format follows
 
 ### Changed
 
-- `oss-check` runs the docs site's `check-package` at `f293d7f`: a Go proxy 404 right after a first publish falls
-  back to `sum.golang.org` before failing.
+- `oss-check` runs the docs site's `check-package` at `a8fab6e`: a Go proxy 404 right after a first publish falls
+  back to `sum.golang.org` before failing, and renamed framework dependencies count.
 
 ## [0.1.8] - 2026-12-04
 
