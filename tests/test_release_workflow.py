@@ -1,7 +1,11 @@
 import base64
 import contextlib
+import hashlib
 import io
 import os
+import shutil
+import sys
+import zipfile
 import json
 from argparse import Namespace
 from unittest.mock import patch
@@ -9,6 +13,7 @@ from unittest.mock import patch
 from kit import ci, config, new, oss_check, release_setup, release_workflow as workflow
 from kit.util import KitError, git
 from test_ci import GeneratedTestCase
+from test_crate_upload import fake_registry, make_archive
 
 
 class FakeGitHub:
@@ -73,6 +78,7 @@ class WorkflowTests(GeneratedTestCase):
             self.assertEqual(release_setup.setup(self.scratch, api.repo, ["new", "existing"], False), 1)
         self.assertIn("Missing GitHub environment", out.getvalue())
         self.assertIn("publish-new", out.getvalue())
+        self.assertIn(release_setup.BOOTSTRAP_COMMAND, out.getvalue())
         self.assertIn("confirm the trusted publisher", out.getvalue())
         self.assertIn("gh api --method POST repos/bowerbird-si/laravel-go-demo/rulesets", out.getvalue())
         self.assertEqual(api.writes, [])
@@ -188,13 +194,30 @@ class WorkflowTests(GeneratedTestCase):
             "required_pull_request_reviews": {"required_approving_review_count": 1,
                                               "require_last_push_approval": True},
         }
-        self.assertTrue(release_setup.report_main(api, apply=False))
+        self.assertFalse(release_setup.report_main(api, apply=False))
+        for app_id in (None, 42, release_setup.GITHUB_ACTIONS_APP):
+            api.classic["required_status_checks"] = {
+                "contexts": [release_setup.CI_CHECK],
+                "checks": [{"context": release_setup.CI_CHECK, "app_id": app_id}],
+            }
+            self.assertEqual(release_setup.report_main(api, apply=False), app_id == release_setup.GITHUB_ACTIONS_APP)
         api.classic["required_pull_request_reviews"]["require_last_push_approval"] = False
         self.assertFalse(release_setup.report_main(api, apply=True))
         api.classic["required_pull_request_reviews"]["dismiss_stale_reviews"] = True
         api.classic["enforce_admins"]["enabled"] = False
         self.assertFalse(release_setup.report_main(api, apply=True))
         self.assertEqual(api.writes, [])
+
+    def test_review_ruleset_still_requires_actions_ci(self):
+        api = FakeGitHub()
+        review = {"type": "pull_request", "parameters": {
+            "required_approving_review_count": 1, "dismiss_stale_reviews_on_push": True,
+        }}
+        rules = release_setup.MAIN_RULESET["rules"]
+        api.main_ruleset = dict(release_setup.MAIN_RULESET, rules=[*rules[:-1], review])
+        self.assertFalse(release_setup.report_main(api, apply=False))
+        api.main_ruleset["rules"].append(rules[-1])
+        self.assertTrue(release_setup.report_main(api, apply=False))
 
     def test_main_protection_refuses_any_ruleset_bypass(self):
         api = FakeGitHub()
@@ -226,41 +249,218 @@ class WorkflowTests(GeneratedTestCase):
                 upload.assert_called_once()
                 self.assertEqual(api.writes, [])
 
-    def test_bootstrap_run_binds_repo_workflow_and_manifest_digest(self):
-        api = FakeGitHub()
-        identifier = "123"
-        digest = "d" * 64
-        path = oss_check.RELEASE_WORKFLOW
-        run = {"id": int(identifier), "event": "workflow_dispatch", "head_branch": "main",
-               "path": path, "head_sha": api.head, "repository": {"full_name": api.repo},
-               "head_repository": {"full_name": api.repo}}
-        template = oss_check.rendered_release("rust", workflow.kit_commit(), workflow.kit_version())
-        responses = {f"actions/runs/{identifier}": run, f"contents/{path}?ref={api.head}":
-                     {"content": base64.b64encode(template.encode()).decode()}}
-        artifact = {"name": f"release-1-{digest}", "expired": False}
-        with patch.object(FakeGitHub, "__call__", side_effect=responses.get), \
-             patch.object(api, "pages", return_value=iter([artifact])):
-            self.assertEqual(workflow._bootstrap_run(api, api.repo, identifier),
-                             (api.head, artifact["name"], digest))
-            run["head_repository"] = {"full_name": "test/fork"}
-            with self.assertRaisesRegex(KitError, "dispatch on main of this repository"):
-                workflow._bootstrap_run(api, api.repo, identifier)
+    def _rust_bundle(self, repo, head):
+        directory = self.scratch / "bundle"
+        directory.mkdir()
+        archive = make_archive(directory, "sample-core")
+        manifest = directory / workflow.MANIFEST
+        manifest.write_text(json.dumps({
+            "repo": repo, "commit": head, "version": "0.1.0", "run_id": "123", "run_attempt": "2",
+            "crates": {archive.name: archive.checksum},
+        }))
+        return directory, archive, workflow._sha(manifest)
 
-    def test_bootstrap_checks_tag_and_manifest_before_opening_token(self):
+    def test_bootstrap_requires_exact_successful_run_attempt_and_receipt(self):
         root = self.generate("rust")
         api = FakeGitHub()
-        args = Namespace(run_id="123", artifacts=self.scratch, target="0.1.0", token_file=self.scratch / "secret")
-        manifest = self.scratch / workflow.MANIFEST
-        manifest.write_text(json.dumps({}))
-        with patch.object(release_setup, "GitHub", return_value=api), \
-             patch.object(workflow, "_bootstrap_run", return_value=(api.head, "artifact", "d" * 64)), \
-             patch.object(workflow, "_read_token") as token:
+        api.repo = f"bowerbird-si/{config.load(root).name}"
+        directory, archive, digest = self._rust_bundle(api.repo, api.head)
+        args = Namespace(run_id="123", artifacts=directory, target="0.1.0", token_file=self.scratch / "secret")
+        path = oss_check.RELEASE_WORKFLOW
+        run = {"id": 123, "run_attempt": 2, "event": "workflow_dispatch", "head_branch": "main",
+               "path": path, "head_sha": api.head, "repository": {"full_name": api.repo},
+               "head_repository": {"full_name": api.repo}}
+        pin = config.load(root).kit_commit
+        template = oss_check.rendered_release("rust", pin, workflow.kit_version())
+        responses = {"actions/runs/123": run, f"contents/{path}?ref={api.head}":
+                     {"content": base64.b64encode(template.encode()).decode()},
+                     "git/ref/heads/main": {"object": {"sha": api.head}}}
+        jobs = [dict(name=name, run_id=123, head_sha=api.head, status="completed", conclusion="success")
+                for name in ("verify", "tag")]
+        receipt = workflow._receipt(api.repo, api.head, args.target, "123", "2", "7", digest, crates=[archive.name])
+        artifacts = [{"id": 7, "name": f"release-2-{digest}", "expired": False},
+                     {"id": 6, "name": "release-receipt-1", "expired": False}]
+        receipt_artifact = {"id": 8, "name": "release-receipt-2", "expired": False}
+        downloads = {}
+
+        def zip_files(row, files):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive_zip:
+                for name, data in files.items():
+                    archive_zip.writestr(name, data)
+            value = buffer.getvalue()
+            row["digest"] = "sha256:" + hashlib.sha256(value).hexdigest()
+            downloads[str(row["id"])] = value
+
+        def pages(endpoint, key):
+            return iter({
+                ("actions/runs/123/attempts/2/jobs", "jobs"): jobs,
+                ("actions/runs/123/artifacts", "artifacts"): artifacts,
+            }[endpoint, key])
+
+        with patch.object(FakeGitHub, "__call__", side_effect=responses.get), \
+             patch.object(api, "pages", side_effect=pages), \
+             patch.object(api, "download_artifact", create=True,
+                          side_effect=lambda artifact_id, dest, _: dest.write(downloads[artifact_id])), \
+             patch.object(workflow, "_bootstrap_context", return_value={"PATH": os.defpath}), \
+             patch.object(workflow, "kit_commit", return_value=pin), \
+             patch.object(release_setup, "GitHub", return_value=api), \
+             patch.object(workflow, "_tag_object", return_value="b" * 40) as tag, \
+             patch.object(workflow, "_read_token", return_value="test-token") as token:
+            for job in jobs:
+                job["conclusion"] = "failure"
+                with self.assertRaisesRegex(KitError, f"successful {job['name']} in release attempt 2"):
+                    workflow.bootstrap(root, args)
+                job["conclusion"] = "success"
+            with self.assertRaisesRegex(KitError, "missing or ambiguous release artifact release-receipt-2"):
+                workflow.bootstrap(root, args)
+            artifacts.append(receipt_artifact)
+            mismatched = dict(receipt, digest="d" * 64)
+            artifacts.append(dict(artifacts[0], id=9, name=f"release-2-{mismatched['digest']}"))
+            for fields, error in (
+                (mismatched, "tag receipt differs"),
+                (dict(receipt, crates=["extra", archive.name]), "verified crate names differ"),
+                (dict(receipt, run_attempt="1"), "tag receipt differs"),
+            ):
+                zip_files(receipt_artifact, {workflow.RECEIPT: json.dumps(fields)})
+                with self.assertRaisesRegex(KitError, error):
+                    workflow.bootstrap(root, args)
+            zip_files(receipt_artifact, {workflow.RECEIPT: json.dumps(receipt)})
+            manifest = directory / workflow.MANIFEST
+            verified_bytes = manifest.read_bytes()
+            manifest.write_bytes(verified_bytes + b" ")
+            with self.assertRaisesRegex(KitError, "manifest differs from verification"):
+                workflow.bootstrap(root, args)
+            manifest.write_bytes(verified_bytes)
+            run["head_repository"] = {"full_name": "test/fork"}
+            with self.assertRaisesRegex(KitError, "dispatch on main of this repository"):
+                workflow.bootstrap(root, args)
+            run["head_repository"] = run["repository"]
+            tag.return_value = None
             with self.assertRaisesRegex(KitError, "missing verified annotated tag"):
                 workflow.bootstrap(root, args)
-            with patch.object(workflow, "_tag_object", return_value="b" * 40):
-                with self.assertRaisesRegex(KitError, "manifest differs from verification"):
-                    workflow.bootstrap(root, args)
+            tag.return_value = "b" * 40
             token.assert_not_called()
+            zip_files(artifacts[0], {path.name: path.read_bytes() for path in directory.iterdir()})
+            args.artifacts = None
+            with fake_registry([archive]) as (registry, puts, _), \
+                 patch.object(workflow.crate_upload, "Registry", return_value=registry):
+                workflow.bootstrap(root, args)
+                self.assertEqual(len(puts), 1)
+            token.assert_called_once_with(args.token_file)
+
+    def test_bootstrap_refuses_wrapper_and_nonisolated_python(self):
+        root = self.generate("rust")
+        for isolated, env in (
+            (True, {"BOWERBIRD_KIT_WRAPPER": "1"}), (True, {"KIT_HOME": ""}), (False, {}),
+        ):
+            with self.subTest(env=env, isolated=isolated), patch.dict(os.environ, env, clear=True), \
+                 patch.object(sys, "flags", Namespace(isolated=isolated)), self.assertRaises(KitError) as error:
+                workflow._bootstrap_context(root)
+            self.assertIn(release_setup.BOOTSTRAP_COMMAND, str(error.exception))
+
+    def test_go_read_only_stages_without_credentials_or_gh(self):
+        root = self.generate()
+        (root / "CHANGELOG.md").write_text("## [0.1.0] - 2026-12-04\n\n- Release.\n")
+        self.commit(root, "chore: scaffold")
+        head = git(["rev-parse", "HEAD"], root)
+        cfg = config.load(root)
+        repo = f"bowerbird-si/{cfg.name}"
+        binary_dir = self.scratch / "bin"
+        binary_dir.mkdir()
+        (binary_dir / "git").symlink_to(shutil.which("git"))
+        args = Namespace(commit=head, target="0.1.0", artifacts=self.scratch / "archive")
+        def github(url, *, method, body, token):
+            self.assertIsNone(token)
+            self.assertEqual(method, "GET")
+            if url.endswith("/git/ref/tags/v0.1.0"):
+                return {"object": {"type": "tag", "sha": "a" * 40}}
+            if url.endswith("/git/tags/" + "a" * 40):
+                return {"object": {"type": "commit", "sha": head}}
+            self.fail(url)
+
+        with patch.dict(os.environ, {"PATH": str(binary_dir)}, clear=True), \
+             patch.object(workflow, "_candidate", return_value=(cfg, head, repo)), \
+             patch.object(release_setup, "request_json", side_effect=github) as api, \
+             patch.object(workflow, "_go_consumer") as consumer:
+            args.stage = "consumer"
+            workflow.package_stage(root, args)
+            consumer.assert_called_once()
+            args.stage = "archive"
+            workflow.package_stage(root, args)
+        self.assertEqual(api.call_count, 4)
+        self.assertTrue((args.artifacts / "source-v0.1.0.tar.gz").is_file())
+
+    def test_tag_writes_receipt_for_the_checked_manifests(self):
+        for language in ("rust", "go"):
+            with self.subTest(language=language):
+                root = self.generate(language)
+                (root / "CHANGELOG.md").write_text("## [0.1.0] - 2026-12-04\n\n- Release.\n")
+                cfg = config.load(root)
+                api = FakeGitHub()
+                api.repo = f"bowerbird-si/{cfg.name}"
+                args = Namespace(stage="tag", commit=api.head, target="0.1.0", receipt=self.scratch / workflow.RECEIPT)
+                if language == "rust":
+                    names, _ = workflow.crates(root, args.target)
+                    args.artifacts = self.scratch / "tag-crates"
+                    args.artifacts.mkdir()
+                    archive = make_archive(args.artifacts, names[0])
+                    manifest = args.artifacts / workflow.MANIFEST
+                    manifest.write_text(json.dumps({
+                        "repo": api.repo, "commit": api.head, "version": args.target, "run_id": "123",
+                        "run_attempt": "2", "crates": {archive.name: archive.checksum},
+                    }))
+                    args.digest = workflow._sha(manifest)
+                    modules, artifact = None, "7"
+                else:
+                    tags = workflow.go_tags(root, args.target, api.repo)
+                    args.digest = workflow._module_digest(tags)
+                    modules, artifact, names = workflow._module_paths(tags), None, None
+                with patch.dict(os.environ, {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2",
+                                             "VERIFY_ATTEMPT": "2", "VERIFIED_ARTIFACT": "7"}, clear=True), \
+                     patch.object(workflow, "_candidate", return_value=(cfg, api.head, api.repo)), \
+                     patch.object(release_setup, "GitHub", return_value=api), \
+                     patch.object(workflow, "_tag") as tag, patch.object(workflow, "_require_tag"):
+                    with patch.dict(os.environ, {"VERIFY_ATTEMPT": "1"}):
+                        with self.assertRaisesRegex(KitError, "same run attempt"):
+                            workflow.package_stage(root, args)
+                    tag.assert_not_called()
+                    workflow.package_stage(root, args)
+                    tag.assert_called_once()
+                self.assertEqual(json.loads(args.receipt.read_text()), workflow._receipt(
+                    api.repo, api.head, args.target, "123", "2", artifact, args.digest, crates=names, modules=modules))
+
+    def test_registry_upload_enforces_receipt_and_sanitizes_git_environment(self):
+        api = FakeGitHub()
+        bundle, archive, digest = self._rust_bundle(api.repo, api.head)
+        receipt_path = self.scratch / workflow.RECEIPT
+        args = Namespace(commit=api.head, target="0.1.0", artifacts=bundle, digest=digest,
+                         receipt=receipt_path, stage="registry")
+        record = workflow._receipt(api.repo, api.head, args.target, "123", "2", "7", digest, crates=[archive.name])
+        pin = workflow.kit_commit()
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": api.repo, "KIT_SHA": pin, "GITHUB_RUN_ID": "123",
+                                     "TAG_ATTEMPT": "2", "VERIFIED_ARTIFACT": "7",
+                                     "CARGO_REGISTRY_TOKEN": "test-token"}), \
+             patch.object(workflow, "_dispatch"), patch.object(workflow, "kit_commit", wraps=workflow.kit_commit) as git_pin, \
+             patch.object(release_setup, "GitHub", return_value=api), \
+             patch.object(release_setup, "require_environment"), patch.object(workflow, "_require_tag"), \
+             fake_registry([archive], existing=[archive.name]) as (registry, puts, _), \
+             patch.object(workflow.crate_upload, "Registry", return_value=registry):
+            with self.assertRaisesRegex(KitError, "missing tag receipt"):
+                workflow.upload(args)
+            receipt_path.write_text(json.dumps(dict(record, artifact_id="42")))
+            with self.assertRaisesRegex(KitError, "tag receipt differs"):
+                workflow.upload(args)
+            self.assertEqual(puts, [])
+            receipt_path.write_text(json.dumps(record))
+            with patch.object(workflow.crate_upload, "MAX_BUNDLE", 1), \
+                 patch.object(workflow.crate_upload.Archive, "load") as load:
+                with self.assertRaisesRegex(KitError, "compressed size limit"):
+                    workflow.upload(args)
+                load.assert_not_called()
+            workflow.upload(args)
+            self.assertEqual(len(puts), 1)
+            self.assertEqual(set(git_pin.call_args.kwargs["env"]), {"PATH"})
 
     def test_bootstrap_token_file_mode(self):
         token = self.scratch / "token"

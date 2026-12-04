@@ -21,6 +21,9 @@ All notable changes to the package kit. The format follows
   bootstrap command. Claim the verified tag before uploading.
 - Check main branch protection at setup, separate Go builds from release writes and verify
   the full draft asset list before publishing. Reject drift from the pinned release workflow.
+- Bind Rust uploads and first publishes to the tag job's receipt, and use a separately verified
+  kit checkout for bootstrap. Bound uploader archive and response sizes, and reconcile interrupted
+  uploads against the registry index before retrying.
 
 ## [0.1.8] - 2026-12-04
 

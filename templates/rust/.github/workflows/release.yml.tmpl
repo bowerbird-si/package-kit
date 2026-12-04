@@ -28,6 +28,7 @@ jobs:
       contents: read
     outputs:
       commit: ${{ steps.verify.outputs.commit }}
+      attempt: ${{ steps.verify.outputs.attempt }}
       digest: ${{ steps.verify.outputs.digest }}
       artifact: ${{ steps.artifact.outputs.artifact-id }}
     steps:
@@ -70,7 +71,12 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      attempt: ${{ steps.claim.outputs.attempt }}
+      receipt: ${{ steps.receipt.outputs.artifact-id }}
     env:
+      VERIFIED_ARTIFACT: ${{ needs.verify.outputs.artifact }}
+      VERIFY_ATTEMPT: ${{ needs.verify.outputs.attempt }}
       VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
       VERIFIED_DIGEST: ${{ needs.verify.outputs.digest }}
     steps:
@@ -95,11 +101,21 @@ jobs:
           path: ${{ runner.temp }}/release-artifacts
           merge-multiple: true
       - name: Claim and verify the release tags
+        id: claim
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage tag \
-            --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts"
+            --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts" \
+            --receipt "$RUNNER_TEMP/receipt.json"
+      - name: Upload the tag receipt
+        id: receipt
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: release-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receipt.json
+          if-no-files-found: error
+          overwrite: false
 
   upload:
     needs: [verify, tag]
@@ -110,6 +126,8 @@ jobs:
       contents: read
       id-token: write
     env:
+      TAG_ATTEMPT: ${{ needs.tag.outputs.attempt }}
+      VERIFIED_ARTIFACT: ${{ needs.verify.outputs.artifact }}
       VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
       VERIFIED_DIGEST: ${{ needs.verify.outputs.digest }}
     steps:
@@ -126,11 +144,18 @@ jobs:
           artifact-ids: ${{ needs.verify.outputs.artifact }}
           path: ${{ runner.temp }}/release-artifacts
           merge-multiple: true
+      - name: Download the tag receipt
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          artifact-ids: ${{ needs.tag.outputs.receipt }}
+          path: ${{ runner.temp }}/tag-receipt
+          merge-multiple: true
       - name: Check the verified archives and registry
         id: prepare
         run: |
           python3 -I kit/bin/kit release publish --version "$VERSION" --stage registry-check \
-            --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts"
+            --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts" \
+            --receipt "$RUNNER_TEMP/tag-receipt/receipt.json"
       - name: Request a short-lived crates.io token
         if: steps.prepare.outputs.upload == 'true'
         uses: rust-lang/crates-io-auth-action@63a7064947ceca9989005e118db3a5fecdc9259f # v1.0.0
@@ -141,10 +166,11 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
           python3 -I kit/bin/kit release publish --version "$VERSION" --stage registry \
-            --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts"
+            --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts" \
+            --receipt "$RUNNER_TEMP/tag-receipt/receipt.json"
 
   finalize:
-    needs: [verify, upload]
+    needs: [verify, tag, upload]
     environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -153,6 +179,7 @@ jobs:
       attestations: write
       id-token: write
     env:
+      TAG_ATTEMPT: ${{ needs.tag.outputs.attempt }}
       VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
       VERIFIED_DIGEST: ${{ needs.verify.outputs.digest }}
     steps:

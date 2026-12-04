@@ -22,17 +22,17 @@ def kit_version() -> str:
     return (KIT_ROOT / "VERSION").read_text().strip()
 
 
-def git(args: list[str], cwd: Path, check: bool = True) -> str:
-    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+def git(args: list[str], cwd: Path, check: bool = True, *, env: dict[str, str] | None = None) -> str:
+    result = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True)
     if check and result.returncode != 0:
         raise KitError(f"git {' '.join(args)} failed in {cwd}:\n{result.stderr.strip()}")
     return result.stdout.strip()
 
 
-def kit_commit() -> str:
+def kit_commit(*, env: dict[str, str] | None = None) -> str:
     """The commit of the running kit, or "" when it isn't a clean git checkout."""
     try:
-        sha = git(["rev-parse", "HEAD"], KIT_ROOT)
+        sha = git(["rev-parse", "HEAD"], KIT_ROOT, env=env)
     except (KitError, FileNotFoundError):
         return ""
     return sha
@@ -62,10 +62,10 @@ def end_heading() -> None:
 
 
 def run(cmd: list[str] | str, cwd: Path, env: dict[str, str] | None = None, check: bool = True,
-        capture: bool = False) -> subprocess.CompletedProcess:
+        capture: bool = False, *, inherit_env: bool = True) -> subprocess.CompletedProcess:
     shown = cmd if isinstance(cmd, str) else shlex.join(cmd)
     print(f"$ {shown}", flush=True)
-    full_env = {**os.environ, **(env or {})}
+    full_env = {**(os.environ if inherit_env else {}), **(env or {})}
     result = subprocess.run(cmd, cwd=cwd, env=full_env, shell=isinstance(cmd, str), text=True,
                             capture_output=capture)
     if check and result.returncode != 0:

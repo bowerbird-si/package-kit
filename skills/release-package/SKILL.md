@@ -66,9 +66,10 @@ gh workflow run release.yml --ref main -f version=X.Y.Z
   `kit ci` and enforces the required bump. Rust packages run `cargo publish --workspace --dry-run`
   and verify the packaged archives. Go packages build a clean local consumer.
 - **Tag** claims the annotated release tags and checks that they peel to the verified commit.
+  It uploads a receipt with the run attempt, commit and checked crate or module names.
   Go submodules have their own tags. Use a module path suffix of `/vN` from major version 2.
 - **Rust upload** sends the verified `.crate` bytes in dependency order using a short-lived
-  OIDC token. **Go consumer** warms the public proxy and builds against the tagged modules
+  OIDC token after checking the tag receipt. **Go consumer** warms the public proxy and builds against the tagged modules
   without replacements on a fresh read-only runner.
 - **Finalize** creates the GitHub release from the changelog and attaches the attested
   artifacts. The attestation subjects are the verified `.crate` files for Rust and the
@@ -81,21 +82,34 @@ The workflow claims the verified tag before uploading. A crate name that has yet
 published needs a short-lived `publish-new` token scoped to that name. Deliver the token
 in a mode-0600 file. Follow the [crates.io guide](https://crates.io/docs/trusted-publishing).
 
+Take `KIT_PIN` from `[kit].commit` in the package's `kit.toml` at the dispatched commit.
+Set `PACKAGE_DIR` to the absolute package checkout path and `TOKEN_FILE` to the absolute
+token file path. Set `VERSION` and `RUN_ID` to the dispatched version and GitHub Actions run ID.
+Run from outside the package with `KIT_HOME` unset.
+
 ```sh
-scripts/kit release bootstrap --version X.Y.Z --run-id RUN_ID --token-file PATH
+KIT_DIR=$(mktemp -d)
+git clone --no-checkout https://github.com/bowerbird-si/package-kit.git "$KIT_DIR" &&
+git -C "$KIT_DIR" checkout --detach "$KIT_PIN" &&
+[ "$(git -C "$KIT_DIR" rev-parse HEAD)" = "$KIT_PIN" ] &&
+python3 -I "$KIT_DIR/bin/kit" --root "$PACKAGE_DIR" release bootstrap \
+  --version "$VERSION" --run-id "$RUN_ID" --token-file "$TOKEN_FILE"
 ```
 
-Use the kit pin from the release run. Bootstrap downloads the run's verified artifacts.
-You can pass `--artifacts DIRECTORY` to use a local copy of that bundle. The command checks
-the run, tag and bytes against GitHub before opening the token file. For a mixed workspace,
-bootstrap publishes new crates whose dependencies are available. The workflow uploads
-existing crates with their trusted publishers. Alternate bootstrap and failed-job retries
-if dependencies cross between the two groups. Configure Trusted Publishing for each new
-crate, enable Trusted Publishing Only and revoke the bootstrap token. Re-run the failed job.
+Bootstrap downloads the tag receipt and checks that Verify and Tag succeeded in the latest
+run attempt. It checks the annotated tag, approved crate names and verified bytes before
+opening the token file. Pass `--artifacts DIRECTORY` to use a local copy of the crate
+bundle. For a mixed workspace, bootstrap publishes new crates whose dependencies are
+available. The workflow uploads existing crates with their trusted publishers. Alternate
+bootstrap and workflow retries if dependencies cross between the two groups. Configure
+Trusted Publishing for each new crate, enable Trusted Publishing Only and revoke the
+bootstrap token. Re-run the workflow to finish publishing.
 
 ## 5. Resume and check
 
-Re-run failed jobs from the original run.
+Use **Re-run all jobs** on the original run when Verify or Tag ran in a different attempt
+or when you need another bootstrap. For upload or finalize failures after bootstrap, you
+can re-run the failed jobs if GitHub retains the successful tag job outputs.
 
 - If the tag exists and the crate has yet to upload, the workflow reuses the annotated tag
   when it points at the verified commit. Bootstrap first if the crate needs it.

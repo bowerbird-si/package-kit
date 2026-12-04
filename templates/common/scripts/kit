@@ -8,6 +8,7 @@
 #
 # Needs git and Python 3.11 or newer. KIT_HOME=<kit checkout> runs that checkout instead (kit development).
 set -eu
+export BOWERBIRD_KIT_WRAPPER=1
 root=$(cd "$(dirname "$0")/.." && pwd)
 if [ -n "${KIT_HOME:-}" ]; then exec python3 "$KIT_HOME/bin/kit" --root "$root" "$@"; fi
 commit=$(sed -n 's/^commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' "$root/kit.toml" | head -n 1)

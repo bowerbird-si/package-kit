@@ -69,11 +69,12 @@ def crate_record(name, version=None):
 
 
 class GitHub:
-    def __init__(self, repo, root, *, public=False):
+    def __init__(self, repo, root, *, public=False, child_env=None):
         self.repo = repo
         self.root = root
         self.token = None if public else (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
         self.public = public
+        self.child_env = child_env
 
     def __call__(self, path, *, method="GET", body=None):
         endpoint = f"repos/{self.repo}" + (f"/{path}" if path else "")
@@ -82,14 +83,35 @@ class GitHub:
         command = ["gh", "api", endpoint, "--method", method]
         if body is not None:
             reply = subprocess.run([*command, "--input", "-"], cwd=self.root, input=json.dumps(body),
-                                   text=True, capture_output=True)
+                                   text=True, capture_output=True, env=self.child_env)
         else:
-            reply = run(command, self.root, capture=True, check=False)
+            reply = run(command, self.root, env=self.child_env, capture=True, check=False,
+                        inherit_env=self.child_env is None)
         if reply.returncode:
             if method == "GET" and "(HTTP 404)" in reply.stderr:
                 return None
             raise KitError(f"gh api {endpoint}: {reply.stderr.strip()}")
         return json.loads(reply.stdout) if reply.stdout else None
+
+    def download_artifact(self, artifact_id, destination, limit):
+        token = self.token
+        if not token:
+            result = run(["gh", "auth", "token", "--hostname", "github.com"], self.root,
+                         env=self.child_env, inherit_env=self.child_env is None, capture=True, check=False)
+            if result.returncode or not result.stdout.strip():
+                raise KitError("GitHub authentication is required to download release artifacts")
+            token = result.stdout.strip()
+        endpoint = f"https://api.github.com/repos/{self.repo}/actions/artifacts/{artifact_id}/zip"
+        request = urllib.request.Request(endpoint, headers={"User-Agent": USER_AGENT})
+        # The API redirects to a signed storage URL. Keep the GitHub token on the first request.
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+        with urllib.request.urlopen(request, timeout=30) as reply:
+            remaining = limit
+            while chunk := reply.read(min(64 * 1024, remaining + 1)):
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise KitError("GitHub release artifact exceeds the download size limit")
+                destination.write(chunk)
 
     def pages(self, path, key=None):
         separator = "&" if "?" in path else "?"
@@ -255,10 +277,10 @@ def report_main(api, apply):
         print("main bypass actors: " + (", ".join(bypass) or "none"))
         if reviews:
             print("A required PR rule can block direct fast-forward pushes to main.")
-        return reviews, ci, no_force, no_delete, bypass, bool(reviews and fresh and (approvals or ci))
+        return reviews, ci, no_force, no_delete, bypass, fresh
 
-    reviews, ci, no_force, no_delete, bypass, reviewed = inspect()
-    if not bypass and no_force and no_delete and ((ci and not reviews) or reviewed):
+    reviews, ci, no_force, no_delete, bypass, fresh = inspect()
+    if ci and not bypass and no_force and no_delete and (not reviews or fresh):
         return True
     if bypass or reviews:
         print("Review the existing main protection settings in GitHub before applying the default.")
@@ -281,11 +303,22 @@ def report_immutable_releases(api):
                                                else "disabled or unavailable."))
 
 
+BOOTSTRAP_COMMAND = (
+    'python3 -I "$KIT_DIR/bin/kit" --root "$PACKAGE_DIR" release bootstrap '
+    '--version "$VERSION" --run-id "$RUN_ID" --token-file "$TOKEN_FILE"'
+)
+
+
 def first_publish(crates):
     print("First publish requires a crates.io API token: " + ", ".join(crates))
     print("  Dispatch the release from main. The workflow claims the verified tag before uploading.")
     print("  Create a short-lived publish-new token scoped to the new crate names and save it in a mode-0600 file.")
-    print("  scripts/kit release bootstrap --version X.Y.Z --run-id RUN_ID --token-file PATH")
+    print("  Use absolute paths and run outside the package with KIT_HOME unset.")
+    print("  Set KIT_PIN to the [kit] commit in kit.toml at the dispatched commit.")
+    print('  KIT_DIR=$(mktemp -d)')
+    print('  git clone --no-checkout https://github.com/bowerbird-si/package-kit.git "$KIT_DIR" &&')
+    print('  git -C "$KIT_DIR" checkout --detach "$KIT_PIN" &&')
+    print('  [ "$(git -C "$KIT_DIR" rev-parse HEAD)" = "$KIT_PIN" ] && ' + BOOTSTRAP_COMMAND)
     print("  See https://crates.io/docs/trusted-publishing")
 
 

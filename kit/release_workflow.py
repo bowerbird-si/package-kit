@@ -9,14 +9,16 @@ import json
 import os
 import re
 import stat
+import sys
 import tarfile
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 from urllib.parse import quote
 
 from . import ci, config, crate_upload, oss_check, release, release_setup
-from .util import KitError, git, kit_commit, kit_version, run
+from .util import KIT_ROOT, KitError, git, kit_commit, kit_version, run
 
 
 def _output(**values):
@@ -286,38 +288,83 @@ def verify(root, version, directory):
         manifest.write_text(json.dumps({
             "repo": repo, "commit": head, "version": version,
             "run_id": os.environ.get("GITHUB_RUN_ID", ""),
+            "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
             "crates": checksums,
         }, sort_keys=True) + "\n")
         digest = _sha(manifest)
-        bundle = _bundle(directory, repo, head, version, digest, os.environ.get("GITHUB_RUN_ID", ""))
+        bundle = _bundle(directory, repo, head, version, digest, os.environ.get("GITHUB_RUN_ID", ""),
+                         os.environ.get("GITHUB_RUN_ATTEMPT", ""))
         list(crate_upload.ordered(bundle))
-    _output(commit=head, digest=digest)
+    else:
+        digest = _module_digest(tags)
+    _output(commit=head, digest=digest, attempt=os.environ.get("GITHUB_RUN_ATTEMPT", ""))
     print(f"Verified v{version} at {head}.")
     if artifacts:
         print(f"Release artifacts: {directory}")
 
 
 MANIFEST = "verified.json"
+RECEIPT = "receipt.json"
+MAX_RELEASE_JSON = 64 * 1024
+MAX_BUNDLE_ZIP = crate_upload.MAX_BUNDLE + 1024**2
+ID = re.compile(r"[1-9][0-9]*")
 
 
-def _bundle(directory, repo, head, version, digest, run_id):
-    path = directory / MANIFEST
-    if path.is_symlink() or not path.is_file():
-        raise KitError("missing regular verified manifest")
-    data = path.read_bytes()
+def _module_paths(tags):
+    return sorted(path for path, _ in tags.values())
+
+
+def _module_digest(tags):
+    return hashlib.sha256(json.dumps(_module_paths(tags)).encode()).hexdigest()
+
+
+def _read_release_json(path, label):
+    if not path.exists():
+        raise KitError(f"missing {label}")
+    return crate_upload.read_regular(path, MAX_RELEASE_JSON, label)
+
+
+def _bundle(directory, repo, head, version, digest, run_id, run_attempt, *, approved=None):
+    data = _read_release_json(directory / MANIFEST, "verified manifest")
     if hashlib.sha256(data).hexdigest() != digest:
         raise KitError("release manifest differs from verification")
     manifest = json.loads(data)
-    if (manifest["repo"], manifest["commit"], manifest["version"], manifest["run_id"]) != (
-            repo, head, version, run_id):
-        raise KitError("verified manifest belongs to a different release run")
-    checksums = manifest["crates"]
-    archives = [crate_upload.Archive.load(directory, name, version, checksum)
-                for name, checksum in checksums.items()]
-    if not archives or {path.name for path in directory.iterdir()} != {
-            MANIFEST, *(f"{archive.name}-{version}.crate" for archive in archives)}:
+    if not isinstance(manifest, dict) or tuple(manifest.get(key) for key in (
+            "repo", "commit", "version", "run_id", "run_attempt")) != (repo, head, version, run_id, run_attempt):
+        raise KitError("verified manifest belongs to a different release run attempt")
+    checksums = manifest.get("crates")
+    if not isinstance(checksums, dict) or not checksums or any(
+            not crate_upload.NAME.fullmatch(name) or not isinstance(checksum, str)
+            or not crate_upload.SHA256.fullmatch(checksum) for name, checksum in checksums.items()):
+        raise KitError("invalid verified crate checksums")
+    if approved is not None and sorted(checksums) != approved:
+        raise KitError("verified crate names differ from the tag receipt or checked-out Cargo manifests")
+    files = _rust_artifacts(directory, checksums, version)
+    if {path.name for path in directory.iterdir()} != {MANIFEST, *(path.name for path in files)}:
         raise KitError("release artifacts directory contains an unexpected set of verified files")
-    return archives
+    sizes = [crate_upload.file_size(path) for path in files]
+    if any(size > crate_upload.MAX_CRATE for size in sizes) or sum(sizes) > crate_upload.MAX_BUNDLE:
+        raise KitError("verified crate archives exceed the compressed size limit")
+    return [crate_upload.Archive.load(directory, name, version, checksum) for name, checksum in checksums.items()]
+
+
+def _receipt(repo, head, version, run_id, attempt, artifact, digest, *, crates=None, modules=None):
+    return {"repo": repo, "commit": head, "version": version, "run_id": run_id, "run_attempt": attempt,
+            "artifact_id": artifact, "digest": digest, "crates": crates, "modules": modules}
+
+
+def _validate_rust_receipt(receipt, repo, head, version, run_id, attempt, artifact, digest):
+    if not isinstance(receipt, dict):
+        raise KitError("invalid tag receipt")
+    names = receipt.get("crates")
+    if (not isinstance(names, list) or not names or
+            not all(isinstance(name, str) and crate_upload.NAME.fullmatch(name) for name in names) or
+            names != sorted(set(names))):
+        raise KitError("invalid crate names in tag receipt")
+    if (not ID.fullmatch(artifact) or not crate_upload.SHA256.fullmatch(digest) or receipt !=
+            _receipt(repo, head, version, run_id, attempt, artifact, digest, crates=names)):
+        raise KitError("tag receipt differs from the verified release bundle")
+    return names
 
 
 def _tag_object(api, tag, head):
@@ -384,8 +431,15 @@ def _require_tag(api, tag, head):
         raise KitError(f"missing verified annotated tag {tag}")
 
 
-def _workflow_bundle(args, repo):
-    return _bundle(args.artifacts, repo, args.commit, args.target, args.digest, os.environ["GITHUB_RUN_ID"])
+def _workflow_bundle(args, repo, attempt, *, approved=None):
+    return _bundle(args.artifacts, repo, args.commit, args.target, args.digest, os.environ["GITHUB_RUN_ID"], attempt,
+                   approved=approved)
+
+
+def _child_env():
+    # Keep registry credentials, Git overrides and interpreter settings out of child processes.
+    paths = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    return {"PATH": os.pathsep.join(path for path in paths if os.path.isabs(path)) or os.defpath}
 
 
 def _registry_ready(registry, archives):
@@ -400,14 +454,21 @@ def _registry_ready(registry, archives):
 def upload(args):
     repo = os.environ.get("GITHUB_REPOSITORY", "").lower()
     _dispatch(repo, args.commit)
-    if not re.fullmatch(r"bowerbird-si/[a-z0-9_-]+", repo) or kit_commit() != os.environ.get("KIT_SHA"):
+    if not re.fullmatch(r"bowerbird-si/[a-z0-9_-]+", repo) or kit_commit(env=_child_env()) != os.environ.get("KIT_SHA"):
         raise KitError("the uploader requires the pinned kit and the package repository")
     api = release_setup.GitHub(repo, None, public=True)
     tag = f"v{args.target}"
     release_setup.require_environment(api)
     _require_current_main(api, args.commit)
     _require_tag(api, tag, args.commit)
-    archives = _workflow_bundle(args, repo)
+    run_id = os.environ["GITHUB_RUN_ID"]
+    attempt = os.environ.get("TAG_ATTEMPT", "")
+    artifact = os.environ.get("VERIFIED_ARTIFACT", "")
+    if not ID.fullmatch(attempt) or not args.receipt:
+        raise KitError("registry upload requires a tag receipt from the verified run")
+    receipt = json.loads(_read_release_json(args.receipt, "tag receipt"))
+    names = _validate_rust_receipt(receipt, repo, args.commit, args.target, run_id, attempt, artifact, args.digest)
+    archives = _workflow_bundle(args, repo, attempt, approved=names)
     registry = crate_upload.Registry()
     ready, blocked = _registry_ready(registry, archives)
     if args.stage == "registry-check":
@@ -427,23 +488,37 @@ def upload(args):
 def package_stage(root, args):
     cfg, head, repo = _candidate(root, args.commit, publish=True)
     tag = f"v{args.target}"
-    api = release_setup.GitHub(repo, root)
+    api = release_setup.GitHub(repo, root, public=args.stage in {"archive", "consumer"})
     notes = changelog_notes(root, args.target)
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT" if args.stage == "tag" else "TAG_ATTEMPT", "")
+    if args.stage == "tag" and (
+            not args.receipt or not ID.fullmatch(attempt) or os.environ.get("VERIFY_ATTEMPT") != attempt):
+        raise KitError("tagging requires verification from the same run attempt; re-run all jobs")
+    names = modules = artifact = None
     if cfg.language == "rust":
         names, _ = crates(root, args.target)
-        archives = _workflow_bundle(args, repo)
-        if sorted(archive.name for archive in archives) != names:
-            raise KitError("verified crates differ from the checked-out Cargo manifests")
+        archives = _workflow_bundle(args, repo, attempt, approved=names)
         tags = {tag: None}
+        if args.stage == "tag":
+            artifact = os.environ.get("VERIFIED_ARTIFACT", "")
+            if not ID.fullmatch(artifact):
+                raise KitError("missing verified artifact ID")
     else:
         tags = go_tags(root, args.target, repo)
+        modules = _module_paths(tags)
     if args.stage == "tag":
+        if cfg.language == "go" and args.digest != _module_digest(tags):
+            raise KitError("verified modules differ from the checked-out Go manifests")
         for candidate in tags:
             _tag_object(api, candidate, head)
         for candidate in tags:
             _require_current_main(api, head)
             _tag(api, candidate, head)
             _require_tag(api, candidate, head)
+        record = _receipt(repo, head, args.target, os.environ["GITHUB_RUN_ID"], attempt, artifact, args.digest,
+                          crates=names, modules=modules)
+        args.receipt.write_text(json.dumps(record, sort_keys=True) + "\n")
+        _output(attempt=attempt)
         return
     for candidate in tags:
         _require_tag(api, candidate, head)
@@ -482,7 +557,7 @@ def _read_token(path):
     return token.decode("ascii")
 
 
-def _bootstrap_run(api, repo, run_id):
+def _bootstrap_run(api, repo, run_id, kit_pin):
     run_record = api(f"actions/runs/{run_id}")
     if not run_record or (
             str(run_record["id"]), run_record["event"], run_record["head_branch"], run_record["path"],
@@ -490,51 +565,115 @@ def _bootstrap_run(api, repo, run_id):
     ) != (run_id, "workflow_dispatch", "main", oss_check.RELEASE_WORKFLOW, repo, repo):
         raise KitError("bootstrap requires a release.yml dispatch on main of this repository")
     head = run_record["head_sha"]
-    if not re.fullmatch(r"[0-9a-f]{40}", head):
-        raise KitError("invalid release run commit")
+    attempt = str(run_record["run_attempt"])
+    if not re.fullmatch(r"[0-9a-f]{40}", head) or not ID.fullmatch(attempt):
+        raise KitError("invalid release run commit or attempt")
     workflow = api(f"contents/{oss_check.RELEASE_WORKFLOW}?ref={head}")
-    expected = oss_check.rendered_release("rust", kit_commit(), kit_version())
+    expected = oss_check.rendered_release("rust", kit_pin, kit_version())
     if not workflow or base64.b64decode(workflow["content"]) != expected.encode():
         raise KitError("use the pinned kit from the release run to bootstrap")
-    # The canonical workflow names the immutable artifact with verify's manifest
-    # digest. The GitHub run's listing authenticates that digest even for a local copy.
-    candidates = []
-    for row in api.pages(f"actions/runs/{run_id}/artifacts", "artifacts"):
-        match = re.fullmatch(r"release-([1-9][0-9]*)-([0-9a-f]{64})", row["name"])
-        if match and not row["expired"]:
-            candidates.append((int(match[1]), row["name"], match[2]))
-    if not candidates or len({candidate[2] for candidate in candidates}) != 1:
-        raise KitError("release run needs an available, unambiguous verified artifact")
-    _, name, digest = max(candidates)
-    return head, name, digest
+    jobs = list(api.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs"))
+    for name in ("verify", "tag"):
+        matches = [job for job in jobs if job["name"] == name]
+        if len(matches) != 1 or (
+                str(matches[0]["run_id"]), matches[0]["head_sha"], matches[0]["status"], matches[0]["conclusion"]
+        ) != (run_id, head, "completed", "success"):
+            raise KitError(f"bootstrap requires successful {name} in release attempt {attempt}; re-run all jobs")
+    artifacts = list(api.pages(f"actions/runs/{run_id}/artifacts", "artifacts"))
+    return head, attempt, artifacts
+
+
+def _find_artifact(artifacts, name):
+    matches = [row for row in artifacts if row["name"] == name]
+    if len(matches) != 1 or matches[0]["expired"] or not ID.fullmatch(str(matches[0]["id"])):
+        raise KitError(f"missing or ambiguous release artifact {name}")
+    return matches[0]
+
+
+def _artifact_files(api, artifact, files, directory, limit):
+    with tempfile.TemporaryFile() as bundle:
+        api.download_artifact(str(artifact["id"]), bundle, limit)
+        bundle.seek(0)
+        if artifact.get("digest") != f"sha256:{hashlib.file_digest(bundle, 'sha256').hexdigest()}":
+            raise KitError("downloaded release artifact differs from GitHub's digest")
+        with zipfile.ZipFile(bundle) as archive:
+            entries = archive.infolist()
+            if len(entries) != len(files) or {entry.filename for entry in entries} != files.keys():
+                raise KitError("release artifact contains unexpected files")
+            if any(entry.file_size > files[entry.filename] or
+                   stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG) for entry in entries):
+                raise KitError("release artifact contains an oversized or non-regular file")
+            if sum(entry.file_size for entry in entries if entry.filename.endswith(".crate")) > crate_upload.MAX_BUNDLE:
+                raise KitError("release artifact exceeds the aggregate compressed crate limit")
+            for entry in entries:
+                with archive.open(entry) as file:
+                    data = file.read(entry.file_size + 1)
+                if len(data) != entry.file_size:
+                    raise KitError("release artifact entry differs from its declared size")
+                (directory / entry.filename).write_bytes(data)
+
+
+def _bootstrap_context(root):
+    root = root.resolve()
+    if (not sys.flags.isolated or "BOWERBIRD_KIT_WRAPPER" in os.environ or "KIT_HOME" in os.environ
+            or Path.cwd().resolve().is_relative_to(root) or KIT_ROOT.is_relative_to(root)):
+        raise KitError("bootstrap requires a separately verified kit checkout and a working directory outside "
+                       "the package, with KIT_HOME unset. Run:\n  " + release_setup.BOOTSTRAP_COMMAND)
+    env = _child_env()
+    # Discard relative and package-controlled executable paths.
+    env["PATH"] = os.pathsep.join(path for path in env["PATH"].split(os.pathsep)
+                                 if not Path(path).resolve().is_relative_to(root)) or os.defpath
+    return env
 
 
 def bootstrap(root, args):
+    git_env = _bootstrap_context(root)
     cfg = config.load(root)
     if cfg.language != "rust":
         raise KitError("only Rust packages use registry bootstrap")
+    kit_pin = kit_commit(env=git_env)
+    if not kit_pin or kit_pin != cfg.kit_commit:
+        raise KitError("the separately obtained kit checkout must match the package's kit.toml pin")
     repo = f"bowerbird-si/{cfg.name}"
-    api = release_setup.GitHub(repo, root)
+    gh_env = {**git_env, **{key: os.environ[key] for key in ("HOME", "XDG_CONFIG_HOME", "GH_CONFIG_DIR")
+                          if key in os.environ}}
+    api = release_setup.GitHub(repo, KIT_ROOT, child_env=gh_env)
     run_id = args.run_id
     if run_id is None and args.artifacts:
-        run_id = json.loads((args.artifacts / MANIFEST).read_text())["run_id"]
+        manifest = json.loads(_read_release_json(args.artifacts / MANIFEST, "verified manifest"))
+        run_id = manifest.get("run_id") if isinstance(manifest, dict) else None
     if run_id is None:
         main = api("git/ref/heads/main")["object"]["sha"]
         _require_tag(api, f"v{args.target}", main)
         runs = api(f"actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch&head_sha={main}")
         if runs and runs["workflow_runs"]:
             run_id = str(runs["workflow_runs"][0]["id"])
-    if not isinstance(run_id, str) or not re.fullmatch(r"[1-9][0-9]*", run_id):
+    if not isinstance(run_id, str) or not ID.fullmatch(run_id):
         raise KitError("could not identify the release run; pass --run-id")
-    head, name, digest = _bootstrap_run(api, repo, run_id)
+    head, attempt, artifacts = _bootstrap_run(api, repo, run_id, kit_pin)
     _require_current_main(api, head)
     _require_tag(api, f"v{args.target}", head)
     with tempfile.TemporaryDirectory() as temp:
-        directory = args.artifacts or Path(temp)
-        if not args.artifacts:
-            run(["gh", "run", "download", run_id, "--repo", repo, "--name", name,
-                 "--dir", str(directory)], root)
-        archives = _bundle(directory, repo, head, args.target, digest, run_id)
+        scratch = Path(temp)
+        receipt_artifact = _find_artifact(artifacts, f"release-receipt-{attempt}")
+        _artifact_files(api, receipt_artifact, {RECEIPT: MAX_RELEASE_JSON}, scratch, 2 * MAX_RELEASE_JSON)
+        receipt = json.loads(_read_release_json(scratch / RECEIPT, "tag receipt"))
+        digest = receipt.get("digest") if isinstance(receipt, dict) else None
+        if not isinstance(digest, str) or not crate_upload.SHA256.fullmatch(digest):
+            raise KitError("invalid digest in tag receipt")
+        bundle = _find_artifact(artifacts, f"release-{attempt}-{digest}")
+        names = _validate_rust_receipt(receipt, repo, head, args.target, run_id, attempt, str(bundle["id"]), digest)
+        directory = args.artifacts
+        if not directory:
+            directory = scratch / "bundle"
+            directory.mkdir()
+            files = {f"{name}-{args.target}.crate": crate_upload.MAX_CRATE for name in names}
+            _artifact_files(api, bundle, {MANIFEST: MAX_RELEASE_JSON, **files}, directory, MAX_BUNDLE_ZIP)
+        archives = _bundle(directory, repo, head, args.target, digest, run_id, attempt, approved=names)
+        _bootstrap_publish(api, repo, head, args, archives)
+
+
+def _bootstrap_publish(api, repo, head, args, archives):
     registry = crate_upload.Registry()
     ready, blocked, new = registry.plan(archives, bootstrap=True)
     if not ready:
@@ -595,5 +734,5 @@ def main(root, args):
                 raise KitError("archive requires an output directory")
             package_stage(root, args)
         return 0
-    except (OSError, ValueError, KeyError, tarfile.TarError) as error:
+    except (OSError, ValueError, KeyError, RecursionError, tarfile.TarError, zipfile.BadZipFile) as error:
         raise KitError(f"kit release: {error}") from error
