@@ -5,6 +5,14 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-04
+
+### Fixed
+
+- `oss-check --network` asks the docs site to check the registry (crates.io or the Go proxy) only once the
+  newest dated changelog version has its release tag. A release pull request still gets every other docs
+  check before the tag exists.
+
 ## [0.1.5] - 2026-12-04
 
 ### Fixed

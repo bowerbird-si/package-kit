@@ -84,6 +84,29 @@ def ecosystem(cfg: KitToml) -> str:
     return f"laravel-{cfg.language}" if cfg.laravel else cfg.language
 
 
+def released_tag_exists(root: Path) -> bool:
+    """The newest dated changelog version has its release tag, locally or on origin.
+
+    The docs site's registry check (is the version on crates.io or the Go proxy?) only makes sense after
+    the release: a release pull request adds the dated section before the tag and the upload exist.
+    """
+    from .stats import latest_release
+    release = latest_release(root)
+    if not release:
+        return False
+    names = {f"v{release['version']}"}
+    try:
+        local = git(["tag", "--list", f"v{release['version']}", f"*/v{release['version']}"], root).split()
+        if local:
+            return True
+        remote = git(["ls-remote", "--tags", "origin", f"refs/tags/v{release['version']}",
+                      f"refs/tags/*/v{release['version']}"], root)
+    except KitError:
+        return False
+    return any(line.split("refs/tags/")[-1].removesuffix("^{}").endswith(tuple(names))
+               for line in remote.splitlines() if "refs/tags/" in line)
+
+
 def validate(root: Path, cfg: KitToml, repo: str, sha: str, network: bool) -> list[str]:
     """Run `scripts/sync.py check-package` from the pinned docs site over the package's checkout."""
     docs_root = fetch_docs(repo, sha, network)
@@ -93,7 +116,7 @@ def validate(root: Path, cfg: KitToml, repo: str, sha: str, network: bool) -> li
         cmd = [sys.executable, "-B", str(docs_root / "scripts" / "sync.py"), "check-package", str(root),
                "--slug", cfg.slug, "--ecosystem", ecosystem(cfg), "--entry", str(entry_file),
                "--kit-dir", str(KIT_ROOT), "--json"]
-        if network:
+        if network and released_tag_exists(root):
             cmd.append("--registry")
         result = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     try:

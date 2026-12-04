@@ -64,3 +64,16 @@ class DocsValidatorTests(PackageTestCase):
             (root / "docs/index.md").unlink()
             errors = docs_validator.validate(root, cfg, oss_check.DOCS_REPO, oss_check.DOCS_PIN, network=True)
         self.assertTrue(any("index.md" in error for error in errors), errors)
+
+
+class RegistryGateTests(PackageTestCase):
+    def test_registry_checks_wait_for_the_release_tag(self):
+        root, _ = self.package()
+        commit(root)
+        self.assertFalse(docs_validator.released_tag_exists(root))  # no dated release
+        put(root, "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-04\n")
+        commit(root, "chore(release): v0.1.0")
+        self.assertFalse(docs_validator.released_tag_exists(root))  # the release PR: no tag yet
+        from kit.util import git
+        git(["tag", "v0.1.0"], root)
+        self.assertTrue(docs_validator.released_tag_exists(root))
