@@ -19,8 +19,8 @@ php = "{{php_version}}"
 
 [regenerate]
 setup = "install-php-extensions @composer >/dev/null"
-command = "conformance/generate.sh"
-outputs = ["conformance/fixtures"]
+command = "{{regen_command}}"
+outputs = ["{{regen_output}}"]
 
 {{/follower}}[fixtures]
 {{^follower}}count = 0

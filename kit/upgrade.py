@@ -133,10 +133,40 @@ def _upgrade(root: Path) -> int:
     return 0
 
 
+def detect_name(root: Path, lang: str) -> str:
+    """The package's name: the GitHub repository, else the manifest, else the folder."""
+    try:
+        url = git(["remote", "get-url", "origin"], root)
+    except KitError:
+        url = ""
+    m = re.search(r"[/:]bowerbird-si/([A-Za-z0-9._-]+?)(?:\.git)?/?$", url)
+    if m:
+        return m.group(1).lower()
+    if lang == "rust" and (root / "Cargo.toml").is_file():
+        from . import oss_check
+        _, members = oss_check.cargo_manifests(root)
+        names = [m["package"]["name"] for _, m in members if oss_check.publishable(m)]
+        if names:
+            return min(names, key=len)  # the adapter or main crate, not its -core companion
+    if lang == "go" and (root / "go.mod").is_file():
+        module = re.search(r"(?m)^module\s+(\S+)", (root / "go.mod").read_text())
+        if module:
+            return re.sub(r"/v\d+$", "", module.group(1)).rsplit("/", 1)[-1].lower()
+    return root.name.lower()
+
+
+def detect_fixtures(root: Path) -> str | None:
+    for candidate in ("conformance/fixtures", "conformance/expected"):
+        if (root / candidate).is_dir():
+            return candidate
+    return None
+
+
 def _adopt(root: Path, args) -> int:
     if not args.lang or not args.kind:
         raise KitError("kit upgrade --adopt needs --lang and --kind")
-    name = args.name or root.name
+    name = args.name or detect_name(root, args.lang)
+    print(f"Package name: {name} (pass --name to change it)")
     upstream = getattr(args, "upstream", None)
     real_port = args.kind == "port" and bool(upstream)
     args_for_context = Namespace(name=name, lang=args.lang, kind="port" if real_port else "original",
@@ -145,6 +175,12 @@ def _adopt(root: Path, args) -> int:
                                  no_laravel=not name.startswith(f"laravel-{args.lang}-"),
                                  fixtures_from=getattr(args, "fixtures_from", None) if real_port else None)
     ctx = new.context(args_for_context)
+    existing = detect_fixtures(root)
+    if existing:
+        ctx["regen_output"] = existing
+    if not (root / ctx["regen_command"]).is_file():
+        print(f"! {ctx['regen_command']} doesn't exist: set [regenerate] command in parity.toml to the "
+              "command that regenerates your fixtures")
     files = [(rel, "common") for rel in ADOPT_FILES]
     if not _exists(root / "docs" / "index.md"):
         # A docs folder is written whole, so the index never links a page that doesn't exist.

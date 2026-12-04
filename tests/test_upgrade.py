@@ -1,3 +1,4 @@
+import unittest
 import contextlib
 import io
 import os
@@ -76,3 +77,22 @@ class UpgradeTests(GeneratedTestCase):
         self.assertTrue(config.load(root).is_port)
         self.assertTrue((root / "parity.toml").is_file())
         self.assertTrue((root / ".claude/skills").is_symlink())
+
+
+class DetectTests(unittest.TestCase):
+    def test_name_from_remote_manifest_or_folder(self):
+        import tempfile
+        from pathlib import Path
+        from kit import upgrade
+        from kit.util import git
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Checkout"
+            root.mkdir()
+            git(["init", "-q"], root)
+            (root / "go.mod").write_text("module github.com/bowerbird-si/laravel-go-thing/v2\n\ngo 1.27\n")
+            self.assertEqual(upgrade.detect_name(root, "go"), "laravel-go-thing")
+            git(["remote", "add", "origin", "https://github.com/bowerbird-si/laravel-go-other.git"], root)
+            self.assertEqual(upgrade.detect_name(root, "go"), "laravel-go-other")
+            (root / "go.mod").unlink()
+            git(["remote", "remove", "origin"], root)
+            self.assertEqual(upgrade.detect_name(root, "go"), "checkout")

@@ -131,6 +131,8 @@ def context(args) -> dict:
             raise KitError("--fixtures-from is github.com/bowerbird-si/<repo>@<40-hex sha>:<path>")
     ctx.update({"follower": bool(source), "owner": kind == "port" and not source, "fixtures_source": source or "",
                 "fixtures_path": "testdata/conformance" if lang == "go" else "conformance/fixtures"})
+    ctx.setdefault("regen_command", "conformance/generate.sh")
+    ctx.setdefault("regen_output", "conformance/fixtures")
     ctx["quickstart_rust"] = render(QUICKSTART_RUST, ctx).rstrip("\n")
     ctx["quickstart_go"] = render(QUICKSTART_GO, ctx).rstrip("\n")
     return ctx

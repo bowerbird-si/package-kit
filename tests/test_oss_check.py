@@ -351,3 +351,36 @@ class AiAttributionTests(unittest.TestCase):
                      "Generated with the PHP oracle in conformance/php", "Signed-off-by: Bowerbird SI"]:
             with self.subTest(line=line):
                 self.assertFalse(oss_check.AI_TRAILER_RE.search(line) or oss_check.GENERATED_WITH_RE.search(line))
+
+
+class AuditNoiseTests(PackageTestCase):
+    def test_addresses_in_test_data_pass_but_names_do_not(self):
+        root, cfg = self.package()
+        put(root, "conformance/cases/str.json", '{"args": ["someone@realdomain.biz", "mailto:x@realdomain.biz"]}\n')
+        put(root, "crates/laravel-rust-demo/tests/inputs.rs", 'const A: &str = "a@realdomain.biz";\n')
+        r = oss_check.Report()
+        oss_check.check_privacy(root, cfg, r, tracked_files(root))
+        self.assertEqual([f for f in r.errors if f.rule == "privacy"], [])
+        test_list = frozenset({names.digest("jane")})
+        with patch.object(names, "blocked", lambda: test_list):
+            put(root, "conformance/cases/who.json", '{"args": ["Jane"]}\n')
+            r = oss_check.Report()
+            oss_check.check_privacy(root, cfg, r, tracked_files(root))
+        self.assertTrue(any("personal name" in f.message for f in r.errors))
+
+    def test_doc_comments_are_publisher_copy(self):
+        root, cfg = self.package()
+        put(root, "crates/laravel-rust-demo/src/extra.rs", '/// Ask a@realdomain.biz.\nconst B: &str = "b@realdomain.biz";\n')
+        r = oss_check.Report()
+        oss_check.check_privacy(root, cfg, r, tracked_files(root))
+        self.assertEqual([f.where for f in r.errors], ["crates/laravel-rust-demo/src/extra.rs:1"])
+
+    def test_publish_workspace_false_is_internal(self):
+        root, cfg = self.package()
+        replace(root, "Cargo.toml", 'authors = ["Bowerbird SI"]', 'authors = ["Bowerbird SI"]\npublish = false')
+        put(root, "crates/internal/Cargo.toml", '[package]\nname = "internal"\nversion = "0.1.0"\npublish.workspace = true\n')
+        put(root, "crates/internal/src/lib.rs", "")
+        _, members = oss_check.cargo_manifests(root)
+        internal = [m for _, m in members if m["package"]["name"] == "internal"][0]
+        self.assertFalse(oss_check.publishable(internal))
+        self.assertFalse(oss_check.publishable({"package": {"publish": []}}))
