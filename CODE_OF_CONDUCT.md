@@ -52,10 +52,14 @@ applies when an individual is officially representing the community in public sp
 
 ## Reporting
 
-Report behaviour that breaks this code of conduct privately to the maintainers: open a private
-vulnerability report on any `bowerbird-si` repository (Security tab, **Report a vulnerability**) and
-start the title with "Conduct:". Only the maintainers can see it. All reports are reviewed and
-investigated promptly and fairly, and the privacy of the reporter is respected.
+Report behaviour that breaks this code of conduct privately through one route: a private vulnerability
+report on the [`bowerbird-si/.github`](https://github.com/bowerbird-si/.github/security/advisories/new)
+repository, with a title starting "Conduct:". It reaches the organisation's owners and security
+managers, and no one else. If the report concerns one of them, say so in the title; that person takes
+no part in handling it. Package security problems go to the affected repository instead.
+
+All reports are reviewed and investigated promptly and fairly, and the privacy of the reporter is
+respected.
 
 ## Enforcement guidelines
 

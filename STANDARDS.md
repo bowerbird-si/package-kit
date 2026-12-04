@@ -4,11 +4,13 @@ The rules every `bowerbird-si` package follows: Laravel for Rust and Laravel for
 PHP packages and original packages alike. They are written for anyone who contributes, people and
 agents.
 
-Rules marked **(ports only)** apply to packages that port a PHP package. A package is a port when it has
-a `parity.toml`. Original packages have a `design/` folder with a spec and a decision log instead.
+Rules marked **(ports only)** apply to packages that port a PHP package. A package's kind is set once,
+when it is generated (`kind = "port"` or `"original"` in `kit.toml`), and changing it is reviewed like
+a breaking change. Ports have a `parity.toml`; original packages have a `design/` folder with a spec and
+a decision log instead.
 
-`oss-check` (part of the kit) enforces what can be checked by a machine. The rest is checked in review.
-Each rule that `oss-check` enforces says so.
+`oss-check` (part of the kit) enforces what a machine can check, and each rule it enforces says so. The
+rest is checked in review.
 
 **Contents**
 [1 Naming](#1-naming) ·
@@ -19,7 +21,7 @@ Each rule that `oss-check` enforces says so.
 [6 Layout](#6-repository-layout) ·
 [7 Compatibility](#7-compatibility) ·
 [8 Quality](#8-quality) ·
-[9 Security](#9-security) ·
+[9 Security and privacy](#9-security-and-privacy) ·
 [10 Contributing](#10-contributing) ·
 [11 Releases](#11-releases) ·
 [12 Lifecycle](#12-lifecycle) ·
@@ -41,26 +43,32 @@ Each rule that `oss-check` enforces says so.
 
 ## 2. Licence and credit
 
-- Every package is MIT licensed: `LICENSE` reads `Copyright (c) <year> Bowerbird SI`. Cargo and Go
-  metadata say `MIT`. Enforced by `oss-check`.
-- The README credits every PHP package the package is based on, with a link.
-- `NOTICE` (or `CREDITS.md`) keeps every third-party notice exactly as the upstream wrote it. Upstream
-  rights holders stay named. Bundled assets (fonts, images, data) ship with their licence files.
+- Every package is MIT licensed: `LICENSE` at the repository root reads
+  `Copyright (c) <year> Bowerbird SI`. Rust crates also say `license = "MIT"` and ship `LICENSE` in the
+  packaged crate; a Go module ships `LICENSE` at its root (Go has no licence field). Enforced by
+  `oss-check`.
+- The README credits every PHP package or project the package is based on, by name and link.
+- `NOTICE` (or `CREDITS.md`) keeps every third-party notice exactly as the upstream wrote it, upstream
+  rights holders included. Bundled assets (fonts, images, data) ship with their licence files.
 - Ported code and generated tables carry a provenance header: source, version and licence.
 - Nothing is ported from php-src, ICU or other C sources: implement from observable behaviour.
   Permissively licensed PHP packages (MIT, BSD) may be ported with attribution.
 
 ## 3. Wording
 
-- Every Laravel package says: "Community package, not affiliated with Laravel." In the README, the
-  crate or module description and the docs. Enforced by `oss-check`.
-- The trust line "Used in production across multiple projects" is **off by default**. A package opts in
-  (`trust_line = true` in `kit.toml`) only when it is true. Enforced by `oss-check`.
+- Every Laravel package says "Community package, not affiliated with Laravel." in the README, the crate
+  description (Rust) and the docs index. Enforced by `oss-check`.
+- The trust line "Used in production across multiple projects" is **off by default**. A maintainer sets
+  `trust_line = true` in `kit.toml` only after confirming the package runs in at least two separate
+  production projects. The README and the docs site take the value from the same reviewed commit.
+  Enforced by `oss-check`.
 - Name Bowerbird only when Bowerbird runs the package (`used_in_bowerbird = true` in `kit.toml`).
 - Never name other projects or customers.
 - Publisher-written copy (README, docs, changelog, metadata, comments) contains no email address, no
-  `mailto:` link and no personal name. Third-party notices are left as they are. Enforced by
+  `mailto:` link and no personal name. Credit projects and packages by link; credit a contribution by
+  linking its pull request. Legally required third-party notices are kept as written. Enforced by
   `oss-check`. People reach the maintainers through GitHub issues and private vulnerability reports.
+- No UTM or other tracking parameters in links.
 
 ## 4. README
 
@@ -68,7 +76,7 @@ The README is the package's front page. The `readme` skill teaches it. The secti
 order:
 
 1. The title, the badge row ([16](#16-trust-and-authority)) and one paragraph on what the package does.
-2. A quick start that compiles in CI (it lives in `examples/`).
+2. A quick start that compiles in CI (it lives in the package's examples).
 3. **(ports only)** The parity table, generated from `parity.toml`.
 4. **(ports only)** Differences from PHP: honest and specific.
 5. Installation and configuration.
@@ -82,19 +90,25 @@ Generated sections sit between `<!-- kit:<name> -->` and `<!-- /kit:<name> -->` 
 ## 5. Parity (ports only)
 
 A port promises PHP's behaviour. `parity.toml` says how much of it, in a form users and machines can
-read. The format is in [`parity/README.md`](parity/README.md); `oss-check` validates it.
+read. The format is in the kit's `parity/README.md`; `oss-check` validates it.
 
 - It records the upstream package, its pinned version and commit, the pinned PHP environment and the
   command that regenerates the fixtures.
-- It has a coverage matrix: one row per upstream ability (public method, config key, route, command,
-  helper, view, event). Each row is `covered` (with the tests that prove it), `diverged` (with a
-  reviewed reason) or `planned`. No ability is left out.
-- Levels:
-  - `partial`: some abilities are still `planned`;
-  - `core`: every row marked `core` is covered or diverged;
+- **The coverage matrix** has one row per upstream ability: public method, helper, config key and its
+  default, route, command, view, event, validation rule. The inventory is complete and reviewed; nothing
+  is left out. Each row is:
+  - `covered`: named tests prove it. Each test entry points at a specific test or case
+    (`tests/limit.rs::multibyte_ellipsis`, `conformance/cases/str.json#limit-multibyte`), not just a file;
+  - `diverged`: the port deliberately differs, with a reason a reviewer accepted;
+  - `planned`: not done yet.
+- At least one row is marked `core`: the abilities a typical app uses.
+- **Levels**, reported together with the counts of covered, diverged and planned rows:
+  - `partial`: some core rows are still planned;
+  - `core`: every core row is covered or diverged;
   - `full`: every row is covered or diverged. This is the target for every port.
-- A release claims only rows with tests. A `covered` row without an existing test file fails
-  `oss-check`.
+- **Coverage** (for example on a port tracker) is covered rows divided by all rows. Diverged rows count as
+  accounted for, not as covered.
+- A release claims only rows with tests.
 - PHP is the oracle. Fixtures are generated by the pinned PHP project, never written by hand. The
   `php-parity` skill teaches the workflow.
 
@@ -104,13 +118,13 @@ read. The format is in [`parity/README.md`](parity/README.md); `oss-check` valid
 | --- | --- |
 | `README.md`, `CHANGELOG.md`, `LICENSE`, `NOTICE` | The front page, the release history, the licence and third-party notices |
 | `CONTRIBUTING.md`, `SECURITY.md` | Real copies, so they are in every clone |
-| `AGENTS.md`, `CLAUDE.md` | Instructions for coding agents; `CLAUDE.md` holds only `@AGENTS.md` |
+| `AGENTS.md`, `CLAUDE.md` | Instructions for coding agents; `CLAUDE.md` holds only `@AGENTS.md`. `AGENTS.md` links these standards at the pinned kit commit |
 | `.agents/skills/` | The kit's skills, vendored at the pinned kit commit; `.claude/skills` links to it |
 | `kit.toml` | The kit pin and the package's settings for the kit |
 | `scripts/kit` | Runs the kit at the pinned commit |
-| `docs/` | User documentation only. `docs/index.md` links every page, in reading order; one `# Title` per page; relative links |
+| `docs/` | User documentation only: Markdown files directly in `docs/`, `docs/index.md` links every page in reading order, one `# Title` per page, relative links |
 | `design/` | Internal specs, decisions and threat models. Not published on the docs site |
-| `examples/` | Programs that compile in CI; the README's quick start comes from here |
+| examples | Programs that compile in CI: `examples/` in the main crate (Rust), `Example*` functions (Go) |
 | `conformance/` | **(ports only)** The PHP oracle: the pinned PHP project, cases and generated fixtures |
 | `parity.toml` | **(ports only)** The coverage matrix and parity level |
 
@@ -119,22 +133,26 @@ Files in `docs/` whose name starts with `_` or `.` are drafts and are never publ
 
 ## 7. Compatibility
 
-- **Rust:** edition 2024; the MSRV is set in `rust-version` and checked in CI. The framework
-  dependency is `laravel-rust = { version = "0.2", default-features = false }`: a range, never an exact
-  pin. A framework-free core crate is preferred when the logic doesn't need the framework.
-- **Go:** the framework's current minor; the `go` directive in `go.mod` is the minimum Go version and
-  is checked in CI.
-- The README's compatibility table lists the lowest supported framework release, the latest release,
-  and the MSRV or Go version. The central daily run ([14](#14-ci)) tests the lowest, the latest and the
-  framework's head.
+- **Rust:** edition 2024; MSRV 1.99 unless the package raises it (a breaking change). The MSRV is set in
+  `rust-version` and checked in CI. The framework dependency is
+  `laravel-rust = { version = "0.2", default-features = false }`: a range, never an exact pin. A
+  framework-free core crate is preferred when the logic doesn't need the framework.
+- **Go:** the `go` directive in `go.mod` is the minimum Go version. CI tests it with
+  `GOTOOLCHAIN=local`, so an automatic toolchain upgrade can't hide a failure. The framework
+  (`go.laravel.com`) is required at its current minor.
+- The README's compatibility table lists, per crate or module, the lowest supported framework release,
+  the latest tested release, and the MSRV or Go version. The central daily run ([14](#14-ci)) tests the
+  lowest release on the minimum toolchain, the latest release, and the framework's head.
 
 ## 8. Quality
 
-- Every public item has a doc comment. Ports name the PHP equivalent (`Str::limit` in PHP).
-- **Rust:** `#![forbid(unsafe_code)]` and `#![deny(missing_docs)]` in every library crate, unless a
-  document in `design/` justifies an exception. No `unwrap` or `expect` in library code
-  (`clippy::unwrap_used` and `clippy::expect_used` are denied outside tests). Errors are typed and
-  `#[non_exhaustive]`. Enforced by `oss-check` and clippy.
+- Every public item has a doc comment. Ports name the PHP equivalent where one exists (`Str::limit` in
+  PHP).
+- **Rust:** `#![forbid(unsafe_code)]` and `#![deny(missing_docs)]` in every library crate (or the same
+  levels in `[workspace.lints]`), unless a document in `design/` justifies an exception. No `unwrap` or
+  `expect` in library code: `clippy::unwrap_used` and `clippy::expect_used` are denied, and
+  `clippy.toml` allows them in tests. Errors are typed and `#[non_exhaustive]`. Enforced by `oss-check`
+  and clippy.
 - **Go:** `gofmt`, `go vet` and staticcheck are clean; every exported name has a doc comment; examples are
   `Example*` functions, so they appear on pkg.go.dev.
 - A dependency budget: each new dependency is justified in the pull request. No unused dependencies.
@@ -142,25 +160,30 @@ Files in `docs/` whose name starts with `_` or `.` are drafts and are never publ
 - Tests sit next to the code; integration tests in `tests/` (Rust) or `*_test.go` (Go).
 - Benchmarks only where the README makes a speed claim, measured with `kit bench`, never invented.
 
-## 9. Security
+## 9. Security and privacy
 
 - `SECURITY.md` in every repository: how to report (GitHub private vulnerability reporting, which is
-  turned on), the response time, and the supported versions.
+  turned on), the response time, and the supported versions with an end date for each.
 - Each package has a triage owner and a backup among the maintainers.
 - `cargo-deny` (advisories, licences, sources) or `govulncheck` run in `kit ci` and in the central
   daily run.
+- **No telemetry.** A package never phones home, never counts installs or usage, and contacts no server
+  except where its documented purpose requires it (a mail driver sends mail). Usage figures come only
+  from public data: registries, GitHub and the docs site.
 - **Security-sensitive packages** (authentication, captcha, cryptography, signing, uploads, sessions,
-  anything that parses untrusted input into code) set `security_sensitive = true` in `kit.toml` and
-  need, before a release:
+  anything that parses untrusted input into code) set `security_sensitive = true` in `kit.toml`.
+  Turning the flag off is reviewed by a maintainer. Before each release they need:
   - a threat model in `design/threat-model.md`;
   - fuzz targets for every parser of untrusted input, with the corpus committed;
-  - a review by a maintainer who did not write the code.
+  - **a human maintainer who did not author the change** reviews the release candidate's commit and
+    records the approval in the release pull request. An independent agent audit (`review-port`) may
+    supply evidence for that review, but doesn't replace it.
 - An advisory for one port of a package is checked against its other ports (Rust and Go) before it is
   published.
 
 ## 10. Contributing
 
-Public contribution follows [CONTRIBUTING.md](CONTRIBUTING.md):
+Public contribution follows `CONTRIBUTING.md`:
 
 - Fork, branch, open a pull request. `main` only moves through pull requests.
 - `scripts/kit ci` passes: tests, lints and `oss-check`.
@@ -175,11 +198,15 @@ The `release-package` skill has the steps; versioning rules are in [15](#15-vers
 - A maintainer decides when to release. A merge never authorises a release.
 - `kit release` prepares it on demand: the version bump, the changelog draft and the tag.
 - **Rust:** crates.io **trusted publishing** over OIDC, from the release workflow, with no stored
-  token. Before publishing, check the packaged archive (`cargo package --list`): licences, notices and
-  assets are in it, and nothing else that shouldn't be. Publish dependencies first. Each crate has a
-  GitHub team owner and at least two named owners with a recovery path.
-- **Go:** the tag matches the module path (`v0.3.1`; a submodule's tag has its path as prefix). From `v2`
-  on, the module path ends in `/v2`. Test installation from a clean consumer module.
+  token. Before publishing, check each packaged crate (`cargo package --list`): licences, notices and
+  assets are in it, nothing stray is, and dependency requirements between the repository's own crates
+  name the new version. Publish dependencies first. If a publish fails halfway, check the crates already
+  published against the release commit and resume at the first unpublished one. Each crate has a GitHub
+  team owner and at least two named owners with a recovery path.
+- **Go:** every released module (each folder with its own `go.mod`) is tagged at the same reviewed commit;
+  a submodule's tag carries its path (`adapter/v0.3.0`). For major version N ≥ 2 the module path and
+  imports end in `/vN`. Before tagging, build a clean consumer against the candidate; after pushing the
+  tags, build it again against each tagged module with no local replacements.
 - Release artifacts carry **GitHub artifact attestations** (build provenance). The GitHub release notes
   come from the changelog, migration notes included.
 - Released tags never move.
@@ -189,8 +216,9 @@ The `release-package` skill has the steps; versioning rules are in [15](#15-vers
 
 - Each package states a maintenance status in its README and `kit.toml`: `active`, `maintenance`
   (fixes only) or `unmaintained`. It is separate from release maturity (`0.x` or `1.x`).
-- **(ports only)** Upstream tracking: when the PHP package releases, re-pin it, regenerate the fixtures,
-  triage the differences and update `parity.toml`. The `track-upstream` skill has the steps.
+- **(ports only)** Upstream tracking: when the PHP package releases, the fixture owner re-pins it,
+  regenerates the fixtures and triages the differences; ports that share those fixtures follow
+  (`track-upstream`).
 - An unmaintained package records the last supported framework release, its successor or migration
   path, and who still answers security reports.
 
@@ -208,11 +236,15 @@ The `release-package` skill has the steps; versioning rules are in [15](#15-vers
   a thin wrapper that calls the kit's reusable workflow on push and pull request. Moving to another CI
   system replaces only the wrapper.
 - `kit ci` runs: formatting, lints, tests, docs, the MSRV build, `cargo-deny` or `govulncheck`, the
-  semver check, the examples, `oss-check` and, for ports, the parity regeneration.
+  semver report, the examples, `oss-check` and, for ports, the parity check.
 - Packages have **no scheduled workflows**, no dependency bots and no automerge. Nothing in a package
-  starts CI by itself. One central daily run in the kit tests every package against the framework,
-  checks advisories over every lockfile and reports how far behind the kit each package is. It opens
-  one issue per problem in the kit repository.
+  starts CI by itself.
+- **One central daily run** in the kit tests every package against the framework, checks advisories over
+  every lockfile and reports how far behind the kit each package is. Package code is untrusted input to
+  it: each package runs in an isolated, unprivileged job with a read-only token. A separate reporting
+  job, which never runs package code, reads the structured results, groups failures with a common cause
+  (one framework commit breaking forty packages is one problem), and opens or updates one issue per
+  problem in the kit repository, keyed so a repeat updates the same issue.
 - Workflows pin every action by full commit SHA with a version comment, set `permissions` explicitly,
   never use `secrets: inherit` or `pull_request_target`, and use no secrets in pull request workflows.
   Enforced by `oss-check`.
@@ -225,17 +257,18 @@ it.
 
 ### Version numbers
 
-- **SemVer.** While a package is `0.x`, the **minor number is the breaking number**, as Cargo treats it:
-  `0.3.0` may break `0.2.x`; `0.2.5` may not break `0.2.4`. Go follows the same convention for `v0.x`.
-  From `v2` on, Go needs the `/v2` module path.
-- **A package's version is its own,** not the framework's. Each minor release states the framework
-  range it supports, in the README's compatibility table and in the manifest (`laravel-rust = "0.2"`,
-  never an exact pin).
-- **A framework minor change is breaking for packages.** Moving from `laravel-rust` `0.2` to `0.3`
-  means a new package minor, even when the package's own API is unchanged, because an app can't mix
-  framework minors.
-- **One version per repository.** A core crate and its Laravel adapter (and any Go submodules) release
-  together under the same version number, so users never have to match versions.
+- **SemVer, with our rule for `0.x`.** Public releases start at `0.1.0`. While the major is zero, we
+  reserve the **minor** bump for breaking changes, and add compatible features and fixes in patches:
+  `0.3.0` may break `0.2.x`; `0.2.5` may not break `0.2.4`. This matches how Cargo resolves `0.y`
+  requirements; for Go, which gives `v0` no guarantee, it is our promise. From 1.0 on, the major is the
+  breaking number, and Go module paths gain `/vN` for N ≥ 2.
+- **A package's version is its own,** not the framework's. Each release states the framework range it
+  supports, in the README's compatibility table and in the manifest (`laravel-rust = "0.2"`, never an
+  exact pin).
+- **Lockstep inside a repository.** All published crates of one repository (a core and its adapter)
+  share one version number and release together; the bump is the largest any of them needs, and their
+  requirements on each other name that version. The same holds for the Go modules of one repository.
+  Users never have to match versions.
 - **Pre-releases** (`-alpha.N`, `-beta.N`, `-rc.N`) only when users are waiting on a large change.
 - **1.0** comes only when:
   - the framework itself has reached 1.0;
@@ -245,42 +278,57 @@ it.
 
 ### What counts as breaking
 
-Breaking, so it needs the breaking bump:
+**A change is breaking if code, builds or documented behaviour that the previous release supported stop
+working.** The list below is a guide, not the whole definition. Breaking changes need the breaking bump:
 
-- a public API removed, renamed or with a changed signature; a new required trait method or interface
-  method; a public type made less general;
-- a config key renamed or removed, or a **default value changed**;
+- a public API removed, renamed or with a changed signature; a public type made less general;
+- **Rust:** a variant added to an enum that isn't `#[non_exhaustive]`; a public field added to a struct
+  users can construct; a new trait method without a default; a public Cargo feature removed or no
+  longer enabling what it did; a type losing `Send`, `Sync` or another auto trait; a dependency's type
+  in the public API moving to an incompatible version of that dependency;
+- **Go:** a method added to an interface users implement; a field added that makes a comparable struct
+  incomparable; a changed exported constant or variable type;
+- a config key renamed or removed, or a **documented default changed**;
 - a route, URL, view name, template function, command name or event name changed;
 - a database migration that isn't purely additive;
-- **observable output changed**: rendered HTML, formatted strings, JSON shapes, error messages apps
-  might match. This matters most for ports, whose promise is PHP's output;
-- **(ports only)** a re-pin to a new upstream version that changes output;
-- dropping a framework minor that was supported;
-- **raising the MSRV** (Rust) or the minimum Go version. In `0.x` this is a breaking bump, called out in
-  the changelog.
+- **observable output changed** against the contract of the previous release: rendered HTML, formatted
+  strings, JSON shapes, error messages that apps might match;
+- **(ports only)** following a new upstream version whose output differs;
+- a supported framework release dropped, or a newer framework minor required;
+- the MSRV or the minimum Go version raised.
+
+These rules hold after 1.0 too: there, "the breaking bump" is a major.
 
 Not breaking:
 
-- additive APIs;
+- additions that leave existing construction, matching, trait and interface use, features and type
+  guarantees valid;
 - new optional config keys whose defaults keep today's behaviour;
 - new variants of a `#[non_exhaustive]` enum;
-- bug fixes that move output closer to the documented behaviour (for ports, closer to PHP's output).
-  They are listed under "Fixed", with a note when output changes.
+- widening the supported framework range while keeping the old floor;
+- **restoring a promise the previous release already made:** a fix that brings output back to what that
+  release documented, or (ports) to what its already-pinned PHP version produces. The changelog entry
+  names the contract it restores. Changing the contract itself, or following a newly pinned PHP version,
+  is breaking.
 
 ### Designing so that changes don't break
 
 - **Rust:** `#[non_exhaustive]` on public enums and on structs that may grow; builders, or `Default`
   with struct update syntax, for options; sealed traits for traits users shouldn't implement; additive
-  Cargo features only (a feature never removes API); non-exhaustive error enums.
+  Cargo features only; non-exhaustive error enums; avoid exposing other crates' types in the public API
+  unless they are part of the package's purpose.
 - **Go:** functional options or option structs; no exported struct fields that may change; small
   interfaces, defined where they are consumed; errors as values with `errors.Is` sentinels.
 
 ### Checking it
 
-- `kit ci` runs `cargo-semver-checks` (Rust) or `gorelease` (Go) against the last published version. A
-  breaking change without the matching version bump fails.
-- Output changes are caught by the parity and golden tests. A pull request that changes a fixture also
-  adds a changelog entry, marked breaking or under "Fixed".
+- On pull requests, `kit ci` runs `cargo-semver-checks` (Rust) or `gorelease` (Go) against the previous
+  release on the same support line, and **reports** the bump the change requires. A first release has
+  no baseline; the check then validates the package alone.
+- On the release pull request, `kit release` **enforces** it: the proposed version must be at least the
+  required bump, including for incompatible Go `v0` changes, which `gorelease` reports without failing.
+- Output changes are caught by the parity and golden tests. A pull request that changes a fixture adds a
+  changelog entry, marked **Breaking:** or under "Fixed" with the contract it restores.
 
 ### Deprecation
 
@@ -298,16 +346,21 @@ Not breaking:
 - Commit messages and pull request titles follow
   [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), with `!` for a breaking
   change (`feat!: …`, `fix(config)!: …`).
-- `kit release` reads the commits since the last tag, proposes the next version and drafts the
-  changelog. A maintainer checks the draft. No bot opens release pull requests on a schedule.
+- `kit release` reads the commits since the last tag and the semver report, proposes the next version
+  and drafts the changelog. A maintainer checks the draft. No bot opens release pull requests on a
+  schedule.
 
-### Support and yanks
+### Support, backports and yanks
 
 - The **latest minor** gets fixes.
-- When a framework minor forces a package minor, the previous package minor gets **security fixes for
-  three months**. `SECURITY.md` lists the supported versions.
+- When a framework minor forces a breaking package release, the previous line gets **security fixes for
+  three months**. `SECURITY.md` lists each supported line with its end date.
+- A fix for an older line is released from a branch made from that line's last tag, reviewed like any
+  change, and checked against that line's previous release.
 - **Yank** (Rust) or **retract** (Go) only versions that are unsafe or badly broken, and only after a
-  fixed version is out. Never yank to signal a deprecation.
+  fixed version is out. Name every affected crate and version; for Go, put the `retract` directive (with
+  its reason) in the module's newest release and keep it in later ones. Publish the exact upgrade step
+  for users. Never yank to signal a deprecation.
 - Released tags never move.
 
 ### Tandem ports and upstream versions (ports only)
@@ -315,45 +368,47 @@ Not breaking:
 - The Rust and Go ports of one PHP package version independently.
 - Each `parity.toml` records the upstream version it follows, and the README shows it ("follows
   mews/captcha 3.5").
+- Each fixture set has one owner. The other port pins the owner's commit and copies the fixtures with
+  `kit parity sync`; it never regenerates or edits them.
 - A new upstream major is handled with `track-upstream`. If it changes behaviour, the port takes a
   breaking bump.
-- Each fixture set has one owner. When two ports share fixtures, the other port pins the owner's
-  revision.
 
 ## 16. Trust and authority
 
-A developer who opens a package should see within seconds that it is engineered, tested against PHP
-and maintained. **Every signal must be true and backed by a check.** A badge that lies does more harm
-than no badge. The `readme` skill teaches this section.
+A developer who opens a package should see within seconds that it is engineered, tested and maintained.
+**Every signal must be true and backed by a check.** A badge that lies does more harm than no badge. The
+`readme` skill teaches this section.
 
 ### The badge row
 
-One row under the title, at most seven badges, in this order, each linking to its evidence. Leave out
-a badge that doesn't apply yet; never reorder. Enforced by `oss-check`.
+One row under the title, at most seven badges, in this order, each linking to its evidence. Leave out a
+badge whose evidence doesn't exist yet; never reorder. Enforced by `oss-check`.
 
-| # | Badge | Links to | When |
+| # | Badge | Links to | Shown when |
 | --- | --- | --- | --- |
-| 1 | CI | the CI workflow runs on `main` | always |
-| 2 | crates.io version (Rust) or pkg.go.dev reference (Go) | the registry page | once released |
-| 3 | docs.rs | the API docs | Rust, once released |
-| 4 | PHP parity, for example "PHP parity: full · 1,204 fixtures" | the parity table in the README | ports |
+| 1 | CI | the CI runs on `main` | always |
+| 2 | crates.io version (Rust) or pkg.go.dev reference (Go) | the registry page | released |
+| 3 | docs.rs | the API docs | Rust, released |
+| 4 | PHP parity, for example "PHP parity: full · 1,204 fixtures" | the package's parity page on the docs site | ports listed on the docs site |
 | 5 | MSRV (Rust) or Go version | the compatibility table | always |
 | 6 | Licence: MIT | `LICENSE` | always |
-| 7 | `unsafe` forbidden, or OpenSSF Scorecard for security-sensitive packages | the crate root, or the Scorecard report | Rust with `forbid(unsafe_code)`, or security-sensitive |
+| 7 | `unsafe` forbidden (Rust), or OpenSSF Scorecard | the crate roots, or the published Scorecard report | Rust when every first-party library crate forbids `unsafe`; Scorecard only once its report is published |
 
-- The parity badge is a shields.io endpoint badge. The docs site builds its JSON from `parity.toml` at
-  `https://oss.bowerbird.si/badges/<slug>/parity.json`. No extra service and no extra CI run.
+- The parity badge is a shields.io endpoint badge whose JSON the docs site builds from `parity.toml` at
+  the commit it publishes. It shows the evidence for that commit, and links to the same evidence on the
+  site. Before a port is listed there, the README's generated parity table is the evidence and no badge
+  is shown.
 - No download counts until they are worth showing, no star or social counts, no vanity badges, and
   never a badge for something that isn't checked.
 
 ### Evidence in the README
 
-- **(ports only)** The parity table: upstream package and version, the matrix summary, fixture counts
-  and the date last verified. Generated from `parity.toml` by `kit readme`.
+- **(ports only)** The parity table: upstream package and version, the counts of covered, diverged and
+  planned rows, fixture counts and the date last verified. Generated from `parity.toml` by `kit readme`.
 - **(ports only)** "Differences from PHP": honest and specific. Admitted differences build more trust
   than claims.
-- **Benchmarks** only with their method: hardware, the command that reproduces them, versions, date,
-  and the raw numbers next to the PHP original. Generated by `kit bench`.
+- **Benchmarks** only with their method: hardware, the command that reproduces them, versions, date and
+  raw numbers next to a named baseline (for a port, the PHP original). Generated by `kit bench`.
 - **Counts** of tests, parity fixtures and fuzz targets, generated by `kit readme`.
 - The quick start, the compatibility table, the maintenance status and the credits
   ([4](#4-readme)).
@@ -361,10 +416,9 @@ a badge that doesn't apply yet; never reorder. Enforced by `oss-check`.
 ### Voice
 
 - Plain, short sentences. Say what the package does and show it.
-- No emoji in headings. None of these words in the README or docs: *blazing, blazingly, seamless,
-  seamlessly, robust, comprehensive, powerful, leverage, effortless, cutting-edge, state-of-the-art,
-  game-changer, supercharge, revolutionary, world-class, best-in-class, lightning-fast, next-generation,
-  unleash, elevate, delve*. Enforced by `oss-check`.
+- No emoji in headings, and no promotional words in publisher-written prose. `oss-check` keeps the
+  list (*blazing*, *seamless*, *robust*, *comprehensive*, *powerful*, *leverage* and similar) and checks
+  README and docs prose, skipping code, link targets and quotations.
 - No speed adjective without a benchmark.
 
 ### Repository presentation
@@ -372,11 +426,13 @@ a badge that doesn't apply yet; never reorder. Enforced by `oss-check`.
 - The GitHub description matches the crate or module description. Topics include `laravel`, `rust` or
   `go`, `laravel-rust` or `laravel-go`, and the package's domain. The homepage is the package's page on
   `https://oss.bowerbird.si`. Checked by `oss-check` when it can read the GitHub API.
+- **Rust registry metadata:** `homepage` is the package's page on `https://oss.bowerbird.si`,
+  `documentation` is its docs.rs page, `repository` is its GitHub repository; `description`, `keywords`,
+  `categories`, `readme` and `rust-version` are set. **Go:** a package doc comment and the `go`
+  directive.
 - A social preview image per package, generated by `kit social` in one design (name, description, parity
   level). It is set on the repository and used by the docs site.
-- Complete registry metadata: description, keywords, categories, homepage, documentation, readme,
-  `rust-version` (Rust); a package doc comment and a `go` directive (Go).
 - History shows the work: Conventional Commits, pull requests with a test section, a changelog entry per
   release. Start with a small scaffold, then add features in pull requests.
-- **(ports only)** Once a port covers about 75% of its PHP package, list it on the community port
-  tracker ([package-port.laravel.cloud](https://package-port.laravel.cloud)).
+- **(ports only)** Once a port covers about 75% of its PHP package (covered rows divided by all rows),
+  list it on the community port tracker ([package-port.laravel.cloud](https://package-port.laravel.cloud)).

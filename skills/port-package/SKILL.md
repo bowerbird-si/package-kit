@@ -1,6 +1,9 @@
 ---
 name: port-package
-description: Port a PHP (Laravel) package to Laravel for Rust or Laravel for Go in a bowerbird-si repository. Use when starting or continuing a port, building its coverage matrix and parity.toml, deciding the build order, or porting the same PHP package to Rust and Go in parallel.
+description: >-
+  Port a PHP (Laravel) package to Laravel for Rust or Laravel for Go in a bowerbird-si repository.
+  Use when starting or continuing a port, building its coverage matrix and parity.toml, deciding
+  the build order, or porting the same PHP package to Rust and Go in parallel.
 ---
 
 # Port a PHP package
@@ -33,8 +36,9 @@ scaffold on its own before any feature.
 ## 3. Write the coverage matrix
 
 Fill `parity.toml` (format in the kit's `parity/README.md`): one `[[ability]]` row per item from step 1,
-all `planned` at first. Mark the abilities a typical app uses as `core = true`. The matrix is the plan:
-nothing is dropped silently. A row leaves `planned` only as `covered` (with tests) or `diverged` (with
+all `planned` at first. Mark the abilities a typical app uses as `core = true`; at least one row is core.
+The matrix is the plan: nothing is dropped silently. Have someone check the inventory against the PHP
+package before building on it. A row leaves `planned` only as `covered` (with tests) or `diverged` (with
 a reason a reviewer accepted).
 
 ## 4. Design natively
@@ -75,7 +79,8 @@ Before the first release, all of these hold:
 - the parity level is at least `core`, and every `covered` row has tests;
 - the quick start compiles in CI;
 - "Differences from PHP" lists every `diverged` row;
-- an independent `review-port` audit is done;
+- an independent `review-port` audit is done; security-sensitive packages also have a human maintainer's
+  review of the release candidate;
 - the release follows the `release-package` and `versioning` skills.
 
 ## Porting one package to Rust and Go in parallel

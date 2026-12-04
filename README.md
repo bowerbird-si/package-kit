@@ -12,6 +12,10 @@ the organisation.
 | [`profile/README.md`](profile/README.md) | The organisation's GitHub page |
 | `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `CODE_OF_CONDUCT.md`, `.github/` | Organisation-wide defaults; packages also get real copies |
 
+The `kit` command (`kit new`, `kit ci`, `kit upgrade`, `kit release`), `oss-check`, the templates, the
+parity contract (`parity/`) and the reusable CI arrive with the first kit release, `kit-v0.1.0`. The
+skills already describe them.
+
 ## Skills
 
 | Skill | Use it to |

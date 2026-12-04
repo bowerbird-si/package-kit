@@ -1,6 +1,9 @@
 ---
 name: new-package
-description: Start an original (non-port) bowerbird-si package for Laravel for Rust or Laravel for Go. Use when a package is not a port of a PHP package: writing its design spec and decision log, generating the repository with kit new --kind original, and reaching the publish bar.
+description: >-
+  Start an original (non-port) bowerbird-si package for Laravel for Rust or Laravel for Go. Use
+  when a package is not a port of a PHP package: writing its design spec and decision log,
+  generating the repository with kit new --kind original, and reaching the publish bar.
 ---
 
 # Start an original package

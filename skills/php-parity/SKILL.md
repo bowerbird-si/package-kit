@@ -1,6 +1,9 @@
 ---
 name: php-parity
-description: Prove a bowerbird-si port matches PHP. Use when writing conformance cases, regenerating PHP fixtures in the pinned environment, reading a fixture diff, recording a difference from PHP, or updating parity.toml rows. Ports only.
+description: >-
+  Prove a bowerbird-si port matches PHP. Use when writing conformance cases, regenerating PHP
+  fixtures in the pinned environment, reading a fixture diff, recording a difference from PHP, or
+  updating parity.toml rows. Ports only.
 ---
 
 # PHP parity
@@ -63,7 +66,9 @@ A reviewer who didn't write the port accepts the reason (`review-port`).
 
 ## Update `parity.toml`
 
-- A row becomes `covered` only with a test path that exists and fails if the behaviour breaks.
+- A row becomes `covered` only with tests that exist and fail if the behaviour breaks. Name the specific
+  test or case: `crates/core/tests/limit.rs::multibyte_ellipsis`, `conformance/cases/str.json#limit-multibyte`.
+  One file named by every row proves nothing.
 - Update `fixtures` (the case count) and `verified` (the date the full set last passed in the pinned
   image).
 - Run `scripts/kit oss-check`: it validates the file and recomputes the level the matrix supports.
@@ -71,6 +76,13 @@ A reviewer who didn't write the port accepts the reason (`review-port`).
 
 ## Shared fixtures between ports
 
-When a Rust and a Go port share one fixture set, one repository owns it. The other pins the owner's
-commit (`[fixtures] source` in `parity.toml`) and never edits the copies. Ask the owner for format
+When a Rust and a Go port share one fixture set, one repository owns it and is the only one that
+regenerates it. The other port (the follower):
+
+1. sets `[fixtures] source = "github.com/bowerbird-si/<owner>@<commit>:<path>"` and `path` (its local
+   copy) in `parity.toml`;
+2. runs `scripts/kit parity sync` to copy the fixtures at that commit; it never edits the copies;
+3. runs its own conformance tests against them.
+
+`kit ci` checks that the copy equals the owner's files at the pinned commit. Ask the owner for format
 changes.

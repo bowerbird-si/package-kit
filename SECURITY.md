@@ -19,7 +19,8 @@ suggested fix.
 
 ## Supported versions
 
-Each package's `SECURITY.md` lists its supported versions. The general rule:
+A package's own `SECURITY.md` lists its supported release lines and the date each one's support ends.
+Where it doesn't, the rule is:
 
 - the latest minor release gets all fixes;
 - when a new framework minor forces a new package minor, the previous package minor gets security fixes

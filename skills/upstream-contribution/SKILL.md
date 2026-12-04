@@ -1,6 +1,9 @@
 ---
 name: upstream-contribution
-description: Report a gap or bug in Laravel for Rust, Laravel for Go or an upstream PHP package, or contribute a fix there. Use when a package needs something the framework doesn't provide, or finds a bug in the framework or the PHP package it ports.
+description: >-
+  Report a gap or bug in Laravel for Rust, Laravel for Go or an upstream PHP package, or
+  contribute a fix there. Use when a package needs something the framework doesn't provide, or
+  finds a bug in the framework or the PHP package it ports.
 ---
 
 # Contribute upstream

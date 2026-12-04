@@ -1,6 +1,10 @@
 ---
 name: adopt-kit
-description: Bring an existing bowerbird-si repository onto the package kit, or take a newer kit release in a package. Use when a repository has no kit.toml yet, when kit upgrade is due (the central daily report says the package is behind), or when oss-check says vendored files don't match the pinned kit.
+description: >-
+  Bring an existing bowerbird-si repository onto the package kit, or take a newer kit release in a
+  package. Use when a repository has no kit.toml yet, when kit upgrade is due (the central daily
+  report says the package is behind), or when oss-check says vendored files don't match the pinned
+  kit.
 ---
 
 # Adopt the kit, or upgrade it
@@ -34,9 +38,16 @@ skills live in `.agents/skills/` under names the kit doesn't use.
 
 ## Bring an existing repository onto the kit
 
-1. On a branch, run `kit upgrade --adopt --lang rust|go --kind port|original` from the kit checkout. It
-   writes `kit.toml`, `scripts/kit`, the CI wrapper, the vendored skills, `CLAUDE.md` and the
-   `.claude/skills` link, and leaves existing files alone.
+1. On a branch, from the package's root, run the kit with the package's language and kind, for example:
+
+   ```sh
+   ../bowerbird-kit/bin/kit upgrade --adopt --lang rust --kind port
+   ../bowerbird-kit/bin/kit upgrade --adopt --lang go --kind original
+   ```
+
+   It writes `kit.toml`, `scripts/kit`, the CI wrapper, the vendored skills, `CLAUDE.md` and the
+   `.claude/skills` link, and leaves existing files alone. Choose the kind carefully: a port is a package
+   that promises a PHP package's behaviour.
 2. Run `scripts/kit oss-check` and fix what it reports, in this order:
    1. licence and copyright (MIT, Bowerbird SI);
    2. wording: the "not affiliated" line, no personal names or email addresses, the trust line off unless
@@ -54,6 +65,6 @@ skills live in `.agents/skills/` under names the kit doesn't use.
 
 ## When the framework minor changes in the same upgrade
 
-Moving the framework dependency to a new minor (for example `laravel-rust` 0.1 to 0.2) is a breaking
-change for the package: it needs a package minor bump (the `versioning` skill). Do it in its own pull
-request, not inside the kit upgrade.
+Requiring a new framework minor (for example `laravel-rust` 0.1 to 0.2) drops the old one, so it is a
+breaking change for the package: the next minor in `0.x`, a major after 1.0 (the `versioning` skill). Do
+it in its own pull request, not inside the kit upgrade.

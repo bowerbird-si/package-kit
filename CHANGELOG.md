@@ -12,5 +12,9 @@ All notable changes to the package kit. The format follows
 - Skills: `port-package`, `new-package`, `php-parity`, `review-port`, `track-upstream`,
   `package-docs`, `readme`, `versioning`, `release-package`, `adopt-kit`, `triage-contributions`,
   `upstream-contribution`.
+- Standards after an independent review: a general definition of breaking changes, Rust and Go
+  specifics, the rule for output fixes, release and backport mechanics for crates and Go modules,
+  stricter parity rows, a human review for security-sensitive releases, an isolated central daily run,
+  and no telemetry.
 - Organisation defaults: profile, contributing guide, security policy, support, code of conduct,
   issue templates and the pull request template.

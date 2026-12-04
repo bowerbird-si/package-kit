@@ -1,6 +1,9 @@
 ---
 name: package-docs
-description: Write the user documentation of a bowerbird-si package in docs/, in the format the docs site at oss.bowerbird.si publishes. Use when adding or changing a docs page, the docs index, the package home page (docs/home.toml), or when docs checks fail.
+description: >-
+  Write the user documentation of a bowerbird-si package in docs/, in the format the docs site at
+  oss.bowerbird.si publishes. Use when adding or changing a docs page, the docs index, the package
+  home page (docs/home.toml), or when docs checks fail.
 ---
 
 # Package docs
@@ -10,15 +13,16 @@ The docs site (`https://oss.bowerbird.si`, repository `bowerbird-si/docs`) publi
 
 ## The format
 
+- Publishable pages are Markdown files directly in `docs/` (no subfolders, no symlinks).
 - `docs/index.md` is the overview and the entry point. It links every page, in reading order: that
-  order is the site's navigation. A page that isn't linked from the index isn't published (unless the
-  docs site lists it in `extra_pages`).
+  order is the site's navigation. **A page that isn't linked from the index fails the docs build**,
+  unless the site's catalogue entry lists it in `extra_pages` or `exclude`.
 - One `# Title` per page, first line. Plain Markdown, relative links (`[Strings](strings.md)`,
-  `[the limit section](strings.md#limit)`).
+  `[the limit section](strings.md#limit)`). Images and other assets sit next to the pages.
 - Files and folders whose names start with `_` or `.` are drafts and never published.
 - Code examples are literal: `{{ … }}` and `{% … %}` stay as written.
-- No email addresses, `mailto:` links or personal names. Credit projects, not people, except in
-  third-party notices.
+- No email addresses, `mailto:` links or personal names. Credit projects and packages by link; legally
+  required notices stay in `NOTICE`.
 - Laravel packages say "Community package, not affiliated with Laravel." on the index page.
 - `docs/home.toml` (optional) is the package's home page on the site: tagline, lead, install, features
   and examples. Every claim and example must be true in the package's README.
@@ -32,7 +36,7 @@ The docs site (`https://oss.bowerbird.si`, repository `bowerbird-si/docs`) publi
 | `design/` | Specs, decisions, threat models, plans: for maintainers, not published |
 | rustdoc / Go doc | The API, with the PHP equivalent and an example on every public item |
 
-A good port's docs include "Migrating from PHP": each PHP call and its equivalent.
+A port's docs include "Migrating from PHP": each PHP call and its equivalent.
 
 ## Check
 
@@ -40,8 +44,10 @@ A good port's docs include "Migrating from PHP": each PHP call and its equivalen
 scripts/kit oss-check      # runs the docs site's validator over docs/
 ```
 
-It checks that the index links every page, each page has one title and relative links resolve. It uses
-the docs site's own validator at the commit the kit pins, so a page that passes here publishes there.
+It checks that the index links every page, each page has one title and relative links resolve. It runs
+the docs site's own validator at the commit the kit pins. The site validates again when it publishes,
+with its own validator and catalogue entry, so keep `extra_pages` and `exclude` in mind when you add a
+page that isn't linked.
 
 ## Publishing
 

@@ -1,6 +1,9 @@
 ---
 name: triage-contributions
-description: Handle outside issues and pull requests on a bowerbird-si package. Use when an issue or pull request comes from someone outside the maintainers: labelling, reproducing, asking for what is missing, reviewing a contribution against the standards, and closing politely.
+description: >-
+  Handle outside issues and pull requests on a bowerbird-si package. Use when an issue or pull
+  request comes from someone outside the maintainers: labelling, reproducing, asking for what is
+  missing, reviewing a contribution against the standards, and closing politely.
 ---
 
 # Triage outside issues and pull requests
@@ -36,7 +39,7 @@ Review against `STANDARDS.md` and `CONTRIBUTING.md`:
 - No personal data added to publisher copy. Contributors' own names in their commits are fine.
 
 Suggest changes concretely, with code where it helps. If you take over a stale pull request, keep the
-contributor's commits and credit them in the changelog.
+contributor's commits and link their pull request from the changelog entry.
 
 ## Tone
 

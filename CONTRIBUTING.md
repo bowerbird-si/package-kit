@@ -3,13 +3,14 @@
 Thank you for helping. This guide applies to every `bowerbird-si` package. A package's own
 `CONTRIBUTING.md` adds what is specific to it (for example, how to regenerate its PHP fixtures).
 
-The rules are in [STANDARDS.md](STANDARDS.md). This page is the short version.
+The rules are in the [package standards](https://github.com/bowerbird-si/.github/blob/main/STANDARDS.md).
+This page is the short version.
 
 ## Before you start
 
 - **Bugs:** open an issue with the version, a minimal reproduction, and the expected and actual
   output. For a port, say what PHP does.
-- **Security problems:** don't open an issue. Report them privately: see [SECURITY.md](SECURITY.md).
+- **Security problems:** don't open an issue. Report them privately: see `SECURITY.md`.
 - **Features and larger changes:** open an issue first so the design is agreed before the code.
 - **Small fixes** (typos, docs, a failing edge case): a pull request is enough.
 
@@ -49,4 +50,4 @@ A maintainer reviews it. We aim to respond within a week.
 
 ## Code of conduct
 
-Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+Everyone taking part follows the [code of conduct](https://github.com/bowerbird-si/.github/blob/main/CODE_OF_CONDUCT.md).

@@ -1,6 +1,10 @@
 ---
 name: versioning
-description: Decide the version bump for a bowerbird-si package, write the changelog entry and migration note, deprecate an API, and design changes so they don't break. Use before every release, when a change might be breaking (API, defaults, output, MSRV, framework minor), and when removing or renaming anything public.
+description: >-
+  Decide the version bump for a bowerbird-si package, write the changelog entry and migration
+  note, deprecate an API, and design changes so they don't break. Use before every release, when a
+  change might be breaking (API, defaults, output, MSRV, framework minor), and when removing or
+  renaming anything public.
 ---
 
 # Versioning and breaking changes
@@ -19,16 +23,29 @@ Unreleased section, and the fixture diff). If **any** of these happened, it is a
 - a migration that isn't purely additive;
 - **observable output changed**: HTML, formatted strings, JSON shapes, error messages;
 - a re-pin to an upstream PHP version that changes output (ports);
-- a supported framework minor dropped, or a new framework minor required;
-- the MSRV or minimum Go version raised.
+- a supported framework release dropped, or a newer framework minor required;
+- the MSRV or minimum Go version raised;
+- Rust specifics: a variant added to an exhaustive enum, a public field added to a struct users can
+  construct, a trait method without a default, a Cargo feature removed, an auto trait (`Send`, `Sync`)
+  lost, an exposed dependency type moved to an incompatible version;
+- Go specifics: a method added to an interface users implement, a field that makes a comparable struct
+  incomparable.
+
+The test behind all of these: **would code, a build or documented behaviour that worked with the previous
+release stop working?** If yes, it's breaking, whether or not it's on the list.
 
 | Package version | Breaking | New features | Fixes only |
 | --- | --- | --- | --- |
 | `0.y.z` | `0.(y+1).0` | `0.y.(z+1)` | `0.y.(z+1)` |
 | `x.y.z`, x ≥ 1 | `(x+1).0.0` (Go: new `/vN` path) | `x.(y+1).0` | `x.y.(z+1)` |
 
-A bug fix that moves output closer to the documented behaviour (for a port, closer to PHP) is a fix,
-not a break. List it under "Fixed" with a note that output changes.
+**Fix or break?** A patch may only *restore* a promise the previous release made: output it documented,
+or (ports) output of the PHP version it already pinned. Name that contract in the changelog entry.
+Changing the contract, a documented default, or following a newly pinned PHP version is breaking. When
+in doubt, it's breaking.
+
+Widening the framework range while keeping the old floor is compatible. After 1.0, every row above
+means a major bump, framework and toolchain changes included.
 
 `kit release` proposes the bump from Conventional Commits; check its proposal against the list above.
 Commits don't always say what the diff does: a `fix:` that changes a default is breaking.
@@ -36,11 +53,13 @@ Commits don't always say what the diff does: a `fix:` that changes a default is 
 ## Check it
 
 ```sh
-scripts/kit ci semver    # cargo-semver-checks or gorelease against the last published version
+scripts/kit ci semver    # cargo-semver-checks or gorelease against the previous release on this line
 ```
 
-The check catches API breaks. It can't see changed defaults or output: those are on you, and on the
-fixture and golden-test diffs.
+On a pull request it **reports** the bump the change needs. `kit release` **enforces** it on the release
+pull request, including Go `v0` incompatibilities, which `gorelease` reports without failing. The check
+catches API breaks only: changed defaults and output are on you, and on the fixture and golden-test
+diffs.
 
 ## Write the changelog entry
 
@@ -103,16 +122,24 @@ Conventional Commits: `feat: …`, `fix: …`, `docs: …`, `refactor: …`, `te
 when it helps (`fix(config): …`) and `!` for breaking (`feat!: …`, `fix(render)!: …`). Explain the
 breaking change in a `BREAKING CHANGE:` footer.
 
-## Supported versions
+## Supported versions and backports
 
-The latest minor gets fixes. When a framework minor forces a package minor, the previous minor gets
-security fixes for three months: update the table in `SECURITY.md` in the release pull request.
+The latest minor gets fixes. When a framework minor forces a breaking release, the previous line gets
+security fixes for three months: in the release pull request, update the table in `SECURITY.md` with each
+supported line and its end date (an absolute date).
+
+A security fix for the older line is made on a branch from that line's last tag (`release/0.3` from
+`v0.3.4`), reviewed like any change, checked against `v0.3.4`, and released as `0.3.5`.
 
 ## Yank or retract
 
 Only for versions that are unsafe or badly broken, and only after a fixed version is out:
 
-- Rust: `cargo yank --version 0.4.1`, and say why in the changelog.
-- Go: a `retract` directive in `go.mod` with a comment, released in a new version.
+- Rust: name each crate and version, from the repository root: `cargo yank -p <crate> --version 0.4.1`.
+  Say why in the changelog.
+- Go: add `retract v0.4.1 // reason` to `go.mod` in the module's **newest** release (Go reads
+  retractions from the latest version), and keep the directive in later releases. Check with
+  `go list -m -retracted <module>@latest`.
+- Publish the exact upgrade step for users (the version to move to).
 
 Never yank to signal a deprecation. Never move a released tag.

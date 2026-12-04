@@ -1,6 +1,9 @@
 ---
 name: review-port
-description: Independently audit a bowerbird-si package before a release, as a reviewer who did not write it. Use when asked to review a port or an original package for release: the coverage matrix against the code and fixtures, the README claims, the security tier and the version bump.
+description: >-
+  Independently audit a bowerbird-si package before a release, as a reviewer who did not write it.
+  Use when asked to review a port or an original package for release: the coverage matrix against
+  the code and fixtures, the README claims, the security tier and the version bump.
 ---
 
 # Review a package before a release
@@ -25,7 +28,8 @@ Both must pass on the commit you review.
 
 ## 2. The matrix (ports)
 
-For a sample of at least ten `covered` rows, and every `core` row:
+For **every `core` row**, and up to ten more `covered` rows chosen across the matrix (all of them if
+there are fewer):
 
 - open the named tests: do they check the ability, or only that it runs?
 - does a fixture cover the defaults and an edge case?
@@ -35,6 +39,8 @@ For every `diverged` row: is the reason real and is it in "Differences from PHP"
 `covered` with a stub implementation is the most serious finding.
 
 Compare the matrix with the PHP package at the pinned commit: is any ability missing from the matrix?
+Are the `core` rows the ones a typical app uses? Does each `covered` row name a specific test or case,
+not a whole file shared by every row? Report covered, diverged and planned counts separately.
 
 ## 3. The spec (original packages)
 
@@ -50,12 +56,16 @@ Walk `design/SPEC.md`: each feature is implemented and tested, or the README say
 
 ## 5. Security tier
 
-If `security_sensitive = true` (or should be):
+If `security_sensitive = true` (or should be; say so if the flag is off for a package that handles
+authentication, secrets, uploads or untrusted input):
 
 - `design/threat-model.md` exists and matches the code;
 - fuzz targets exist for every parser of untrusted input, and have run;
 - secrets are never logged, stored in plain text or compared in non-constant time;
 - failures fail closed.
+
+Your audit is evidence for the release, not the approval: a security-sensitive release also needs a human
+maintainer who did not author the changes to review the release candidate and record the approval.
 
 ## 6. Version and changelog
 
