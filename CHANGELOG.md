@@ -5,6 +5,10 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `oss-check` runs the docs site's `check-package` at `2045fe4`, which reads `[package] status` from `kit.toml`.
+
 ## [0.1.4] - 2026-12-04
 
 ### Changed
