@@ -17,7 +17,7 @@ if [ ! -f "$cache/bin/kit" ]; then
   tmp="$cache.tmp.$$"
   rm -rf "$tmp" && mkdir -p "$tmp"
   git -C "$tmp" init -q
-  git -C "$tmp" fetch -q --depth 1 https://github.com/bowerbird-si/.github "$commit"
+  git -C "$tmp" fetch -q --depth 1 https://github.com/bowerbird-si/package-kit "$commit"
   git -C "$tmp" checkout -q FETCH_HEAD
   mv "$tmp" "$cache" 2>/dev/null || rm -rf "$tmp"
 fi

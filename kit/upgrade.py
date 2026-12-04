@@ -15,12 +15,13 @@ from .util import KIT_ROOT, KitError, git, kit_commit, kit_version
 
 WORKFLOW = ".github/workflows/ci.yml"
 WORKFLOW_PIN = re.compile(
-    r"(?m)^(?P<uses>[ \t]*uses:[ \t]+bowerbird-si/\.github/\.github/workflows/package\.yml@)"
+    r"(?m)^(?P<uses>[ \t]*uses:[ \t]+bowerbird-si/package-kit/\.github/workflows/package\.yml@)"
     r"[^\s#]+[ \t]*(?:#[^\n]*)?$"
 )
 ADOPT_FILES = (
     "kit.toml", "scripts/kit", WORKFLOW, "CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md",
-    "CHANGELOG.md", "design/README.md",
+    "CHANGELOG.md", "design/README.md", "CODE_OF_CONDUCT.md", ".github/pull_request_template.md",
+    ".github/ISSUE_TEMPLATE/config.yml", ".github/ISSUE_TEMPLATE/bug.yml", ".github/ISSUE_TEMPLATE/feature.yml",
 )
 SKILLS_LINK = ".claude/skills"
 SKILLS_TARGET = "../.agents/skills"

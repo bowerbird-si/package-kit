@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
-KIT_REPO = "bowerbird-si/.github"
+KIT_REPO = "bowerbird-si/package-kit"
 KIT_URL = f"https://github.com/{KIT_REPO}"
 SHA_LEN = 40
 

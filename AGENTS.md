@@ -1,8 +1,9 @@
-# bowerbird-si/.github: the package kit
+# bowerbird-si/package-kit: the package kit
 
-This repository is public and is the organisation's `.github` repository: its `profile/README.md` is the
-organisation's page and its community files are the defaults for every repository. It also holds the
-package kit (see [README.md](README.md)).
+The package kit for the `bowerbird-si` open-source packages (see [README.md](README.md)). The repository is
+public. It serves package repositories only: those with a `kit.toml`, and the docs site. It never sets
+defaults for other repositories in the organisation, so nothing here may rely on GitHub's
+organisation-wide community files.
 
 ## Rules
 

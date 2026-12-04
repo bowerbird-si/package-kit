@@ -10,7 +10,7 @@ kit's latest commit (which would turn unchanged packages red).
 
 ## Decision
 
-`.github/workflows/package.yml` checks out `bowerbird-si/.github` at `job.workflow_sha`, the commit of
+`.github/workflows/package.yml` checks out `bowerbird-si/package-kit` at `job.workflow_sha`, the commit of
 the called workflow, and refuses to run when that value is empty or not a SHA. It then requires
 `kit.toml`'s `[kit] commit` to equal it, and `oss-check` requires the workflow's `uses:` pin to equal it
 too. Vendored skills are compared with the kit at that commit.

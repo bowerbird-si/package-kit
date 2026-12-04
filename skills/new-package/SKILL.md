@@ -22,7 +22,7 @@ apply.
 ## 2. Generate the repository
 
 ```sh
-git clone https://github.com/bowerbird-si/.github bowerbird-kit
+git clone https://github.com/bowerbird-si/package-kit bowerbird-kit
 bowerbird-kit/bin/kit new <name> --lang rust --kind original
 ```
 

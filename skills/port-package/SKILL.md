@@ -25,7 +25,7 @@ rules are in `STANDARDS.md` (sections 2, 5, 15 and 16); this skill is the order 
 ## 2. Generate the repository
 
 ```sh
-git clone https://github.com/bowerbird-si/.github bowerbird-kit
+git clone https://github.com/bowerbird-si/package-kit bowerbird-kit
 bowerbird-kit/bin/kit new laravel-rust-<thing> --lang rust --kind port --upstream vendor/package@1.2.3
 ```
 

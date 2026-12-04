@@ -47,15 +47,15 @@ communicate reasons for moderation decisions when appropriate.
 
 ## Scope
 
-This code of conduct applies within all community spaces of the `bowerbird-si` organisation, and also
+This code of conduct applies within all community spaces of the `bowerbird-si` open-source packages, and also
 applies when an individual is officially representing the community in public spaces.
 
 ## Reporting
 
 Report behaviour that breaks this code of conduct privately through one route: a private vulnerability
-report on the [`bowerbird-si/.github`](https://github.com/bowerbird-si/.github/security/advisories/new)
-repository, with a title starting "Conduct:". It reaches the organisation's owners and security
-managers, and no one else. If the report concerns one of them, say so in the title; that person takes
+report on the [`bowerbird-si/package-kit`](https://github.com/bowerbird-si/package-kit/security/advisories/new)
+repository, with a title starting "Conduct:". It reaches the package maintainers and the organisation's
+owners. If the report concerns one of them, say so in the title; that person takes
 no part in handling it. Package security problems go to the affected repository instead.
 
 All reports are reviewed and investigated promptly and fairly, and the privacy of the reporter is

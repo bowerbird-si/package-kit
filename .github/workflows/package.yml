@@ -45,7 +45,7 @@ jobs:
       - name: Check out the kit at the called revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: bowerbird-si/.github
+          repository: bowerbird-si/package-kit
           ref: ${{ job.workflow_sha }}
           path: .bowerbird-kit
           persist-credentials: false

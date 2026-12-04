@@ -3,7 +3,7 @@
 Thank you for helping. This guide applies to every `bowerbird-si` package. A package's own
 `CONTRIBUTING.md` adds what is specific to it (for example, how to regenerate its PHP fixtures).
 
-The rules are in the [package standards](https://github.com/bowerbird-si/.github/blob/main/STANDARDS.md).
+The rules are in the [package standards](https://github.com/bowerbird-si/package-kit/blob/main/STANDARDS.md).
 This page is the short version.
 
 ## Before you start
@@ -53,4 +53,4 @@ A maintainer reviews it. We aim to respond within a week.
 
 ## Code of conduct
 
-Everyone taking part follows the [code of conduct](https://github.com/bowerbird-si/.github/blob/main/CODE_OF_CONDUCT.md).
+Everyone taking part follows the [code of conduct](https://github.com/bowerbird-si/package-kit/blob/main/CODE_OF_CONDUCT.md).

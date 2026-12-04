@@ -1,16 +1,15 @@
 # The bowerbird-si package kit
 
 Everything the `bowerbird-si` packages share: the standards, agent skills, the `kit` command
-(generator, checks, upgrades, releases), the PHP parity contract, and reusable CI. It is also the
-organisation's `.github` repository, so its community files are the defaults for every repository in
-the organisation.
+(generator, checks, upgrades, releases), the PHP parity contract, and reusable CI. Every package gets real
+copies of its contributing guide, security policy, issue templates and pull request template from the
+templates; nothing relies on organisation-wide defaults.
 
 | Path | What |
 | --- | --- |
 | [`STANDARDS.md`](STANDARDS.md) | The rules every package follows |
 | [`skills/`](skills/) | Agent skills, vendored into each package at a pinned kit commit |
-| [`profile/README.md`](profile/README.md) | The organisation's GitHub page |
-| `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `CODE_OF_CONDUCT.md`, `.github/` | Organisation-wide defaults; packages also get real copies |
+| `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `CODE_OF_CONDUCT.md` | The general guides every package's own copies link to |
 | [`kit/`](kit/), [`bin/kit`](bin/kit) | The `kit` command and `oss-check` (Python 3.11+, standard library only) |
 | [`templates/`](templates/) | What `kit new` generates, in layers: common, rust or go, port or original |
 | [`parity/`](parity/README.md) | The PHP parity contract and the `parity.toml` format |
@@ -22,7 +21,7 @@ the organisation.
 Generate a package:
 
 ```sh
-git clone https://github.com/bowerbird-si/.github bowerbird-kit
+git clone https://github.com/bowerbird-si/package-kit bowerbird-kit
 bowerbird-kit/bin/kit new laravel-rust-thing --lang rust --kind port --upstream vendor/package@1.2.3
 bowerbird-kit/bin/kit new laravel-go-thing --lang go --kind original --description "What it does."
 ```

@@ -16,7 +16,7 @@ Packages take kit releases when someone next works on them. No bot opens upgrade
 1. Get the kit at the release you want:
 
    ```sh
-   git clone https://github.com/bowerbird-si/.github bowerbird-kit   # or: git -C bowerbird-kit fetch --tags
+   git clone https://github.com/bowerbird-si/package-kit bowerbird-kit   # or: git -C bowerbird-kit fetch --tags
    git -C bowerbird-kit checkout kit-vX.Y.Z
    ```
 

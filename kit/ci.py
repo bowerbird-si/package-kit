@@ -119,7 +119,7 @@ def pinned_tool(name: str) -> str:
 
 def registry_version(crate: str) -> str | None:
     request = urllib.request.Request(f"https://crates.io/api/v1/crates/{crate}",
-                                     headers={"User-Agent": "bowerbird-kit (https://github.com/bowerbird-si/.github)"})
+                                     headers={"User-Agent": "bowerbird-kit (https://github.com/bowerbird-si/package-kit)"})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             version = json.load(response)["crate"]["max_stable_version"]

@@ -447,10 +447,10 @@ def check_workflows(root: Path, cfg: config.KitToml, r: Report) -> None:
                 r.error("workflows", f"pin {target} by full commit SHA", f"{rel}:{number}")
             elif not (m.group(2) or "").lstrip("#").strip():
                 r.error("workflows", f"add the version as a comment after the SHA of {target}", f"{rel}:{number}")
-            if target.startswith("bowerbird-si/.github/"):
+            if target.startswith("bowerbird-si/package-kit/"):
                 kit_uses.append((version, f"{rel}:{number}"))
     if not kit_uses:
-        r.error("workflows", "no workflow calls the kit (bowerbird-si/.github/.github/workflows/package.yml)")
+        r.error("workflows", "no workflow calls the kit (bowerbird-si/package-kit/.github/workflows/package.yml)")
     for version, where in kit_uses:
         if version != cfg.kit_commit:
             r.error("pin", f"the workflow pins the kit at {version[:12]} but kit.toml pins {cfg.kit_commit[:12]}; "
@@ -474,7 +474,8 @@ def check_agents(root: Path, cfg: config.KitToml, r: Report) -> None:
     link = root / ".claude" / "skills"
     if not link.is_symlink() or os.readlink(link) != "../.agents/skills" or not link.is_dir():
         r.error("agents", ".claude/skills must be a symlink to ../.agents/skills", ".claude/skills")
-    for f in ("CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md"):
+    for f in ("CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md", "CODE_OF_CONDUCT.md",
+              ".github/pull_request_template.md", ".github/ISSUE_TEMPLATE/config.yml"):
         if not (root / f).is_file():
             r.error("layout", f"{f} is missing")
     if not (root / "docs" / "index.md").is_file():
