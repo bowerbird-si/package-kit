@@ -54,15 +54,17 @@ and [required check troubleshooting](https://docs.github.com/en/pull-requests/ho
   registry index checksum before sending a dependent crate. It polls after an ambiguous
   PUT and leaves further upload attempts to a retry of the release. It runs no package tools.
   The short-lived registry token is scoped to the upload step and excluded from child environments. A separate runner attests
-  the crate archives and publishes the GitHub release. The job checks the draft's complete
-  asset list immediately before publishing. GitHub's separate asset and publish API calls
-  leave a race for a concurrent writer. Setup reports immutable releases where available.
+  the crate archives and publishes the GitHub release. The job uploads assets in process
+  by release ID. Immediately before publishing, it fetches that ID again and checks the tag,
+  notes, draft state and complete asset list. A concurrent writer can still make changes
+  between the final reads and the publish PATCH. Setup reports immutable releases where available.
 - Rust bootstrap runs with isolated Python from outside the package, using a fresh checkout
   of the official kit verified against the package pin. It checks the canonical workflow,
   the annotated tag via the public GitHub API and the successful Verify and Tag jobs
   from the attempt recorded in the bound receipt. It downloads the receipt by the ID
   in the tag and checks the ZIP against the SHA-256 in that same tag before trusting
-  the approved names or opening a mode-0600 token file.
+  the approved names or opening a mode-0600 token file. It also checks the receipt and
+  bundle IDs against the original run's artifact list, even when it uses a local bundle.
   A scoped first-publish token exists temporarily outside GitHub. Enable Trusted Publishing
   Only on each new crate and revoke the bootstrap token.
 - Go verification and the public-proxy consumer each run on read-only runners without
@@ -95,13 +97,32 @@ already uploaded, the uploader skips the identical unyanked version after confir
 index checksum. Finalize can continue a draft with matching notes and assets. Retries enforce the same main check.
 
 A finalize-only recovery dispatch uses the current `main` and its kit pin. The immutable
-tag must point into that commit's history. Its receipt still binds the repository, version,
-tagged commit, and original successful Verify and Tag attempt. Recovery checks the verified
-Rust bundle and registry checksums, or all bound Go tags and exact versions on the proxy.
+tag must point into that commit's history. Its receipt still binds the repository, version, tagged commit, and original successful
+Verify and Tag attempt. Recovery checks the original run's paginated artifact list for one
+receipt and, for Rust, one verifier bundle with the expected names for that attempt. It
+compares their IDs, run IDs and source SHAs, and checks their ZIP digests. Recovery checks the
+Rust registry checksums or all bound Go tags and exact versions on the proxy. The Go consumer
+then builds against those public versions in a read-only job that checks out the tagged commit
+with credentials disabled and has no OIDC access. Finalize requires that build to succeed.
+
 Finalize uses the tagged commit for the release notes and artifact subjects. It checks for
 drafts with its write token before attesting because a read-only token may not see them.
-Recovery creates no tags and uploads no packages. A writer could already dispatch releases.
+Recovery creates no tags and uploads no packages. If a matching release is already published,
+recovery checks for an attestation for every asset digest and fails if any is missing.
 
+The finalize job in a recovery run signs the verified subjects with the custom predicate type
+`https://github.com/bowerbird-si/package-kit/attestations/release-recovery/v1`.
+`source.repository` and `source.commit` identify the tagged source and `tag` names its release
+tag. `verification.run_id` and `verification.run_attempt` identify the original successful
+Verify and Tag attempt. `verification.receipt` contains its receipt's `artifact_id` and ZIP
+`sha256`. `signer.run_id`, `signer.run_attempt` and `signer.commit` identify the recovery
+dispatch whose workflow signs the attestation. The signing commit can be newer than the
+source commit. The regular release continues to use SLSA build provenance.
+
+Verify the signature, subject digest and workflow identity with
+`gh attestation verify` as shown in the [release-package skill](../../skills/release-package/SKILL.md#recover-a-stopped-release).
+Compare the signed source and tag against the annotated tag and the verification fields
+against its receipt and the referenced run.
 
 ## Cargo compatibility
 

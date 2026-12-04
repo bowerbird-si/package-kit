@@ -114,22 +114,30 @@ jobs:
           python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage tag --commit "$VERIFIED_COMMIT"
 
   consumer:
-    if: inputs.recover == false
-    needs: [verify, tag]
+    needs: [verify, tag, recover]
+    if: >-
+      always() && !cancelled() &&
+      ((inputs.recover && needs.recover.result == 'success') ||
+       (inputs.recover == false && needs.verify.result == 'success' && needs.tag.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       actions: read
       contents: read
     env:
-      VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
+      RECOVER: ${{ inputs.recover }}
+      VERIFIED_COMMIT: ${{ inputs.recover && needs.recover.outputs.commit || needs.verify.outputs.commit }}
+      VERIFIED_RUN_ID: ${{ needs.recover.outputs.run-id }}
+      TAG_ATTEMPT: ${{ needs.recover.outputs.attempt }}
+      RECEIPT_ARTIFACT: ${{ needs.recover.outputs.receipt }}
+      RECEIPT_DIGEST: ${{ needs.recover.outputs.receipt-digest }}
     steps:
       - name: Check out the package
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.verify.outputs.commit }}
+          ref: ${{ inputs.recover && needs.recover.outputs.commit || needs.verify.outputs.commit }}
           path: package
-          fetch-depth: 1
+          fetch-depth: ${{ inputs.recover && '0' || '1' }}
           persist-credentials: false
       - name: Check out the pinned kit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,8 +154,11 @@ jobs:
       - name: Build a clean consumer against the public Go proxy
         env:
           KIT_GITHUB_READ_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ inputs.recover && github.token || '' }}
         run: |
-          python3 -I kit/bin/kit --root package release publish --version "$VERSION" --stage consumer \
+          mode=()
+          if [[ "$RECOVER" == true ]]; then mode+=(--recover); fi
+          python3 -I kit/bin/kit --root package release publish "${mode[@]}" --version "$VERSION" --stage consumer \
             --commit "$VERIFIED_COMMIT"
 
   recover:
@@ -190,7 +201,8 @@ jobs:
     needs: [verify, tag, consumer, recover]
     if: >-
       always() && !cancelled() &&
-      ((inputs.recover && needs.recover.result == 'success' && needs.recover.outputs.finalize == 'true') ||
+      ((inputs.recover && needs.recover.result == 'success' && needs.consumer.result == 'success' &&
+        needs.recover.outputs.finalize == 'true') ||
        (inputs.recover == false && needs.verify.result == 'success' &&
         needs.tag.result == 'success' && needs.consumer.result == 'success'))
     environment: release
@@ -234,10 +246,17 @@ jobs:
           python3 -I kit/bin/kit --root package release publish "${mode[@]}" --version "$VERSION" --stage archive \
             --commit "$VERIFIED_COMMIT" --artifacts "$RUNNER_TEMP/release-artifacts"
       - name: Attest the release artifacts
-        if: inputs.recover == false || steps.prepare.outputs.finalize == 'true'
+        if: inputs.recover == false
         uses: actions/attest-build-provenance@e4d4f7c39adfa4c260fb5c147f0622000aa14b99 # v4.0.0
         with:
           subject-path: ${{ runner.temp }}/release-artifacts/source-v${{ inputs.version }}.tar.gz
+      - name: Attest the recovered release artifacts
+        if: inputs.recover && steps.prepare.outputs.finalize == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release-artifacts/source-v${{ inputs.version }}.tar.gz
+          predicate-type: https://github.com/bowerbird-si/package-kit/attestations/release-recovery/v1
+          predicate-path: ${{ steps.prepare.outputs.predicate }}
       - name: Publish the GitHub release
         if: inputs.recover == false || steps.prepare.outputs.finalize == 'true'
         env:

@@ -26,6 +26,9 @@ All notable changes to the package kit. The format follows
   writer.
 - Release recovery can finish a GitHub release from a newer `main` once the original tag
   and all package versions exist. Run `kit upgrade` to take the new workflow.
+- Rust and Go release recovery sign verified assets with
+  `actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6` (v4.2.2). Organisations that
+  allowlist actions by commit need this pin before packages upgrade.
 
 ### Changed
 

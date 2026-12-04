@@ -147,7 +147,25 @@ run the newer kit's `bin/kit upgrade` from the package directory and merge the c
 gh workflow run release.yml --ref main -f version=X.Y.Z -f recover=true
 ```
 
-Recovery needs the original tag receipt. Rust also needs the retained verified crate bundle
-and matching registry checksums. Go needs all recorded module versions on the public proxy.
-Recovery never uploads crates or creates tags. It stops if a GitHub release for the tag is
-still a draft. A matching published GitHub release needs no further work.
+Recovery needs the original run's tag receipt. Rust also needs the retained verified crate
+bundle and matching registry checksums. Go needs all recorded module versions on the public proxy
+and a successful clean consumer build against them. Recovery creates no tags and uploads no
+packages. It stops if the GitHub release is still a draft. If a matching release is already
+published, recovery checks for an attestation for every asset digest and fails with the asset
+name and digest if one is missing. The published release stays intact.
+
+For a release finalized by recovery, verify each downloaded asset as follows, replacing
+`OWNER/REPO` and `ASSET`:
+
+```sh
+gh attestation verify ASSET --repo OWNER/REPO \
+  --signer-workflow OWNER/REPO/.github/workflows/release.yml \
+  --predicate-type https://github.com/bowerbird-si/package-kit/attestations/release-recovery/v1 \
+  --format json
+```
+
+In the verified statement's predicate, compare `source.repository`, `source.commit` and `tag`
+with the annotated release tag. Check `verification.run_id` and `verification.run_attempt`
+against the original Verify and Tag jobs, and `verification.receipt` against the artifact ID
+and ZIP SHA-256 in the tag message. The `signer` fields identify the recovery run, attempt and
+dispatch commit. Normal releases continue to use SLSA build provenance.

@@ -173,6 +173,26 @@ class GitHub:
         except urllib.error.HTTPError as error:
             raise KitError(f"could not download GitHub artifact {artifact_id}: HTTP {error.code}") from error
 
+    def upload_release_asset(self, release_id, path):
+        if not self.token:
+            raise KitError("GitHub authentication is required to upload release assets")
+        url = f"https://uploads.github.com/repos/{self.repo}/releases/{int(release_id)}/assets"
+        url += f"?name={quote(path.name, safe='')}"
+        with path.open("rb") as file:
+            request = urllib.request.Request(url, data=file, method="POST", headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "application/vnd.github+json",
+                "Content-Type": "application/octet-stream",
+                "Content-Length": str(os.fstat(file.fileno()).st_size),
+            })
+            request.add_unredirected_header("Authorization", f"Bearer {self.token}")
+            try:
+                with urllib.request.urlopen(request, timeout=30):
+                    pass
+            except urllib.error.HTTPError as error:
+                failure, _ = _http_error("POST", url, error)
+                raise failure from error
+
     def pages(self, path, key=None):
         separator = "&" if "?" in path else "?"
         for page in range(1, 101):
