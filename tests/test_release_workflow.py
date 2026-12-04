@@ -318,14 +318,14 @@ class WorkflowTests(GeneratedTestCase):
              patch.object(workflow, "kit_commit", return_value=pin), \
              patch.object(release_setup, "GitHub", return_value=api), \
              patch.object(workflow, "_read_token", return_value="test-token") as token:
-            for job in jobs:
-                job["conclusion"] = "failure"
-                with self.assertRaisesRegex(KitError, f"successful {job['name']} in release attempt 2"):
-                    workflow.bootstrap(root, args)
-                job["conclusion"] = "success"
             with self.assertRaisesRegex(KitError, "needs exactly one valid Kit-Release-Receipt"):
                 workflow.bootstrap(root, args)
             message = set_receipt(receipt)
+            for job in jobs:
+                job["conclusion"] = "failure"
+                with self.assertRaisesRegex(KitError, f"successful {job['name']} in the tagged release attempt 2"):
+                    workflow.bootstrap(root, args)
+                job["conclusion"] = "success"
             tag_ref["object"]["type"] = "commit"
             with self.assertRaisesRegex(KitError, "not annotated"):
                 workflow.bootstrap(root, args)
@@ -346,7 +346,7 @@ class WorkflowTests(GeneratedTestCase):
 
             for fields, error in (
                 (dict(receipt, crates=["extra", archive.name]), "verified crate names differ"),
-                (dict(receipt, run_attempt="1"), "tag receipt differs"),
+                (dict(receipt, run_attempt="3"), "invalid run attempt in tag receipt"),
             ):
                 set_receipt(fields)
                 with self.assertRaisesRegex(KitError, error):
@@ -370,6 +370,8 @@ class WorkflowTests(GeneratedTestCase):
             checksum = zip_files("7", {path.name: path.read_bytes() for path in directory.iterdir()})
             bundle["digest"] = f"sha256:{checksum}"
             args.artifacts = None
+            # A downstream retry advances the run counter but retains the original Verify and Tag.
+            run["run_attempt"] = 3
             with fake_registry([archive]) as (registry, puts, _), \
                  patch.object(workflow.crate_upload, "Registry", return_value=registry):
                 workflow.bootstrap(root, args)

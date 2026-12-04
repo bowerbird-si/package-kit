@@ -52,10 +52,10 @@ and [required check troubleshooting](https://docs.github.com/en/pull-requests/ho
   leave a race for a concurrent writer. Setup reports immutable releases where available.
 - Rust bootstrap runs with isolated Python from outside the package, using a fresh checkout
   of the official kit verified against the package pin. It checks the canonical workflow,
-  the latest attempt's successful Verify and Tag jobs, and the annotated tag via the
-  public GitHub API. It downloads the receipt by the ID in the tag and checks the ZIP
-  against the SHA-256 in that same tag before trusting the approved names or opening a
-  mode-0600 token file.
+  the annotated tag via the public GitHub API and the successful Verify and Tag jobs
+  from the attempt recorded in the bound receipt. It downloads the receipt by the ID
+  in the tag and checks the ZIP against the SHA-256 in that same tag before trusting
+  the approved names or opening a mode-0600 token file.
   A scoped first-publish token exists temporarily outside GitHub. Enable Trusted Publishing
   Only on each new crate and revoke the bootstrap token.
 - Go verification and the public-proxy consumer each run on read-only runners without
@@ -80,8 +80,9 @@ and [required check troubleshooting](https://docs.github.com/en/pull-requests/ho
 
 Before a tag is claimed, re-run all jobs if Verify and Tag ran in different attempts.
 After a tag is claimed, its receipt ID and digest are fixed. Bootstrap new Rust crates
-before retrying downstream jobs, then re-run failed jobs with the original successful
-Verify and Tag outputs. A full rerun creates a different receipt and cannot reuse the tag.
+using the run that produced the tag, then re-run failed jobs with the original
+successful Verify and Tag outputs. Bootstrap can still use the original receipt
+after a downstream retry. A full rerun creates a different receipt and cannot reuse the tag.
 If the original receipt is deleted or expires, prepare a new version. When a crate is
 already uploaded, the uploader skips the identical unyanked version after confirming its
 index checksum. Finalize can continue a draft with matching notes and assets. After a

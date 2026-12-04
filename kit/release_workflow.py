@@ -617,14 +617,17 @@ def _bootstrap_run(api, repo, run_id, kit_pin):
     expected = oss_check.rendered_release("rust", kit_pin, kit_version())
     if not workflow or base64.b64decode(workflow["content"]) != expected.encode():
         raise KitError("use the pinned kit from the release run to bootstrap")
+    return head, attempt
+
+
+def _require_verified_attempt(api, run_id, attempt, head):
     jobs = list(api.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs"))
     for name in ("verify", "tag"):
         matches = [job for job in jobs if job["name"] == name]
         if len(matches) != 1 or (
                 str(matches[0]["run_id"]), matches[0]["head_sha"], matches[0]["status"], matches[0]["conclusion"]
         ) != (run_id, head, "completed", "success"):
-            raise KitError(f"bootstrap requires successful {name} in release attempt {attempt}; re-run all jobs")
-    return head, attempt
+            raise KitError(f"bootstrap requires successful {name} in the tagged release attempt {attempt}")
 
 
 def _download_verified_bundle(api, artifact_id, digest, directory, names, version):
@@ -699,7 +702,7 @@ def bootstrap(root, args):
             run_id = str(runs["workflow_runs"][0]["id"])
     if not isinstance(run_id, str) or not ID.fullmatch(run_id):
         raise KitError("could not identify the release run; pass --run-id")
-    head, attempt = _bootstrap_run(api, repo, run_id, kit_pin)
+    head, latest_attempt = _bootstrap_run(api, repo, run_id, kit_pin)
     _require_current_main(api, head)
     public = release_setup.GitHub(repo, None, public=True)
     tag = f"v{args.target}"
@@ -708,11 +711,17 @@ def bootstrap(root, args):
         scratch = Path(temp)
         _artifact_files(api, *binding, {RECEIPT: MAX_RELEASE_JSON}, scratch, 2 * MAX_RELEASE_JSON)
         receipt = json.loads(_read_release_json(scratch / RECEIPT, "tag receipt"))
-        artifact = receipt.get("artifact_id") if isinstance(receipt, dict) else None
-        digest = receipt.get("digest") if isinstance(receipt, dict) else None
+        if not isinstance(receipt, dict):
+            raise KitError("invalid tag receipt")
+        artifact = receipt.get("artifact_id")
+        digest = receipt.get("digest")
         if not isinstance(artifact, str) or not isinstance(digest, str):
             raise KitError("invalid verified bundle ID or digest in tag receipt")
+        attempt = receipt.get("run_attempt")
+        if not isinstance(attempt, str) or not ID.fullmatch(attempt) or int(attempt) > int(latest_attempt):
+            raise KitError("invalid run attempt in tag receipt")
         names = _validate_rust_receipt(receipt, repo, head, args.target, run_id, attempt, artifact, digest)
+        _require_verified_attempt(api, run_id, attempt, head)
         directory = args.artifacts
         if not directory:
             bundle = api(f"actions/artifacts/{artifact}")
