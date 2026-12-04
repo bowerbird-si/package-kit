@@ -1,0 +1,78 @@
+import contextlib
+import io
+import os
+from argparse import Namespace
+from unittest.mock import patch
+
+from kit import config, skills, upgrade
+from kit.util import KitError, git
+from test_ci import GeneratedTestCase
+
+
+class UpgradeTests(GeneratedTestCase):
+    def test_upgrade_rewrites_pin_and_vendors_skills(self):
+        root = self.generate()
+        old_cfg = config.load(root)
+        previous = root / ".agents/skills/retired"
+        previous.mkdir()
+        (previous / "SKILL.md").write_text("Retired kit skill.\n")
+        custom = root / ".agents/skills/custom"
+        custom.mkdir()
+        (custom / "SKILL.md").write_text("Package-specific skill.\n")
+
+        fake_kit = self.scratch / "kit"
+        fake_kit.mkdir()
+        git(["init", "-q", "-b", "main"], fake_kit)
+        old_skill = fake_kit / "skills/retired/SKILL.md"
+        old_skill.parent.mkdir(parents=True)
+        old_skill.write_text("Retired kit skill.\n")
+        self.commit(fake_kit, "chore: publish kit skill")
+        old_sha = git(["rev-parse", "HEAD"], fake_kit)
+        config.set_pin(old_cfg.path, "0.1.0", old_sha)
+        workflow = root / upgrade.WORKFLOW
+        workflow.write_text(workflow.read_text().replace(old_cfg.kit_commit, old_sha))
+        old_skill.unlink()
+        (fake_kit / "CHANGELOG.md").write_text("# Changelog\n\n## [0.2.0]\n\n- Removed a skill.\n")
+        self.commit(fake_kit, "chore: retire kit skill")
+        sha = git(["rev-parse", "HEAD"], fake_kit)
+        vendored = root / ".agents/skills" / skills.kit_skills()[0] / "SKILL.md"
+        vendored.write_text("Stale content.\n")
+        (root / "scripts/kit").write_text("old launcher\n")
+
+        with patch.object(upgrade, "KIT_ROOT", fake_kit), \
+             patch.object(upgrade, "kit_commit", return_value=sha), \
+             patch.object(upgrade, "kit_version", return_value="0.2.0"), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(upgrade.main(root, Namespace(adopt=False)), 0)
+        cfg = config.load(root)
+        self.assertEqual((cfg.kit_version, cfg.kit_commit), ("0.2.0", sha))
+        self.assertIn(f"@{sha} # kit-v0.2.0", workflow.read_text())
+        self.assertEqual(vendored.read_bytes(), (skills.SKILLS / vendored.parent.name / "SKILL.md").read_bytes())
+        self.assertFalse(previous.exists())
+        self.assertTrue(custom.is_dir())
+        self.assertEqual(os.readlink(root / ".claude/skills"), "../.agents/skills")
+        self.assertTrue(os.access(root / "scripts/kit", os.X_OK))
+        self.assertIn("Removed a skill.", output.getvalue())
+        self.assertIn("chore: upgrade the package kit to v0.2.0", output.getvalue())
+
+    def test_upgrade_refuses_dirty_kit_before_editing(self):
+        root = self.generate()
+        initial = (root / "kit.toml").read_bytes()
+        with patch.object(upgrade, "git", return_value="?? dirty.py"), patch.dict(os.environ, KIT_ALLOW_DIRTY=""):
+            with self.assertRaisesRegex(KitError, "uncommitted changes"):
+                upgrade.main(root, Namespace(adopt=False))
+        self.assertEqual((root / "kit.toml").read_bytes(), initial)
+
+    def test_adopt_port_preserves_existing_files(self):
+        root = self.scratch / "laravel-go-demo"
+        root.mkdir()
+        security = root / "SECURITY.md"
+        security.write_text("Existing policy.\n")
+        args = Namespace(adopt=True, lang="go", kind="port", name=None, slug="demo")
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(upgrade.main(root, args), 0)
+        self.assertIn("SECURITY.md", output.getvalue())
+        self.assertEqual(security.read_text(), "Existing policy.\n")
+        self.assertTrue(config.load(root).is_port)
+        self.assertTrue((root / "parity.toml").is_file())
+        self.assertTrue((root / ".claude/skills").is_symlink())
