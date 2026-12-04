@@ -327,7 +327,7 @@ def check_wording(root: Path, cfg: config.KitToml, r: Report) -> None:
         if cfg.trust_line:
             r.error("wording", "trust_line = true in kit.toml, but the README lacks the trust line", "README.md")
         else:
-            r.error("wording", "the trust line is opt-in: set trust_line = true in kit.toml only when it is true",
+            r.error("wording", "the README shows the trust line, but trust_line is false in kit.toml",
                     "README.md")
     md_files = ["README.md"] + sorted(p.relative_to(root).as_posix() for p in (root / "docs").glob("*.md")
                                       if not p.name.startswith(("_", ".")))

@@ -44,3 +44,21 @@ class ReadmeTests(PackageTestCase):
         for path in (".agents/demo_test.go", "vendor/demo_test.go", "extra/vendor/demo_test.go"):
             put(root, path, tests)
         self.assertEqual(readme.counts(root, cfg), "4 tests · 1 fuzz target (counted by `kit readme`)")
+
+
+class CompatibilityTests(PackageTestCase):
+    def test_framework_per_crate(self):
+        root, cfg = self.package("rust", "original")
+        put(root, "crates/laravel-rust-demo-core/Cargo.toml",
+            '[package]\nname = "laravel-rust-demo-core"\nversion.workspace = true\nrust-version.workspace = true\n')
+        put(root, "crates/laravel-rust-demo-core/src/lib.rs", "")
+        with open(root / "Cargo.toml", "a") as f:
+            f.write("")
+        text = (root / "Cargo.toml").read_text().replace(
+            "# laravel-rust = { version", "laravel-rust = { version")
+        (root / "Cargo.toml").write_text(text)
+        crate = root / "crates/laravel-rust-demo/Cargo.toml"
+        crate.write_text(crate.read_text().replace("[dependencies]\n", "[dependencies]\nlaravel-rust.workspace = true\n"))
+        table = readme.compatibility(root, cfg)
+        self.assertIn("| `laravel-rust-demo` | `laravel-rust` 0.2 |", table)
+        self.assertIn("| `laravel-rust-demo-core` | none |", table)

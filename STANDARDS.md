@@ -62,10 +62,9 @@ rest is checked in review.
 
 - Every Laravel package says "Community package, not affiliated with Laravel." in the README, the crate
   description (Rust) and the docs index. Enforced by `oss-check`.
-- The trust line "Used in production across multiple projects" is **off by default**. A maintainer sets
-  `trust_line = true` in `kit.toml` only after confirming the package runs in at least two separate
-  production projects. The README and the docs site take the value from the same reviewed commit.
-  Enforced by `oss-check`.
+- The README shows the line "Used in production across multiple projects" when `trust_line = true` in
+  `kit.toml`, and not otherwise. Its default is `false`; the maintainers decide it. The README and the
+  docs site take the value from the same commit. Enforced by `oss-check`.
 - Name Bowerbird only when Bowerbird runs the package (`used_in_bowerbird = true` in `kit.toml`).
 - Never name other projects or customers.
 - Publisher-written copy (README, docs, changelog, metadata, comments) contains no email address, no

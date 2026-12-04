@@ -56,7 +56,7 @@ description = "One sentence."
 laravel = true           # says "not affiliated with Laravel"
 maintenance = "active"   # active | maintenance | unmaintained
 security_sensitive = false
-trust_line = false       # only once two separate production projects run it
+trust_line = false       # the maintainers' decision; shows the trust line in the README
 used_in_bowerbird = false
 
 [readme]

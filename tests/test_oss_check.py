@@ -112,7 +112,7 @@ class ContentTests(Checks):
         path = self.root / "README.md"
         text = path.read_text()
         path.write_text(text + "\n" + oss_check.TRUST_LINE)
-        self.assertFinding(self.check(oss_check.check_wording), "wording", "trust line is opt-in")
+        self.assertFinding(self.check(oss_check.check_wording), "wording", "shows the trust line, but trust_line is false")
         path.write_text(text)
         replace(self.root, "kit.toml", "trust_line = false", "trust_line = true")
         self.assertFinding(self.check(oss_check.check_wording), "wording", "README lacks the trust line")

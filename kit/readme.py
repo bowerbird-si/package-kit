@@ -33,23 +33,36 @@ def _readme_flags(root: Path) -> dict:
     return data.get("readme", {})
 
 
+def _crate_framework(m: dict, top: dict) -> str:
+    """The `laravel-rust` requirement in one crate's own manifest (renamed or workspace-inherited), or ""."""
+    workspace_deps = top.get("workspace", {}).get("dependencies", {})
+    for table in ("dependencies", "build-dependencies"):
+        for key, dep in m.get(table, {}).items():
+            if isinstance(dep, dict) and dep.get("workspace"):
+                inherited = workspace_deps.get(key, {})
+                dep = inherited if isinstance(inherited, dict) else {"version": inherited}
+            name = dep.get("package", key) if isinstance(dep, dict) else key
+            if name != "laravel-rust":
+                continue
+            version = dep.get("version", "") if isinstance(dep, dict) else dep
+            return str(version)
+    return ""
+
+
 def _rust_info(root: Path, cfg: KitToml) -> dict:
     from .oss_check import cargo_manifests, publishable, rust_version, _field
     top, members = cargo_manifests(root)
-    crates, framework = [], ""
+    crates, frameworks = [], {}
     for _, m in members:
         if not publishable(m):
             continue
-        crates.append(m["package"]["name"])
-        dep = m.get("dependencies", {}).get("laravel-rust")
-        if isinstance(dep, dict) and dep.get("workspace"):
-            dep = top.get("workspace", {}).get("dependencies", {}).get("laravel-rust")
-        if isinstance(dep, dict):
-            dep = dep.get("version", "")
-        if dep and not framework:
-            framework = str(dep)
+        crate = m["package"]["name"]
+        crates.append(crate)
+        frameworks[crate] = _crate_framework(m, top)
     main = cfg.name if cfg.name in crates else (crates[0] if crates else cfg.name)
-    return {"crates": crates, "main": main, "framework": framework, "toolchain": rust_version(root),
+    framework = frameworks.get(main) or next((v for v in frameworks.values() if v), "")
+    return {"crates": crates, "main": main, "framework": framework, "frameworks": frameworks,
+            "toolchain": rust_version(root),
             "license": _field(members[0][1], top, "license") if members else "MIT"}
 
 
@@ -144,6 +157,7 @@ def compatibility_values(root: Path, cfg: KitToml) -> dict:
     if cfg.language == "rust":
         info = _rust_info(root, cfg)
         return {"framework": f"laravel-rust {info['framework']}" if info["framework"] else None,
+                "frameworks": {c: (f"laravel-rust {v}" if v else None) for c, v in info["frameworks"].items()},
                 "toolchain": {"rust": info["toolchain"]}, "artifacts": info["crates"]}
     info = _go_info(root)
     return {"framework": f"go.laravel.com {info['framework']}" if info["framework"] else None,
@@ -153,11 +167,15 @@ def compatibility_values(root: Path, cfg: KitToml) -> dict:
 def compatibility(root: Path, cfg: KitToml) -> str:
     if cfg.language == "rust":
         info = _rust_info(root, cfg)
-        framework = f"`laravel-rust` {info['framework']}" if info["framework"] else "no framework dependency"
+
+        def cell(crate: str) -> str:
+            version = info["frameworks"].get(crate, "")
+            return f"`laravel-rust` {version}" if version else "none"
+
         return ("| Crate | Framework | MSRV |\n| --- | --- | --- |\n" +
-                "\n".join(f"| `{c}` | {framework} | {info['toolchain']} |" for c in info["crates"]))
+                "\n".join(f"| `{c}` | {cell(c)} | {info['toolchain']} |" for c in info["crates"]))
     info = _go_info(root)
-    framework = f"`go.laravel.com` {info['framework']}" if info["framework"] else "no framework dependency"
+    framework = f"`go.laravel.com` {info['framework']}" if info["framework"] else "none"
     return f"| Module | Framework | Go |\n| --- | --- | --- |\n| `{info['module']}` | {framework} | {info['toolchain']} |"
 
 

@@ -50,8 +50,8 @@ skills live in `.agents/skills/` under names the kit doesn't use.
    that promises a PHP package's behaviour.
 2. Run `scripts/kit oss-check` and fix what it reports, in this order:
    1. licence and copyright (MIT, Bowerbird SI);
-   2. wording: the "not affiliated" line, no personal names or email addresses, the trust line off unless
-      true;
+   2. wording: the "not affiliated" line, no personal names or email addresses, and the trust line matching
+      `trust_line` in `kit.toml` (ask the maintainers; it defaults to false);
    3. the badge row and README sections (the `readme` skill);
    4. workflows: replace the old CI with the thin wrapper; remove scheduled workflows, Renovate and
       Dependabot configs;
