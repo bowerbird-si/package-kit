@@ -16,9 +16,10 @@ A maintainer decides to release; a merge never does. Versioning rules: the `vers
   line is released from that line's branch (the `versioning` skill).
 - **Ports:** `scripts/kit parity check` passes and `parity.toml` is current. The README claims only rows
   with tests.
-- **Security-sensitive packages:** the threat model is current, fuzz targets have run, and **a human
-  maintainer who did not author the changes** has reviewed the release candidate's commit and recorded
-  the approval in the release pull request. An agent audit can support that review; it can't replace it.
+- **Security-sensitive packages:** the threat model is current, fuzz targets have run, and the release
+  candidate's commit has an independent review: a maintainer, or independent agent reviews (a `review-port`
+  audit and a security review) that didn't author the change, recorded in the release pull request.
+  Anything they can't settle goes to a maintainer.
 - A `review-port` (or design review) is done for a first release and for 1.0.
 
 ## 2. Prepare

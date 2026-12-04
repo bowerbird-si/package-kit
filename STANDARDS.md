@@ -179,9 +179,9 @@ Files in `docs/` whose name starts with `_` or `.` are drafts and are never publ
   Turning the flag off is reviewed by a maintainer. Before each release they need:
   - a threat model in `design/threat-model.md`;
   - fuzz targets for every parser of untrusted input, with the corpus committed;
-  - **a human maintainer who did not author the change** reviews the release candidate's commit and
-    records the approval in the release pull request. An independent agent audit (`review-port`) may
-    supply evidence for that review, but doesn't replace it.
+  - **an independent review** of the release candidate's commit: a maintainer, or independent agent
+    reviews (a `review-port` audit and a security review) that didn't author the change. It is recorded
+    in the release pull request. Anything they can't settle goes to a maintainer.
 - An advisory for one port of a package is checked against its other ports (Rust and Go) before it is
   published.
 

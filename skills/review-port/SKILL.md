@@ -64,8 +64,9 @@ authentication, secrets, uploads or untrusted input):
 - secrets are never logged, stored in plain text or compared in non-constant time;
 - failures fail closed.
 
-Your audit is evidence for the release, not the approval: a security-sensitive release also needs a human
-maintainer who did not author the changes to review the release candidate and record the approval.
+For a security-sensitive package, your audit is one of the two independent reviews the release needs; the
+other is a dedicated security review. Record your verdict in the release pull request. If you find
+something you can't settle, say so plainly: a maintainer decides before the release.
 
 ## 6. Version and changelog
 

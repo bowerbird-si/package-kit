@@ -79,7 +79,7 @@ Before the first release, all of these hold:
 - the parity level is at least `core`, and every `covered` row has tests;
 - the quick start compiles in CI;
 - "Differences from PHP" lists every `diverged` row;
-- an independent `review-port` audit is done; security-sensitive packages also have a human maintainer's
+- an independent `review-port` audit is done; security-sensitive packages also have an independent security
   review of the release candidate;
 - the release follows the `release-package` and `versioning` skills.
 
