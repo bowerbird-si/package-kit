@@ -5,32 +5,46 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
-### Changed
+## [0.2.0] - 2026-12-04
 
-- `oss-check` runs the docs site's `check-package` at `a8fab6e`: a Go proxy 404 right after a first publish falls
-  back to `sum.golang.org` before failing, and renamed framework dependencies count.
+The release system: unattended, verified releases for Rust and Go packages. See the `release-package`
+skill and `design/decisions/0004-release-workflow.md`.
 
 ### Added
 
-- Manual Rust and Go release workflows with commit and version checks, package dry runs,
-  artifact attestations, immutable tag setup and checksum-checked Rust publishing retries.
+- `release.yml` for every package, started with `gh workflow run release.yml -f version=X.Y.Z` on `main`
+  after the release pull request is merged and green. No required reviewer; the `release` environment is
+  limited to `main`.
+  - **Verify** (read-only): `kit ci`, the version against the manifests, a dated changelog section, the
+    required semver bump, and the packaged archives.
+  - **Rust:** the tag job claims an annotated tag bound to a receipt (commit, run attempt, artifact digest,
+    crate names); a fresh upload job with no package checkout sends the verified `.crate` bytes to crates.io
+    through trusted publishing (OIDC). A retry skips crates already published with the same checksum.
+  - **Go:** separate tag, consumer (read-only clean build through the proxy, tolerating its cached 404s)
+    and finalize jobs; the source archive is made from the tagged commit and attested.
+  - Artifact attestations and a GitHub release with the changelog section.
+- `kit release verify`, `kit release publish`, and `kit release bootstrap --token-file` for a crate's first
+  crates.io publish, which can't use trusted publishing yet. Bootstrap runs from a separately verified kit
+  checkout and opens the mode-0600 token file only after checking the run, the receipt, the tag and the
+  digests.
+- `kit release --setup [--apply]`: the `release` environment, a `main` ruleset requiring the `kit / kit ci`
+  check with no force pushes, deletions or bypass, and immutable `v*` tags.
+- `oss-check` fails when `release.yml` differs from the kit's template; `kit upgrade` rewrites it and
+  re-pins the package's kit links.
 
-### Fixed
+### Changed
 
-- Retry exact-version misses from the public Go proxy in release verification, the release
-  consumer and fleet checks, even after the checksum database has indexed the version.
+- `oss-check` runs the docs site's `check-package` at `a8fab6e`: a Go proxy 404 right after a first publish
+  falls back to `sum.golang.org` before failing, and renamed framework dependencies count.
 
-### Security
+### Known gaps
 
-- Upload only verified crate archives from the isolated release job and the first-publish
-  bootstrap command. Claim the verified tag before uploading.
-- Check main branch protection at setup, separate Go builds from release writes and verify
-  the full draft asset list before publishing. Reject drift from the pinned release workflow.
-- Bind Rust uploads and first publishes to the tag job's receipt, and use a separately verified
-  kit checkout for bootstrap. Bound uploader archive and response sizes, and reconcile interrupted
-  uploads against the registry index before retrying.
-- Record the receipt artifact ID and SHA-256 in the release tag. Check the digest and bound the
-  download and extraction of verifier ZIPs in release jobs.
+- Anyone with write access can create a version tag; for a Go module that is a release. Grant write access
+  only to people trusted to release. To be revisited with a release GitHub App before outside maintainers
+  get write access.
+
+**Upgrading:** run `kit upgrade` (it adds `release.yml`), then `kit release --setup` to check the repository
+settings; `--apply` creates what's missing.
 
 ## [0.1.8] - 2026-12-04
 
