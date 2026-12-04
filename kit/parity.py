@@ -373,6 +373,23 @@ def _set_count(path: Path, count: int) -> None:
     path.write_text(new)
 
 
+def _sync_abilities(p: Parity, owner: Parity) -> tuple[list[str], list[str]]:
+    """Append the owner's abilities the follower lacks, as planned rows. Existing rows keep their status and
+    tests. Returns the added ids and the follower's ids the owner doesn't have."""
+    mine = {a.id for a in p.abilities}
+    added = [a for a in owner.abilities if a.id not in mine]
+    extra = sorted(mine - {a.id for a in owner.abilities})
+    if added:
+        blocks = []
+        for a in added:
+            blocks.append("\n".join([
+                "[[ability]]", f"id = {json.dumps(a.id)}", f"upstream = {json.dumps(a.upstream, ensure_ascii=False)}",
+                'status = "planned"', f"core = {'true' if a.core else 'false'}"]))
+        text = p.path.read_text().rstrip("\n")
+        p.path.write_text(text + "\n\n" + "\n\n".join(blocks) + "\n")
+    return [a.id for a in added], extra
+
+
 def sync(p: Parity) -> None:
     """Copy shared fixtures from their owner's repository at the pinned commit, with the owner's count."""
     dest = p.root / p.fixture_path
@@ -384,11 +401,16 @@ def sync(p: Parity) -> None:
         shutil.copytree(owner.fixtures, dest)
         new_format = _format_version(dest)
         _set_count(p.path, owner_parity.fixture_count)
+        added, extra = _sync_abilities(p, owner_parity)
         (dest / "SOURCE").write_text(
             f"Copied unchanged from https://github.com/{owner.repo} at {owner.sha}, path {owner.path}.\n"
             "Written by `scripts/kit parity sync`; never edit these files.\n")
     print(f"✓ {p.fixture_path} synced from {owner.repo}@{owner.sha[:12]} "
           f"({owner_parity.fixture_count:,} fixtures)")
+    if added:
+        print(f"✓ added {len(added)} of the owner's abilities as planned rows (the ids are shared)")
+    if extra:
+        print(f"! these ability ids aren't the owner's: {', '.join(extra[:10])}; rename or remove them")
     if old_format and new_format != old_format:
         print(f"! the fixtures' format_version changed from {old_format} to {new_format}: check your runner")
 

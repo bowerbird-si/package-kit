@@ -36,7 +36,7 @@ path = "{{fixtures_path}}"
 level = "partial"
 verified = {{today}}
 
-# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
+{{^follower}}# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
 # A covered ability names specific tests or cases, for example:
 # tests = ["tests/limit.rs::multibyte_ellipsis", "conformance/cases/str.json#limit-multibyte"]
 # See the php-parity skill.
@@ -45,3 +45,6 @@ id = "example"
 upstream = "Replace with the first ability of {{upstream_package}}"
 status = "planned"
 core = true
+{{/follower}}{{#follower}}# The ability rows come from the owner: `scripts/kit parity sync` adds them as planned rows. Set each
+# row's status and tests for this port; the ids stay the owner's.
+{{/follower}}

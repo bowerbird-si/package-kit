@@ -16,8 +16,9 @@ and backed by a check (`STANDARDS.md` sections 4 and 16).
 
 1. `# <package name>`, the badge row, then one paragraph: what it does and for whom. For a port, name
    the PHP package and the version it follows ("A port of mews/captcha 3.5 to Laravel for Rust").
-2. **Quick start**: install plus a short program. It lives in `examples/` and compiles in CI; the README
-   shows the same code.
+2. **Quick start**: install plus a short program. It lives in the package's examples (a Rust example, a
+   Go `Example` function) and compiles in CI; the README shows the same code. When it needs an app (a
+   service provider, a route, a validation rule), it compiles but doesn't run on its own; say so.
 3. **PHP parity** (ports): the generated table.
 4. **Differences from PHP** (ports): each `diverged` row, plainly.
 5. **Installation and configuration.**

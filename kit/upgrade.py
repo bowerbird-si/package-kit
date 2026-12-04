@@ -178,7 +178,7 @@ def _adopt(root: Path, args) -> int:
     existing = detect_fixtures(root)
     if existing:
         ctx["regen_output"] = existing
-    if not (root / ctx["regen_command"]).is_file():
+    if not ctx.get("follower") and args.kind == "port" and not (root / ctx["regen_command"]).is_file():
         print(f"! {ctx['regen_command']} doesn't exist: set [regenerate] command in parity.toml to the "
               "command that regenerates your fixtures")
     files = [(rel, "common") for rel in ADOPT_FILES]
@@ -229,7 +229,11 @@ def _adopt(root: Path, args) -> int:
     print("  1. Run scripts/kit oss-check. Fix the licence and copyright, then the README and wording.")
     print("  2. Install the thin CI wrapper, remove scheduled workflows and bots, and link every docs page.")
     if args.kind == "port":
-        print("  3. Fill in the upstream, coverage matrix and fixture regeneration in parity.toml.")
+        if ctx.get("follower"):
+            print("  3. Run scripts/kit parity sync: it copies the owner's fixtures, count and ability ids. Then set")
+            print("     each ability's status and tests for this port.")
+        else:
+            print("  3. Fill in the upstream, coverage matrix and fixture regeneration in parity.toml.")
     print("  Merge the package AGENTS.md with the kit template, then run scripts/kit ci before committing.")
     return 0
 
