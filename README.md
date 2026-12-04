@@ -11,10 +11,74 @@ the organisation.
 | [`skills/`](skills/) | Agent skills, vendored into each package at a pinned kit commit |
 | [`profile/README.md`](profile/README.md) | The organisation's GitHub page |
 | `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `CODE_OF_CONDUCT.md`, `.github/` | Organisation-wide defaults; packages also get real copies |
+| [`kit/`](kit/), [`bin/kit`](bin/kit) | The `kit` command and `oss-check` (Python 3.11+, standard library only) |
+| [`templates/`](templates/) | What `kit new` generates, in layers: common, rust or go, port or original |
+| [`parity/`](parity/README.md) | The PHP parity contract and the `parity.toml` format |
+| [`.github/workflows/package.yml`](.github/workflows/package.yml) | The reusable CI every package calls |
+| [`design/`](design/) | The kit's own decisions |
 
-The `kit` command (`kit new`, `kit ci`, `kit upgrade`, `kit release`), `oss-check`, the templates, the
-parity contract (`parity/`) and the reusable CI arrive with the first kit release, `kit-v0.1.0`. The
-skills already describe them.
+## Using the kit
+
+Generate a package:
+
+```sh
+git clone https://github.com/bowerbird-si/.github bowerbird-kit
+bowerbird-kit/bin/kit new laravel-rust-thing --lang rust --kind port --upstream vendor/package@1.2.3
+bowerbird-kit/bin/kit new laravel-go-thing --lang go --kind original --description "What it does."
+```
+
+In a package, `scripts/kit` runs the kit at the commit `kit.toml` pins:
+
+| Command | What it does |
+| --- | --- |
+| `scripts/kit ci` | Every check CI runs; `--list` shows the steps, `scripts/kit ci <step>` runs one |
+| `scripts/kit oss-check` | The standards checks (licence, wording, badges, privacy, workflows, parity, skills) |
+| `scripts/kit readme` | Regenerates the README's generated sections |
+| `scripts/kit parity regenerate`, `check`, `sync` | The PHP parity contract (ports) |
+| `scripts/kit release` | Proposes the next version and drafts the changelog |
+| `scripts/kit bench`, `scripts/kit social` | Benchmarks with their method; the social preview image |
+
+To move a package to a newer kit, run that kit's `bin/kit upgrade` in the package (the `adopt-kit`
+skill). Kit releases are tagged `kit-vX.Y.Z`.
+
+### `kit.toml`
+
+```toml
+[kit]                    # the pin; `kit upgrade` changes it
+version = "0.1.0"
+commit = "<40-hex kit commit>"
+
+[package]
+name = "laravel-rust-thing"
+slug = "thing"           # the docs site's URL segment
+language = "rust"        # rust | go
+kind = "port"            # port | original
+description = "One sentence."
+laravel = true           # says "not affiliated with Laravel"
+maintenance = "active"   # active | maintenance | unmaintained
+security_sensitive = false
+trust_line = false       # only once two separate production projects run it
+used_in_bowerbird = false
+
+[readme]
+parity_badge = false     # ports: once the docs site lists the package
+scorecard_badge = false  # once an OpenSSF Scorecard report is published
+
+[ci]
+services = []            # postgres, redis, mysql: started by kit ci in CI
+run_examples = []        # examples to run, not just build
+
+[ci.env]                 # environment for tests; {postgres_url}, {redis_url}, {mysql_url} expand
+[ci.skip]                # step = "the reason, in a sentence"
+
+[oss_check]
+third_party = []         # extra paths holding third-party text
+allow_emails = []
+
+[bench]
+command = "cargo bench -p laravel-rust-thing"
+baseline = "php conformance/bench/run.php"
+```
 
 ## Skills
 
