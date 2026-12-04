@@ -1,0 +1,19 @@
+# bowerbird-si/.github: the package kit
+
+This repository is public and is the organisation's `.github` repository: its `profile/README.md` is the
+organisation's page and its community files are the defaults for every repository. It also holds the
+package kit (see [README.md](README.md)).
+
+## Rules
+
+- Everything here is public and must be followable by outside contributors. Nothing about private
+  projects, internal tools, issue trackers or people.
+- **No personal names and no email addresses** in any file or commit message. Copyright holder and
+  commit author are "Bowerbird SI". Tests of the name check use a made-up name.
+- MIT licence for everything.
+- Changes to `STANDARDS.md` and `skills/` change what every package does at its next kit upgrade. Keep
+  them generic, short and consistent with each other; record notable changes in `CHANGELOG.md`.
+- Nothing in this repository may start CI in other repositories: no fleet bots, no automated pull
+  requests across repositories, no automerge. The only scheduled workflow is the central daily run.
+- Workflows pin actions by full commit SHA with a version comment and set `permissions` explicitly.
+- Work on a branch and open a pull request. Commit messages follow Conventional Commits.
