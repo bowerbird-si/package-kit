@@ -189,6 +189,8 @@ Public contribution follows `CONTRIBUTING.md`:
 - `scripts/kit ci` passes: tests, lints and `oss-check`.
 - Use your own Git identity. Describe the change and how you tested it in the pull request.
 - Commit messages and pull request titles follow Conventional Commits ([15](#15-versioning-and-breaking-changes)).
+- No AI attribution in commits or pull requests: no `Co-Authored-By:` trailer naming an AI tool and no
+  "Generated with …" line. Describe the change instead. Enforced by `oss-check` on a pull request's commits.
 - Large changes start with an issue, so the design is agreed before the code.
 
 ## 11. Releases

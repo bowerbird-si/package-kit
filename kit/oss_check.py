@@ -59,6 +59,11 @@ REQUIRED_TOPICS = {"rust": {"laravel", "rust", "laravel-rust"}, "go": {"laravel"
 DOCS_REPO = "bowerbird-si/docs"
 # The docs site's validator, at a pinned commit, so a package that passes here publishes there.
 DOCS_PIN = "82d3303bc47bcec2e13e0b05d0e842c8e7f30224"
+AI_TOOLS = r"claude|anthropic|codex|openai|chatgpt|gpt-?\d|copilot|cursor|gemini|grok|devin|aider|windsurf|" \
+    r"codeium|tabnine|amazon q|jules|kiro|sourcegraph|cody"
+# A Co-authored-by trailer naming an AI tool or an AI vendor's address.
+AI_TRAILER_RE = re.compile(rf"^\s*co-authored-by:.*({AI_TOOLS})", re.I)
+GENERATED_WITH_RE = re.compile(rf"generated (with|by)\b.*({AI_TOOLS})", re.I)
 BADGE_RE = re.compile(r"\[!\[([^\]]*)\]\(([^)\s]+)\)\]\(([^)\s]+)\)")
 
 
@@ -266,6 +271,13 @@ def check_commits(root: Path, r: Report, rev_range: str) -> None:
         sha, author, committer, message = parts
         if names.contains(" ".join((author, committer, message))):
             r.error("commits", "a blocked personal name in the author, committer or message", sha[:12])
+        for line in message.splitlines():
+            if AI_TRAILER_RE.search(line):
+                r.error("commits", f"an AI co-author trailer ({line.strip()[:80]}); commits carry no AI attribution",
+                        sha[:12])
+            elif GENERATED_WITH_RE.search(line):
+                r.error("commits", f"a \"Generated with\" line ({line.strip()[:80]}); commits carry no AI "
+                                   "attribution", sha[:12])
 
 
 def check_wording(root: Path, cfg: config.KitToml, r: Report) -> None:
@@ -451,6 +463,14 @@ def check_agents(root: Path, cfg: config.KitToml, r: Report) -> None:
         r.error("agents", "CLAUDE.md must contain only `@AGENTS.md`", "CLAUDE.md")
     if not (root / "AGENTS.md").is_file():
         r.error("agents", "AGENTS.md is missing")
+    settings = root / ".claude" / "settings.json"
+    try:
+        attribution = json.loads(settings.read_text()).get("attribution", {})
+    except (OSError, ValueError, AttributeError):
+        attribution = None
+    if not isinstance(attribution, dict) or attribution.get("commit") != "" or attribution.get("pr") != "":
+        r.error("agents", '.claude/settings.json must turn AI attribution off: {"attribution": {"commit": "", '
+                          '"pr": ""}}', ".claude/settings.json")
     link = root / ".claude" / "skills"
     if not link.is_symlink() or os.readlink(link) != "../.agents/skills" or not link.is_dir():
         r.error("agents", ".claude/skills must be a symlink to ../.agents/skills", ".claude/skills")

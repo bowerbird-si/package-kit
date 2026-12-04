@@ -36,6 +36,9 @@ This page is the short version.
    `fix: keep trailing zeros in number_format`, `feat(config): add a length option`. Mark a breaking
    change with `!` (`feat!: …`) and explain it in the pull request.
 
+Commit messages carry no AI co-author trailer and no "Generated with …" line; describe the change
+instead. CI checks this.
+
 Use your own Git identity. We don't require a CLA; by contributing you agree to license your work
 under the repository's MIT licence.
 

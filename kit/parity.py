@@ -51,6 +51,7 @@ class Parity:
     command: str
     setup: str
     outputs: list[str]
+    hand_maintained: list[str]
     fixture_count: int
     fixture_source: str
     fixture_path: str
@@ -105,7 +106,9 @@ def load(root: Path) -> Parity:
     if type(data.get("schema")) is not int or data["schema"] != 1:
         raise KitError("parity.toml: `schema = 1` is required")
     up = _need(data, "upstream", dict, "")
-    regen = _need(data, "regenerate", dict, "")
+    regen = data.get("regenerate", {})
+    if not isinstance(regen, dict):
+        raise KitError("parity.toml: [regenerate] must be a table")
     fixtures = _need(data, "fixtures", dict, "")
     par = _need(data, "parity", dict, "")
 
@@ -128,14 +131,23 @@ def load(root: Path) -> Parity:
     if not isinstance(source, str) or (source != "self" and not SOURCE_RE.fullmatch(source)):
         raise KitError('parity.toml [fixtures] source must be "self" or '
                        '"github.com/bowerbird-si/<repo>@<40-hex sha>:<path>"')
-    if source == "self" or "environment" in data:
+    if source != "self" and ("environment" in data or "regenerate" in data):
+        raise KitError("parity.toml: a package that follows another's fixtures has no [environment] or "
+                       "[regenerate]; it inherits both from the owner at [fixtures] source")
+    if source == "self":
         env = _need(data, "environment", dict, "")
         image = _need(env, "image", str, "[environment]")
         if not IMAGE_RE.fullmatch(image):
             raise KitError("parity.toml [environment] image must be pinned by digest: name:tag@sha256:<64 hex>")
     else:
         env, image = {}, ""
-    outputs = _need(regen, "outputs", list, "[regenerate]") if source == "self" else regen.get("outputs", [])
+    outputs = _need(regen, "outputs", list, "[regenerate]") if source == "self" else []
+    hand = regen.get("hand_maintained", [])
+    if not isinstance(hand, list) or not all(isinstance(h, str) for h in hand):
+        raise KitError("parity.toml [regenerate] hand_maintained must be a list of paths")
+    unknown_regen = set(regen) - {"setup", "command", "outputs", "hand_maintained"}
+    if unknown_regen:
+        raise KitError(f"parity.toml [regenerate]: unknown keys {sorted(unknown_regen)}")
     command = _need(regen, "command", str, "[regenerate]") if source == "self" else regen.get("command", "")
 
     abilities = []
@@ -171,6 +183,7 @@ def load(root: Path) -> Parity:
         commit=commit, license=_need(up, "license", str, "[upstream]"), url=url, image=image,
         php=str(env.get("php", "")), packages={str(k): str(v) for k, v in env.get("packages", {}).items()},
         command=command, setup=str(regen.get("setup", "")), outputs=[str(o) for o in outputs],
+        hand_maintained=list(hand),
         fixture_count=count, fixture_source=source, fixture_path=str(fixtures.get("path", "")),
         level=level, verified=verified, abilities=abilities,
     )
@@ -198,11 +211,19 @@ def validate(p: Parity) -> list[str]:
                     problems.append(f"ability {a.id}: test path {path} must be a relative path inside the package")
                 elif not target.is_file():
                     problems.append(f"ability {a.id}: test path {path} does not exist or is not a file")
+                elif not _names_test(target, t[len(path)], selector[0].strip()):
+                    kind = "a test function" if t[len(path)] == ":" else "a case id"
+                    problems.append(f"ability {a.id}: {path} has no {kind} {selector[0].strip()!r}")
         if a.status == "diverged" and len(a.reason.strip()) < 15:
             problems.append(f"ability {a.id} is diverged: give the reason in a sentence (`reason`)")
     computed = p.computed_level()
     if LEVELS.index(p.level) > LEVELS.index(computed):
         problems.append(f"parity.toml claims level {p.level!r} but the matrix supports {computed!r}")
+    for h in p.hand_maintained:
+        if not any(h == o or h.startswith(o.rstrip("/") + "/") for o in p.outputs):
+            problems.append(f"[regenerate] hand_maintained {h} must sit inside an output")
+        elif not (p.root / h).is_file():
+            problems.append(f"[regenerate] hand_maintained {h} does not exist")
     if p.fixture_source == "self":
         for out in p.outputs:
             if not (p.root / out).exists():
@@ -214,13 +235,26 @@ def validate(p: Parity) -> list[str]:
     return problems
 
 
+def _names_test(path: Path, sep: str, name: str) -> bool:
+    """Does the file declare that test (path::name) or hold that case id (path#id)?"""
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return False
+    if sep == "#":
+        return json.dumps(name) in text
+    func = name.split("/", 1)[0]
+    pattern = rf"\bfn\s+{re.escape(func)}\s*[<(]|^func\s+{re.escape(func)}\s*\("
+    return re.search(pattern, text, re.M) is not None
+
+
 def badge(p: Parity) -> dict:
     """The shields.io endpoint JSON the docs site serves at /badges/<slug>/parity.json."""
     colours = {"full": "brightgreen", "core": "green", "partial": "yellow"}
     return {
         "schemaVersion": 1,
         "label": "PHP parity",
-        "message": f"{p.level} · {p.fixture_count:,} fixtures",
+        "message": f"{p.level} · {p.fixture_count:,} fixtures · {p.upstream_short()}",
         "color": colours[p.level],
     }
 
@@ -281,28 +315,108 @@ def check(p: Parity, local: bool = False) -> None:
     print("✓ committed fixtures match what PHP generates")
 
 
+class _Owner:
+    """The fixture owner's repository at the pinned commit, fetched into a temporary directory."""
+
+    def __init__(self, source: str):
+        m = SOURCE_RE.fullmatch(source)
+        if not m:
+            raise KitError('[fixtures] source is "self": this package owns its fixtures')
+        self.repo, self.sha, self.path = m["repo"], m["sha"], m["path"]
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "owner"
+
+    def __enter__(self) -> "_Owner":
+        self.root.mkdir()
+        try:
+            git(["init", "-q"], self.root)
+            git(["fetch", "-q", "--depth", "1", f"https://github.com/{self.repo}", self.sha], self.root)
+            git(["checkout", "-q", "FETCH_HEAD"], self.root)
+        except KitError as error:
+            self._tmp.cleanup()
+            raise KitError(f"could not fetch the fixture owner {self.repo}@{self.sha[:12]} (network needed): "
+                           f"{str(error).splitlines()[-1]}") from error
+        if not (self.root / self.path).is_dir():
+            self._tmp.cleanup()
+            raise KitError(f"{self.path} is not a directory in {self.repo} at {self.sha[:12]}")
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._tmp.cleanup()
+
+    @property
+    def fixtures(self) -> Path:
+        return self.root / self.path
+
+    def parity(self) -> Parity:
+        return load(self.root)
+
+
+def _files(base: Path) -> dict[str, bytes]:
+    return {f.relative_to(base).as_posix(): f.read_bytes() for f in sorted(base.rglob("*"))
+            if f.is_file() and f.relative_to(base).as_posix() != "SOURCE"}
+
+
+def _format_version(base: Path) -> str:
+    manifest = base / "manifest.json"
+    try:
+        return str(json.loads(manifest.read_text()).get("format_version", ""))
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def _set_count(path: Path, count: int) -> None:
+    text = path.read_text()
+    new, n = re.subn(r"(?ms)(^\[fixtures\][^\[]*?^count\s*=\s*)\d+", lambda m: f"{m.group(1)}{count}", text, count=1)
+    if n != 1:
+        raise KitError("could not update [fixtures] count in parity.toml")
+    path.write_text(new)
+
+
 def sync(p: Parity) -> None:
-    """Copy shared fixtures from their owner's repository at the pinned commit."""
-    m = SOURCE_RE.match(p.fixture_source)
-    if not m:
-        raise KitError('[fixtures] source is "self": this package owns its fixtures')
+    """Copy shared fixtures from their owner's repository at the pinned commit, with the owner's count."""
     dest = p.root / p.fixture_path
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = Path(tmp) / "src"
-        repo.mkdir()
-        git(["init", "-q"], repo)
-        git(["fetch", "-q", "--depth", "1", f"https://github.com/{m['repo']}", m["sha"]], repo)
-        git(["checkout", "-q", "FETCH_HEAD"], repo)
-        src = repo / m["path"]
-        if not src.is_dir():
-            raise KitError(f"{m['path']} is not a directory in {m['repo']} at {m['sha'][:12]}")
+    old_format = _format_version(dest) if dest.is_dir() else ""
+    with _Owner(p.fixture_source) as owner:
+        owner_parity = owner.parity()
         if dest.exists():
             shutil.rmtree(dest)
-        shutil.copytree(src, dest)
-    (dest / "SOURCE").write_text(
-        f"Copied unchanged from https://github.com/{m['repo']} at {m['sha']}, path {m['path']}.\n"
-        "Refresh with `scripts/kit parity sync`; never edit these files.\n")
-    print(f"✓ {p.fixture_path} synced from {m['repo']}@{m['sha'][:12]}")
+        shutil.copytree(owner.fixtures, dest)
+        new_format = _format_version(dest)
+        _set_count(p.path, owner_parity.fixture_count)
+        (dest / "SOURCE").write_text(
+            f"Copied unchanged from https://github.com/{owner.repo} at {owner.sha}, path {owner.path}.\n"
+            "Written by `scripts/kit parity sync`; never edit these files.\n")
+    print(f"✓ {p.fixture_path} synced from {owner.repo}@{owner.sha[:12]} "
+          f"({owner_parity.fixture_count:,} fixtures)")
+    if old_format and new_format != old_format:
+        print(f"! the fixtures' format_version changed from {old_format} to {new_format}: check your runner")
+
+
+def follower_check(p: Parity) -> list[str]:
+    """A follower's copy equals the owner's fixtures, its count and ability ids match the owner's."""
+    problems = []
+    with _Owner(p.fixture_source) as owner:
+        theirs = _files(owner.fixtures)
+        dest = p.root / p.fixture_path
+        ours = _files(dest) if dest.is_dir() else {}
+        for rel in sorted(set(theirs) | set(ours)):
+            if theirs.get(rel) != ours.get(rel):
+                state = "missing" if rel not in ours else "extra" if rel not in theirs else "changed"
+                problems.append(f"{p.fixture_path}/{rel} is {state} compared with {owner.repo}@{owner.sha[:12]}; "
+                                "run `scripts/kit parity sync`")
+        owner_parity = owner.parity()
+        if owner_parity.fixture_count != p.fixture_count:
+            problems.append(f"[fixtures] count is {p.fixture_count} but the owner's is "
+                            f"{owner_parity.fixture_count}; run `scripts/kit parity sync`")
+        mine = {a.id for a in p.abilities}
+        owners = {a.id for a in owner_parity.abilities}
+        if mine != owners:
+            missing = sorted(owners - mine)[:10]
+            extra = sorted(mine - owners)[:10]
+            problems.append("the ability ids differ from the owner's (they are shared): "
+                            + (f"missing {missing} " if missing else "") + (f"extra {extra}" if extra else ""))
+    return problems
 
 
 def badge_json(p: Parity) -> str:

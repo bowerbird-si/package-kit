@@ -19,7 +19,8 @@ class ParityTests(PackageTestCase):
             with self.subTest(section=section):
                 pattern = rf"(?ms)^\[{section}\].*?(?=^\[(?!{section}\.)|\Z)"
                 self.path.write_text(re.sub(pattern, "", original))
-                with self.assertRaisesRegex(KitError, rf"`{section}` is required"):
+                expected = r"`outputs` is required" if section == "regenerate" else rf"`{section}` is required"
+                with self.assertRaisesRegex(KitError, expected):
                     parity.load(self.root)
 
     def test_invalid_schema_values(self):
@@ -100,8 +101,12 @@ class ParityTests(PackageTestCase):
     def test_fixture_follower_uses_local_copy_instead_of_regeneration_outputs(self):
         source = f"github.com/bowerbird-si/laravel-go-demo@{'b' * 40}:conformance/fixtures"
         replace(self.root, self.path.name, 'source = "self"', f'source = "{source}"\npath = "shared"')
-        replace(self.root, self.path.name, 'outputs = ["conformance/fixtures"]', "")
-        replace(self.root, self.path.name, 'command = "conformance/generate.sh"', "")
+        with self.assertRaisesRegex(KitError, r"inherits both from the owner"):
+            parity.load(self.root)
+        text = self.path.read_text()
+        text = re.sub(r"(?ms)^\[environment(\.packages)?\].*?(?=^\[(?!environment)|\Z)", "", text)
+        text = re.sub(r"(?ms)^\[regenerate\].*?(?=^\[|\Z)", "", text)
+        self.path.write_text(text)
         p = parity.load(self.root)
         self.assertEqual(p.fixture_source, source)
         self.assertEqual(p.command, "")
@@ -116,7 +121,7 @@ class ParityTests(PackageTestCase):
         p = parity.load(self.root)
         p.fixture_count = 1204
         self.assertEqual(json.loads(parity.badge_json(p)), {
-            "schemaVersion": 1, "label": "PHP parity", "message": "partial · 1,204 fixtures", "color": "yellow",
+            "schemaVersion": 1, "label": "PHP parity", "message": "partial · 1,204 fixtures · mews/captcha 3.5", "color": "yellow",
         })
         lines = parity.table(p).splitlines()
         self.assertEqual(lines[0], f"Follows [mews/captcha]({p.url}) 3.5.1 (commit `{'a' * 12}`).")

@@ -17,3 +17,5 @@ package kit (see [README.md](README.md)).
   requests across repositories, no automerge. The only scheduled workflow is the central daily run.
 - Workflows pin actions by full commit SHA with a version comment and set `permissions` explicitly.
 - Work on a branch and open a pull request. Commit messages follow Conventional Commits.
+- No AI attribution in commits or pull requests: no `Co-Authored-By:` trailer naming an AI tool and no
+  "Generated with …" line (`.claude/settings.json` turns Claude Code's off).

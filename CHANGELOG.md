@@ -16,5 +16,7 @@ All notable changes to the package kit. The format follows
   specifics, the rule for output fixes, release and backport mechanics for crates and Go modules,
   stricter parity rows, a human review for security-sensitive releases, an isolated central daily run,
   and no telemetry.
+- No AI attribution in commits or pull requests; `oss-check` fails a commit that has it, and generated
+  packages turn Claude Code's off in `.claude/settings.json`.
 - Organisation defaults: profile, contributing guide, security policy, support, code of conduct,
   issue templates and the pull request template.
