@@ -7,6 +7,7 @@
     kit parity regenerate|check|sync|badge     the PHP parity contract (ports)
     kit upgrade [--adopt --lang L --kind K]    move the package to this kit's commit
     kit release [--apply] [--version X.Y.Z]    prepare a release: version, changelog, tag plan
+    kit stats                                  the facts the docs site shows, as JSON
     kit bench                                  run the benchmarks and record their method
     kit social                                 the social preview image
     kit fleet                                  the central daily run (kit repository only)
@@ -76,6 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--apply", action="store_true", help="write the version and changelog")
     p.add_argument("--version", dest="target", help="the version to release (default: proposed)")
 
+    sub.add_parser("stats", help="the facts the docs site shows, as JSON")
     sub.add_parser("bench", help="run the benchmarks and record their method")
     p = sub.add_parser("social", help="the social preview image")
     p.add_argument("--out", default="design/social-preview.svg")
@@ -157,6 +159,11 @@ def dispatch(args) -> int:
     if cmd == "release":
         from . import release
         return release.main(root, apply=args.apply, target=args.target)
+    if cmd == "stats":
+        import json
+        from . import stats
+        print(json.dumps(stats.collect(root), indent=2, ensure_ascii=False))
+        return 0
     if cmd == "bench":
         from . import bench
         return bench.main(root)

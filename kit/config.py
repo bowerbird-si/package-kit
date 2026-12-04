@@ -25,6 +25,7 @@ KNOWN = {
     "ci": {"services", "env", "skip", "run_examples"},
     "oss_check": {"third_party", "allow_emails"},
     "readme": {"parity_badge", "scorecard_badge"},
+    "lifecycle": {"last_supported_framework", "successor", "security_reports"},
     "bench": {"command", "baseline", "notes"},
 }
 
@@ -50,6 +51,7 @@ class KitToml:
     run_examples: list[str] = field(default_factory=list)
     third_party: list[str] = field(default_factory=list)
     allow_emails: list[str] = field(default_factory=list)
+    lifecycle: dict[str, str] = field(default_factory=dict)
 
     @property
     def root(self) -> Path:
@@ -113,6 +115,15 @@ def load(root: Path) -> KitToml:
                           ("laravel", True)):
         flags[flag] = _type(pkg.get(flag, default), bool, f"kit.toml [package] {flag}")
 
+    lifecycle = _type(data.get("lifecycle", {}), dict, "kit.toml [lifecycle]")
+    for key, value in lifecycle.items():
+        if not isinstance(value, str) or not value.strip():
+            raise KitError(f"kit.toml [lifecycle] {key} must be a non-empty string")
+    if maintenance == "unmaintained":
+        missing = KNOWN["lifecycle"] - set(lifecycle)
+        if missing:
+            raise KitError("kit.toml: an unmaintained package records [lifecycle] " + ", ".join(sorted(missing)))
+
     services = _type(ci.get("services", []), list, "kit.toml [ci] services")
     for service in services:
         if service not in SERVICES:
@@ -131,6 +142,7 @@ def load(root: Path) -> KitToml:
         run_examples=_type(ci.get("run_examples", []), list, "kit.toml [ci] run_examples"),
         third_party=_type(oss.get("third_party", []), list, "kit.toml [oss_check] third_party"),
         allow_emails=_type(oss.get("allow_emails", []), list, "kit.toml [oss_check] allow_emails"),
+        lifecycle={str(k): str(v) for k, v in lifecycle.items()},
     )
 
 

@@ -103,7 +103,8 @@ def badges(root: Path, cfg: KitToml) -> str:
     return "\n".join(row)
 
 
-def counts(root: Path, cfg: KitToml) -> str:
+def count_values(root: Path, cfg: KitToml) -> tuple[int, int | None, int]:
+    """Tests, PHP fixtures (ports, else None) and fuzz targets, counted from the repository's files."""
     from .util import tracked_files
     tests = fuzz = 0
     for rel in tracked_files(root):
@@ -119,15 +120,34 @@ def counts(root: Path, cfg: KitToml) -> str:
             text = (root / rel).read_text(errors="replace")
             tests += len(GO_TEST_RE.findall(text))
             fuzz += len(GO_FUZZ_RE.findall(text))
-    parts = [f"{tests:,} tests"]
+    fixtures = None
     if cfg.is_port and (root / "parity.toml").is_file():
         try:
-            parts.append(f"{parity.load(root).fixture_count:,} PHP fixtures")
+            fixtures = parity.load(root).fixture_count
         except KitError:
             pass
+    return tests, fixtures, fuzz
+
+
+def counts(root: Path, cfg: KitToml) -> str:
+    tests, fixtures, fuzz = count_values(root, cfg)
+    parts = [f"{tests:,} tests"]
+    if fixtures is not None:
+        parts.append(f"{fixtures:,} PHP fixtures")
     if fuzz:
         parts.append(f"{fuzz} fuzz target{'s' if fuzz != 1 else ''}")
     return " · ".join(parts) + " (counted by `kit readme`)"
+
+
+def compatibility_values(root: Path, cfg: KitToml) -> dict:
+    """The framework requirement and the minimum toolchain, per crate (Rust) or for the module (Go)."""
+    if cfg.language == "rust":
+        info = _rust_info(root, cfg)
+        return {"framework": f"laravel-rust {info['framework']}" if info["framework"] else None,
+                "toolchain": {"rust": info["toolchain"]}, "artifacts": info["crates"]}
+    info = _go_info(root)
+    return {"framework": f"go.laravel.com {info['framework']}" if info["framework"] else None,
+            "toolchain": {"go": info["toolchain"]}, "artifacts": [info["module"]]}
 
 
 def compatibility(root: Path, cfg: KitToml) -> str:
