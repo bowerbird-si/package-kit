@@ -22,7 +22,7 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9-]*[a-z0-9]$")
 KNOWN = {
     "kit": {"version", "commit"},
     "package": {"name", "slug", "language", "kind", "description", "status", "maintenance",
-                "security_sensitive", "trust_line", "used_in_bowerbird", "laravel"},
+                "security_sensitive", "trust_line", "used_in_bowerbird", "laravel", "independent_crates"},
     "ci": {"services", "env", "skip", "run_examples"},
     "oss_check": {"third_party", "allow_emails"},
     "readme": {"listed", "parity_badge", "scorecard_badge"},
@@ -47,6 +47,7 @@ class KitToml:
     trust_line: bool = False
     used_in_bowerbird: bool = False
     laravel: bool = True
+    independent_crates: bool = False
     services: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
     skip: dict[str, str] = field(default_factory=dict)
@@ -117,8 +118,11 @@ def load(root: Path) -> KitToml:
         raise KitError(f"kit.toml [package] maintenance must be one of {sorted(MAINTENANCE)}")
     flags = {}
     for flag, default in (("security_sensitive", False), ("trust_line", False), ("used_in_bowerbird", False),
-                          ("laravel", True)):
+                          ("laravel", True), ("independent_crates", False)):
         flags[flag] = _type(pkg.get(flag, default), bool, f"kit.toml [package] {flag}")
+
+    if flags["independent_crates"] and (language != "rust" or kind != "original"):
+        raise KitError("kit.toml [package] independent_crates requires an original Rust package")
 
     lifecycle = _type(data.get("lifecycle", {}), dict, "kit.toml [lifecycle]")
     for key, value in lifecycle.items():

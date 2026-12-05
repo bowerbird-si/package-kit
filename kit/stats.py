@@ -16,13 +16,27 @@ from .util import KitError
 RELEASE_RE = re.compile(r"(?m)^## \[(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\] - (\d{4}-\d{2}-\d{2})\s*$")
 
 
-def latest_release(root: Path) -> dict | None:
-    """The newest `## [x.y.z] - YYYY-MM-DD` heading in CHANGELOG.md."""
-    path = root / "CHANGELOG.md"
+def _release(path: Path) -> dict | None:
     if not path.is_file():
         return None
-    m = RELEASE_RE.search(path.read_text())
-    return {"version": m.group(1), "date": m.group(2)} if m else None
+    match = RELEASE_RE.search(path.read_text())
+    return {"version": match[1], "date": match[2]} if match else None
+
+
+def crate_releases(root: Path) -> dict:
+    """Dated changelog entries scoped to their publishable workspace members."""
+    from . import oss_check
+    _, members = oss_check.cargo_manifests(root)
+    return {m["package"]["name"]: released for path, m in members
+            if oss_check.publishable(m) and (released := _release(path.parent / "CHANGELOG.md"))}
+
+
+def latest_release(root: Path) -> dict | None:
+    """The newest dated release heading, read from per-crate changelogs when opted in."""
+    path = root / "kit.toml"
+    if path.is_file() and config.load(root).independent_crates:
+        return max(crate_releases(root).values(), key=lambda row: row["date"], default=None)
+    return _release(root / "CHANGELOG.md")
 
 
 def collect(root: Path) -> dict:

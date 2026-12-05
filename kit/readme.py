@@ -127,6 +127,11 @@ def badge_list(root: Path, cfg: KitToml) -> list[tuple[str, str, str, str]]:
     if cfg.language == "rust":
         info = _rust_info(root, cfg)
         crate = info["main"]
+        if cfg.independent_crates and released:
+            from .stats import crate_releases
+            dated = crate_releases(root)
+            if crate not in dated:
+                crate = next(iter(dated), crate)
         if released:
             row.append(("registry", "crates.io", f"{SHIELDS}/crates/v/{crate}?style=flat&logo=rust&label=crates.io",
                         f"https://crates.io/crates/{crate}"))

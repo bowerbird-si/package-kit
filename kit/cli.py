@@ -96,6 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run-id", help="GitHub release run ID for bootstrap")
     p.add_argument("--token-file", type=Path, help="mode-0600 crates.io bootstrap token file")
     p.add_argument("--version", dest="target", help="the version to release (default: proposed)")
+    p.add_argument("--crate", dest="crate_name", help="the publishable member of an independent Rust workspace")
 
     sub.add_parser("stats", help="the facts the docs site shows, as JSON")
     sub.add_parser("bench", help="run the benchmarks and record their method")
@@ -191,7 +192,7 @@ def dispatch(args) -> int:
         from . import release, release_workflow
         if args.setup or args.release_action or args.recover:
             return release_workflow.main(root, args)
-        return release.main(root, apply=args.apply, target=args.target)
+        return release.main(root, apply=args.apply, target=args.target, crate_name=args.crate_name or None)
     if cmd == "stats":
         import json
         from . import stats

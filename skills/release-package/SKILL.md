@@ -44,6 +44,14 @@ effective settings.
 
 ## 2. Prepare
 
+For an original Rust workspace that opts in with `[package] independent_crates = true`, pass
+`--crate NAME` when you prepare, verify or bootstrap the release. The kit uses that crate's
+explicit manifest version and its own `CHANGELOG.md`. In the workflow inputs, set both version
+and crate. Its tag is `NAME/vX.Y.Z`. Dispatch with
+`gh workflow run release.yml --ref main -f version=X.Y.Z -f crate=NAME`. For recovery, add
+`-f recover=true` to that same command. Re-run or recover the same crate, not the whole workspace.
+Repository setup remains `kit release --setup --apply`, without a crate selector.
+
 Check parity and README coverage claims for ports. For security-sensitive packages, update the
 threat model, run fuzz targets, and have the release candidate reviewed independently: a `review-port`
 audit and a security review, each by a maintainer or an agent that didn't author the changes. Record

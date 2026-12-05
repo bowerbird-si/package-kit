@@ -5,6 +5,13 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-05
+
+### Added
+
+- Original Rust workspaces can prepare, verify, publish and recover an independent crate release.
+  Each crate has its own changelog, version baseline, tag and verified release bundle.
+
 ## [0.2.7] - 2026-12-05
 
 ### Added

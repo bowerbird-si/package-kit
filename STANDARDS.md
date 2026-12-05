@@ -265,6 +265,11 @@ The `release-package` skill has the steps; versioning rules are in [15](#15-vers
 
 - A maintainer decides when to release. A merge never authorises a release.
 - `kit release` prepares it on demand: the version bump, the changelog draft and the tag.
+- Original Rust workspaces with `[package] independent_crates = true` use explicit member versions
+  and a changelog beside each member's Cargo manifest. Pass `--crate NAME` to prepare, verify or
+  bootstrap a release, and supply the same name when dispatching `release.yml`. Release tags take
+  the form `NAME/vX.Y.Z`. Every verification and publication step checks the selected member;
+  the workflow does not bump or publish its siblings.
 - **Rust:** crates.io **trusted publishing** over OIDC, from the release workflow, with no stored
   token. Before publishing, check each packaged crate (`cargo package --list`): licences, notices and
   assets are in it, nothing stray is, and dependency requirements between the repository's own crates

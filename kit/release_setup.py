@@ -495,7 +495,7 @@ BOOTSTRAP_COMMAND = (
 )
 
 
-def first_publish(crates):
+def first_publish(crates, *, crate_name=None):
     print("First publish requires a crates.io API token: " + ", ".join(crates))
     print("  Dispatch the release from main. The workflow claims the verified tag before uploading.")
     print("  Create a short-lived publish-new token scoped to the new crate names and save it in a mode-0600 file.")
@@ -504,7 +504,8 @@ def first_publish(crates):
     print('  KIT_DIR=$(mktemp -d)')
     print('  git clone --no-checkout https://github.com/bowerbird-si/package-kit.git "$KIT_DIR" &&')
     print('  git -C "$KIT_DIR" checkout --detach "$KIT_PIN" &&')
-    print('  [ "$(git -C "$KIT_DIR" rev-parse HEAD)" = "$KIT_PIN" ] && ' + BOOTSTRAP_COMMAND)
+    selector = f" --crate {crate_name}" if crate_name else ""
+    print('  [ "$(git -C "$KIT_DIR" rev-parse HEAD)" = "$KIT_PIN" ] && ' + BOOTSTRAP_COMMAND + selector)
     print("  See https://crates.io/docs/trusted-publishing")
 
 

@@ -55,6 +55,8 @@ def _toml(value) -> str:
         return "true" if value else "false"
     if isinstance(value, list):
         return "[" + ", ".join(_toml(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{_toml(k)} = {_toml(v)}" for k, v in value.items()) + " }"
     return json.dumps(str(value), ensure_ascii=False)
 
 
@@ -69,10 +71,16 @@ def entry(root: Path, cfg: KitToml) -> str:
             based_on = [{"name": p.package, "url": p.url, "role": "The PHP package this port follows."}]
         except KitError:
             pass
+    artifact_licenses = {}
     if cfg.language == "rust" and (root / "Cargo.toml").is_file():
         from . import oss_check
-        _, members = oss_check.cargo_manifests(root)
-        artifacts = [m["package"]["name"] for _, m in members if oss_check.publishable(m)]
+        top, members = oss_check.cargo_manifests(root)
+        published = [m for _, m in members if oss_check.publishable(m)]
+        artifacts = [m["package"]["name"] for m in published]
+        for manifest in published:
+            licence = oss_check._field(manifest, top, "license")
+            if licence != "MIT" and oss_check.icon_licence_files(manifest, top, cfg):
+                artifact_licenses[manifest["package"]["name"]] = licence
     elif (root / "go.mod").is_file():
         from . import oss_check
         artifacts = [oss_check.go_module(root)]
@@ -82,6 +90,8 @@ def entry(root: Path, cfg: KitToml) -> str:
               "artifacts": artifacts or [cfg.name],
               "used_in_bowerbird": cfg.used_in_bowerbird, "trust_line": cfg.trust_line,
               "maintenance": cfg.maintenance}
+    if artifact_licenses:
+        fields.update(license="MIT", artifact_licenses=artifact_licenses)
     lines = ["[[package]]"] + [f"{k} = {_toml(v)}" for k, v in fields.items()]
     for credit in based_on:
         lines += ["", "[[package.based_on]]"] + [f"{k} = {_toml(v)}" for k, v in credit.items()]
@@ -115,6 +125,18 @@ def released_tag_exists(root: Path) -> bool:
                for line in remote.splitlines() if "refs/tags/" in line)
 
 
+def released_crates(root: Path) -> list[str]:
+    """Only members whose own dated changelog version has a matching release tag."""
+    from .stats import crate_releases
+    found = []
+    for name, release in crate_releases(root).items():
+        tag = f"refs/tags/{name}/v{release['version']}"
+        if git(["show-ref", "--verify", tag], root, check=False) or git(
+                ["ls-remote", "--refs", "--tags", "origin", tag], root, check=False):
+            found.append(name)
+    return found
+
+
 def validate(root: Path, cfg: KitToml, repo: str, sha: str, network: bool) -> list[str]:
     """Run `scripts/sync.py check-package` from the pinned docs site over the package's checkout."""
     docs_root = fetch_docs(repo, sha, network)
@@ -124,8 +146,12 @@ def validate(root: Path, cfg: KitToml, repo: str, sha: str, network: bool) -> li
         cmd = [sys.executable, "-B", str(docs_root / "scripts" / "sync.py"), "check-package", str(root),
                "--slug", cfg.slug, "--ecosystem", ecosystem(cfg), "--entry", str(entry_file),
                "--kit-dir", str(KIT_ROOT), "--json"]
-        if network and released_tag_exists(root):
-            cmd.append("--registry")
+        if network:
+            if cfg.independent_crates:
+                for name in released_crates(root):
+                    cmd.extend(["--registry-artifact", name])
+            elif released_tag_exists(root):
+                cmd.append("--registry")
         result = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     try:
         data = json.loads(result.stdout)

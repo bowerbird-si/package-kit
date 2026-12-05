@@ -18,7 +18,7 @@ import zipfile
 from pathlib import Path
 from urllib.parse import quote
 
-from . import ci, config, crate_upload, go_proxy, oss_check, release, release_setup
+from . import ci, config, crate_upload, go_proxy, oss_check, release, release_setup, release_target
 from .util import KIT_ROOT, KitError, git, kit_commit, kit_version, run
 
 
@@ -29,9 +29,9 @@ def _output(**values):
                 print(f"{name}={value}", file=out)
 
 
-def changelog_notes(root, version):
+def changelog_notes(root, version, crate_name=None):
     release._version(version)
-    return _changelog_notes((root / "CHANGELOG.md").read_text(), version)
+    return _changelog_notes(release_target.changelog(root, crate_name).read_text(), version)
 
 
 def _changelog_notes(changelog, version):
@@ -50,14 +50,16 @@ def _changelog_notes(changelog, version):
     return notes or headings[0][0]
 
 
-def crates(root, version=None):
+def crates(root, version=None, crate_name=None):
     top, members = oss_check.cargo_manifests(root)
-    if version is not None and release._rust_files(root, version):
+    if version is not None or crate_name:
+        release_target.member(root, config.load(root), crate_name)
+    if version is not None and release._rust_files(root, version, crate_name):
         raise KitError(f"Cargo manifest versions and workspace dependency requirements must match {version}")
     names, excluded = [], []
     for _, manifest in members:
         name = manifest["package"]["name"]
-        if not oss_check.publishable(manifest):
+        if not oss_check.publishable(manifest) or (crate_name and name != crate_name):
             excluded.append(name)
         elif isinstance(publish := manifest["package"].get("publish"), list) and "crates-io" not in publish:
             raise KitError(f"{name} cannot be published to crates.io")
@@ -137,7 +139,7 @@ def _require_current_main(api, head):
         raise KitError("main no longer points to the verified commit")
 
 
-def _check_bump(root, language, version, prefixes, notes):
+def _check_bump(root, language, version, prefixes, notes, crate_name=None):
     tags = []
     for prefix in prefixes:
         tag = ci.latest_tag(root, prefix)
@@ -148,14 +150,17 @@ def _check_bump(root, language, version, prefixes, notes):
         if tag:
             tags.append((tag, tag[len(prefix) + 1:]))
     tag, base = max(tags, key=lambda pair: release._version(pair[1]), default=(None, None))
-    api_bump = ci.required_bump(root, exclude_version=version)
+    selection = {"crate_name": crate_name} if crate_name else {}
+    api_bump = ci.required_bump(root, exclude_version=version, **selection)
     if not base and language == "rust" and api_bump:
-        base = max(ci.rust_registry_baselines(root, exclude_version=version).values(), key=release._version, default=None)
+        base = max(ci.rust_registry_baselines(root, exclude_version=version, **selection).values(),
+                   key=release._version, default=None)
     if not base:
         if release._version(version) < (0, 1, 0):
             raise KitError("a first release must be at least 0.1.0")
         return
-    _, breaking, feature = release._draft(root, tag)
+    crate_path = release_target.changelog(root, crate_name).parent if crate_name else None
+    _, breaking, feature = release._draft(root, tag, crate_path=crate_path)
     breaking |= bool(re.search(r"(?m)^\s*[-*] \*\*Breaking:\*\*", notes))
     bump = max(release._commit_bump(base, breaking, feature), api_bump, key=ci.BUMP_ORDER.__getitem__)
     minimum = release.bump_version(base, bump)
@@ -276,15 +281,15 @@ def _source_archive(root, directory, head, version, *, recover=False):
     return archive
 
 
-def verify(root, version, directory):
+def verify(root, version, directory, crate_name=None):
     cfg, head, repo = _candidate(root)
-    notes = changelog_notes(root, version)
+    notes = changelog_notes(root, version, crate_name)
     tags = go_tags(root, version, repo) if cfg.language == "go" else {}
-    names, excluded = crates(root, version) if cfg.language == "rust" else ([], [])
-    prefixes = [tag.removesuffix(f"v{version}") for tag in tags] or [""]
+    names, excluded = crates(root, version, crate_name) if cfg.language == "rust" else ([], [])
+    prefixes = [tag.removesuffix(f"v{version}") for tag in tags] or [f"{crate_name}/" if crate_name else ""]
 
     def enforce_bump():
-        _check_bump(root, cfg.language, version, prefixes, notes)
+        _check_bump(root, cfg.language, version, prefixes, notes, crate_name)
 
     if ci.main(root, [], list_only=False, release_semver=enforce_bump):
         raise KitError("kit ci failed")
@@ -606,10 +611,10 @@ def _child_env():
     return {"PATH": os.pathsep.join(path for path in paths if os.path.isabs(path)) or os.defpath}
 
 
-def _registry_ready(registry, archives):
+def _registry_ready(registry, archives, crate_name=None):
     ready, blocked, new = registry.plan(archives)
     if new:
-        release_setup.first_publish(new)
+        release_setup.first_publish(new, crate_name=crate_name)
     if blocked and not ready:
         raise KitError("new crates require bootstrap before remaining registry uploads")
     return ready, blocked
@@ -621,7 +626,8 @@ def upload(args):
     if not re.fullmatch(r"bowerbird-si/[a-z0-9_-]+", repo) or kit_commit(env=_child_env()) != os.environ.get("KIT_SHA"):
         raise KitError("the uploader requires the pinned kit and the package repository")
     api = release_setup.GitHub(repo, None, public=True)
-    tag = f"v{args.target}"
+    crate_name = getattr(args, "crate_name", None) or None
+    tag = release_target.tag(args.target, crate_name)
     _require_current_main(api, args.commit)
     binding = _receipt_binding()
     _tag_receipt(tag, _require_tag(api, tag, args.commit), binding)
@@ -638,9 +644,11 @@ def upload(args):
     if args.stage == "registry-check":
         _download_verified_bundle(download, artifact, os.environ.get("VERIFIED_ZIP_DIGEST", ""),
                                   args.artifacts, names, args.target)
+    if crate_name and names != [crate_name]:
+        raise KitError("tag receipt names a different crate than --crate")
     archives = _workflow_bundle(args, repo, attempt, approved=names)
     registry = crate_upload.Registry()
-    ready, blocked = _registry_ready(registry, archives)
+    ready, blocked = _registry_ready(registry, archives, crate_name)
     if args.stage == "registry-check":
         _output(upload=str(bool(ready)).lower())
         return
@@ -657,6 +665,8 @@ def upload(args):
 
 def package_stage(root, args):
     recovering = getattr(args, "recover", False)
+    crate_name = getattr(args, "crate_name", None) or None
+    tag = release_target.tag(args.target, crate_name)
     dispatch = binding = receipt = None
     if recovering:
         cfg, dispatch, repo = _recovery_dispatch(root, commit=args.commit)
@@ -665,15 +675,14 @@ def package_stage(root, args):
         _require_current_main(api, dispatch)
         _require_ancestor(root, head, dispatch)
         binding = _receipt_binding()
-        receipt = _recovery_receipt(api, f"v{args.target}", head, args.target, binding)
+        receipt = _recovery_receipt(api, tag, head, args.target, binding)
         if (receipt["run_id"], receipt["run_attempt"]) != (
                 os.environ.get("VERIFIED_RUN_ID"), os.environ.get("TAG_ATTEMPT")):
             raise KitError("tag receipt differs from the recovered run and attempt")
     else:
         cfg, head, repo = _candidate(root, args.commit, publish=True)
         api = release_setup.GitHub(repo, root, public=args.stage in {"archive", "consumer"})
-    tag = f"v{args.target}"
-    notes = changelog_notes(root, args.target)
+    notes = changelog_notes(root, args.target, crate_name)
     tagging = args.stage in {"prepare-tag", "tag"}
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT" if tagging else "TAG_ATTEMPT", "")
     if tagging and (not ID.fullmatch(attempt) or os.environ.get("VERIFY_ATTEMPT") != attempt):
@@ -682,6 +691,14 @@ def package_stage(root, args):
     tags = {tag: None} if cfg.language == "rust" else go_tags(root, args.target, repo)
     if args.stage == "tag":
         binding = _receipt_binding()
+        if crate_name:
+            with tempfile.TemporaryDirectory() as temp:
+                receipt = _download_receipt(api, binding, Path(temp))
+            approved = _validate_rust_receipt(
+                receipt, repo, head, args.target, os.environ["GITHUB_RUN_ID"], attempt,
+                os.environ.get("VERIFIED_ARTIFACT", ""), os.environ.get("VERIFIED_DIGEST", ""))
+            if approved != [crate_name]:
+                raise KitError("tag receipt names a different crate than --crate")
         missing = []
         for candidate in tags:
             annotated = _tag_object(api, candidate, head)
@@ -696,7 +713,7 @@ def package_stage(root, args):
         _output(attempt=attempt)
         return
     if cfg.language == "rust":
-        names, _ = crates(root, args.target)
+        names, _ = crates(root, args.target, crate_name)
         if recovering and names != _validate_rust_receipt(
                 receipt, repo, head, args.target, receipt["run_id"], attempt, os.environ["VERIFIED_ARTIFACT"], args.digest):
             raise KitError("tag receipt differs from the checked-out Cargo manifests")
@@ -970,15 +987,16 @@ def _check_published_release(api, tag, record, notes, artifacts, receipt, bindin
     _output(finalize="false")
 
 
-def recover(root, version):
+def recover(root, version, crate_name=None):
     cfg, dispatch, repo = _recovery_dispatch(root)
     public = release_setup.GitHub(repo, root, public=True)
     _require_current_main(public, dispatch)
-    tag = f"v{version}"
+    tag = release_target.tag(version, crate_name)
     annotated = _require_tag(public, tag)
     binding = _tag_receipt(tag, annotated)
     head = annotated["object"]["sha"]
     _require_ancestor(root, head, dispatch)
+    changelog = release_target.historical_changelog(root, head, crate_name)
 
     api = release_setup.GitHub(repo, root)
     receipt = _recovery_receipt(api, tag, head, version, binding)
@@ -996,6 +1014,8 @@ def recover(root, version):
             if not isinstance(artifact, str):
                 raise KitError("invalid verified bundle ID in tag receipt")
             names = _validate_rust_receipt(receipt, repo, head, version, run_id, attempt, artifact, digest)
+            if crate_name and names != [crate_name]:
+                raise KitError("tag receipt names a different crate than --crate")
             zip_digest = _run_artifact_digest(original, f"release-{attempt}-{digest}", artifact, run_id, head)
             _download_verified_bundle(api, artifact, zip_digest, directory, names, version)
             archives = _bundle(directory, repo, head, version, digest, run_id, attempt, approved=names)
@@ -1012,7 +1032,7 @@ def recover(root, version):
             assets = []
 
         if record := _check_recovery_release(api, tag):
-            notes = _changelog_notes(git(["show", f"{head}:CHANGELOG.md"], root, env=_child_env()), version)
+            notes = _changelog_notes(git(["show", f"{head}:{changelog}"], root, env=_child_env()), version)
             if cfg.language == "go":
                 assets = [_source_archive(root, directory, head, version, recover=True)]
                 _release_assets(api, tag, record, notes, assets)
@@ -1042,6 +1062,9 @@ def bootstrap(root, args):
     cfg = config.load(root)
     if cfg.language != "rust":
         raise KitError("only Rust packages use registry bootstrap")
+    crate_name = getattr(args, "crate_name", None) or None
+    release_target.member(root, cfg, crate_name)
+    tag = release_target.tag(args.target, crate_name)
     kit_pin = kit_commit(env=git_env)
     if not kit_pin or kit_pin != cfg.kit_commit:
         raise KitError("the separately obtained kit checkout must match the package's kit.toml pin")
@@ -1055,7 +1078,7 @@ def bootstrap(root, args):
         run_id = manifest.get("run_id") if isinstance(manifest, dict) else None
     if run_id is None:
         main = api("git/ref/heads/main")["object"]["sha"]
-        _require_tag(api, f"v{args.target}", main)
+        _require_tag(api, tag, main)
         runs = api(f"actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch&head_sha={main}")
         if runs and runs["workflow_runs"]:
             run_id = str(runs["workflow_runs"][0]["id"])
@@ -1064,7 +1087,6 @@ def bootstrap(root, args):
     head, latest_attempt = _bootstrap_run(api, repo, run_id, kit_pin)
     _require_current_main(api, head)
     public = release_setup.GitHub(repo, None, public=True)
-    tag = f"v{args.target}"
     binding = _tag_receipt(tag, _require_tag(public, tag, head))
     with tempfile.TemporaryDirectory() as temp:
         scratch = Path(temp)
@@ -1077,6 +1099,8 @@ def bootstrap(root, args):
         if not isinstance(attempt, str) or not ID.fullmatch(attempt) or int(attempt) > int(latest_attempt):
             raise KitError("invalid run attempt in tag receipt")
         names = _validate_rust_receipt(receipt, repo, head, args.target, run_id, attempt, artifact, digest)
+        if crate_name and names != [crate_name]:
+            raise KitError("tag receipt names a different crate than --crate")
         _require_verified_attempt(api, run_id, attempt, head)
         original = _original_artifacts(api, run_id, attempt, head, binding)
         zip_digest = _run_artifact_digest(original, f"release-{attempt}-{digest}", artifact, run_id, head)
@@ -1098,12 +1122,13 @@ def _bootstrap_publish(api, repo, head, args, archives):
         release_setup.after_bootstrap(repo, [])
         return
     _require_current_main(api, head)
-    _require_tag(api, f"v{args.target}", head)
+    tag = release_target.tag(args.target, getattr(args, "crate_name", None) or None)
+    _require_tag(api, tag, head)
     public = release_setup.GitHub(repo, None, public=True)
     token = _read_token(args.token_file)
     for archive in ready:
         _require_current_main(public, head)
-        _require_tag(public, f"v{args.target}", head)
+        _require_tag(public, tag, head)
         registry.publish(archive, token)
     release_setup.after_bootstrap(repo, [archive.name for archive in ready])
     if set(new) & blocked:
@@ -1112,12 +1137,13 @@ def _bootstrap_publish(api, repo, head, args, archives):
 
 def main(root, args):
     try:
+        crate_name = getattr(args, "crate_name", None) or None
         if getattr(args, "recover", False) and (
                 args.setup or args.release_action != "publish"
                 or args.stage not in {"artifacts", "consumer", "archive", "release"}):
             raise KitError("--recover is only for consumer and finalize stages of release publish")
         if args.setup:
-            if args.release_action or args.target:
+            if args.release_action or args.target or crate_name:
                 raise KitError("--setup can only be combined with --apply")
             cfg = config.load(root)
             if (root / oss_check.RELEASE_WORKFLOW).read_bytes() != oss_check.rendered_release(
@@ -1130,13 +1156,13 @@ def main(root, args):
         release._version(args.target)
         if args.release_action == "verify":
             if args.artifacts:
-                verify(root, args.target, args.artifacts.resolve())
+                verify(root, args.target, args.artifacts.resolve(), crate_name)
             else:
                 with tempfile.TemporaryDirectory() as temp:
-                    verify(root, args.target, Path(temp))
+                    verify(root, args.target, Path(temp), crate_name)
                 print("Temporary artifacts removed. Use --artifacts to keep a copy.")
         elif args.release_action == "recover":
-            recover(root, args.target)
+            recover(root, args.target, crate_name)
         elif args.release_action == "bootstrap":
             if not args.token_file:
                 raise KitError("bootstrap requires --token-file")

@@ -42,7 +42,7 @@ def _commit_bump(base: str, breaking: bool, feature: bool) -> str:
     return "minor" if major and feature else "patch"
 
 
-def _draft(root: Path, tag: str | None) -> tuple[dict[str, list[str]], bool, bool]:
+def _draft(root: Path, tag: str | None, *, crate_path: Path | None = None) -> tuple[dict[str, list[str]], bool, bool]:
     groups = defaultdict(list)
     breaking = feature = False
     if not git(["rev-parse", "--verify", "HEAD"], root, check=False):
@@ -50,6 +50,8 @@ def _draft(root: Path, tag: str | None) -> tuple[dict[str, list[str]], bool, boo
     args = ["log", "-z", "--format=%B"]
     if tag:
         args.append(f"{tag}..HEAD")
+    if crate_path is not None:
+        args += ["--", crate_path.relative_to(root).as_posix()]
     for message in git(args, root).split("\0"):
         subject, _, body = message.strip().partition("\n")
         header = HEADLINE.fullmatch(subject)
@@ -252,17 +254,18 @@ def _dependency_tables(manifest: dict):
                 yield (*prefix, name), table
 
 
-def _rust_files(root: Path, target: str) -> dict[Path, str]:
+def _rust_files(root: Path, target: str, crate_name: str | None = None) -> dict[Path, str]:
     top, members = oss_check.cargo_manifests(root)
     top_path = root / "Cargo.toml"
-    local_names = {manifest["package"]["name"] for _, manifest in members}
-    local_paths = {path.parent.resolve() for path, _ in members}
+    selected = [(path, m) for path, m in members if crate_name is None or m["package"]["name"] == crate_name]
+    local_names = {manifest["package"]["name"] for _, manifest in selected}
+    local_paths = {path.parent.resolve() for path, _ in selected}
     updates = {}
     for path, manifest in dict([(top_path, top), *members]).items():
         edits = {}
-        if isinstance(manifest.get("workspace", {}).get("package", {}).get("version"), str):
+        if crate_name is None and isinstance(manifest.get("workspace", {}).get("package", {}).get("version"), str):
             edits["workspace", "package", "version"] = ()
-        if isinstance(manifest.get("package", {}).get("version"), str):
+        if path.parent.resolve() in local_paths and isinstance(manifest.get("package", {}).get("version"), str):
             edits["package", "version"] = ()
         for table_path, dependencies in _dependency_tables(manifest):
             for name, dep in dependencies.items():
@@ -341,15 +344,18 @@ def _write_release(root: Path, updates: dict[Path, str], changelog: Path, text: 
         raise
 
 
-def main(root: Path, apply: bool, target: str | None) -> int:
+def main(root: Path, apply: bool, target: str | None, crate_name: str | None = None) -> int:
     try:
-        return _release(root, apply, target)
+        return _release(root, apply, target, crate_name)
     except (OSError, ValueError, KeyError) as error:
         raise KitError(f"kit release: {error}") from error
 
 
-def _release(root: Path, apply: bool, target: str | None) -> int:
+def _release(root: Path, apply: bool, target: str | None, crate_name: str | None = None) -> int:
+    from . import release_target
     cfg = config.load(root)
+    member = release_target.member(root, cfg, crate_name)
+    prefix = f"{crate_name}/" if crate_name else ""
     if target is not None:
         _version(target)
 
@@ -362,6 +368,10 @@ def _release(root: Path, apply: bool, target: str | None) -> int:
                 if (tag := ci.latest_tag(root, prefix))]
         tag, base = max(tags, key=lambda pair: _version(pair[1]), default=(None, None))
         initial = "0.1.0"
+    elif member:
+        tag = ci.latest_tag(root, prefix)
+        base = tag[len(prefix) + 1:] if tag else None
+        initial = member[1]["package"]["version"]
     else:
         tag = ci.latest_tag(root)
         base = tag[1:] if tag else None
@@ -370,14 +380,15 @@ def _release(root: Path, apply: bool, target: str | None) -> int:
         if initial is None and members:
             initial = oss_check._field(members[0][1], top, "version")
 
-    changelog = root / "CHANGELOG.md"
+    crate_path = member[0].parent if member else None
+    changelog = (crate_path or root) / "CHANGELOG.md"
     original = changelog.read_text() if changelog.is_file() else "# Changelog\n\n## [Unreleased]\n"
     unreleased = UNRELEASED.search(original)
-    draft, breaking, feature = _draft(root, tag)
+    draft, breaking, feature = _draft(root, tag, crate_path=crate_path)
     breaking |= bool(unreleased and re.search(r"(?m)^\s*[-*] \*\*Breaking:\*\*", unreleased[1]))
-    api_bump = ci.required_bump(root)
+    api_bump = ci.required_bump(root, crate_name=crate_name)
     if not base and api_bump and cfg.language == "rust":
-        base = max(ci.rust_registry_baselines(root).values(), key=_version, default=None)
+        base = max(ci.rust_registry_baselines(root, crate_name=crate_name).values(), key=_version, default=None)
     if base:
         bump = max(_commit_bump(base, breaking, feature), api_bump, key=ci.BUMP_ORDER.__getitem__)
         minimum = bump_version(base, bump)
@@ -390,14 +401,14 @@ def _release(root: Path, apply: bool, target: str | None) -> int:
         raise KitError(f"version {proposed} is below the required {minimum}")
 
     entry, contents = _changelog(original, proposed, draft)
-    updates = _rust_files(root, proposed) if cfg.language == "rust" else {}
-    print(f"Release v{proposed}" + (f" (from v{base})" if base else " (first release)"))
+    updates = _rust_files(root, proposed, crate_name) if cfg.language == "rust" else {}
+    print(f"Release {prefix}v{proposed}" + (f" (from v{base})" if base else " (first release)"))
     print("\n" + entry)
     if breaking:
         print("\nAdd a migration note with before and after examples.")
 
     print("\nFiles to update")
-    print("  CHANGELOG.md")
+    print(f"  {changelog.relative_to(root)}")
     for path in updates:
         print(f"  {path.relative_to(root)} (package versions and inter-crate dependencies)")
     if updates and (root / "Cargo.lock").is_file():
@@ -414,7 +425,8 @@ def _release(root: Path, apply: bool, target: str | None) -> int:
                 print(f"  Update module paths and imports to /v{major} before tagging.")
     print(f"\nOpen a pull request titled chore(release): v{proposed} and fast-forward it after CI passes.")
     print("After merge and release environment setup, dispatch on main:")
-    print(f"  gh workflow run release.yml --ref main -f version={proposed}")
+    selector = f" -f crate={crate_name}" if crate_name else ""
+    print(f"  gh workflow run release.yml --ref main -f version={proposed}{selector}")
     if apply:
         _write_release(root, updates, changelog, contents)
         print("\nApplied the release plan.")
