@@ -187,7 +187,10 @@ def _selection(excluded):
     return [option for name in excluded for option in ("--exclude", name)]
 
 
-def _rust_verify(root, directory, version, names, excluded, port):
+def _rust_verify(root, directory, version, names, excluded, cfg):
+    top, members = oss_check.cargo_manifests(root)
+    notices = {m["package"]["name"]: oss_check.icon_licence_files(m, top, cfg)
+               for _, m in members if oss_check.publishable(m)}
     # Pin the compiler for the packaging and dry-run invocations.
     compiler = run(["rustc", "--version"], root, capture=True).stdout.split()[1]
     release._version(compiler)
@@ -203,12 +206,12 @@ def _rust_verify(root, directory, version, names, excluded, port):
             raise KitError("Cargo produced an unexpected set of crate archives")
         if _artifact_digest(_preview_archives(temp, names, version)) != _artifact_digest(sources):
             raise KitError("cargo publish --dry-run produced different archives from cargo package")
-        for source in sources:
+        for name, source in zip(names, sources, strict=True):
             archive = directory / source.name
             archive.write_bytes(source.read_bytes())
             with tarfile.open(archive, "r:gz") as tar:
-                required = {"LICENSE", "README.md"}
-                if port or (root / "NOTICE").is_file():
+                required = {"LICENSE", "README.md", *notices[name]}
+                if cfg.is_port or (root / "NOTICE").is_file():
                     required.add("NOTICE")
                 files = {m.name for m in tar if m.isfile()}
                 if missing := {name for name in required if f"{archive.stem}/{name}" not in files}:
@@ -289,7 +292,7 @@ def verify(root, version, directory):
         raise KitError("kit ci changed the package checkout")
     directory.mkdir(parents=True, exist_ok=True)
     if cfg.language == "rust":
-        _rust_verify(root, directory, version, names, excluded, cfg.is_port)
+        _rust_verify(root, directory, version, names, excluded, cfg)
         artifacts = _rust_artifacts(directory, names, version)
     else:
         _go_consumer(tags, version, local=True)

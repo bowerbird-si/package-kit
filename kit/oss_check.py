@@ -205,6 +205,35 @@ def main_crate(root: Path, cfg: config.KitToml) -> str:
 # The checks
 
 
+ICON_ASSET_LICENCES = frozenset({"MIT", "ISC", "CC0-1.0", "CC-BY-4.0", "OFL-1.1"})
+
+
+def icon_licence_files(manifest: dict, top: dict, cfg: config.KitToml) -> tuple[str, ...]:
+    """Validate opt-in metadata and return the extra files required in the crate."""
+    metadata = manifest["package"].get("metadata", {})
+    if not isinstance(metadata, dict) or "kit-icon-data" not in metadata:
+        return ()
+    declaration = metadata["kit-icon-data"]
+    if cfg.kind != "original":
+        raise KitError("kit-icon-data is only for generated icon data crates in original packages")
+    if not isinstance(declaration, dict) or declaration.keys() != {"licenses"}:
+        raise KitError("package.metadata.kit-icon-data must declare only a licenses array")
+    ids = declaration["licenses"]
+    if (not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i in ICON_ASSET_LICENCES for i in ids)
+            or len(set(ids)) != len(ids)):
+        raise KitError("kit-icon-data licenses must be a non-empty list of distinct approved SPDX IDs: "
+                       + ", ".join(sorted(ICON_ASSET_LICENCES)))
+    expression = _field(manifest, top, "license")
+    terms = expression.split(" AND ") if isinstance(expression, str) else []
+    required = {"MIT", *ids}
+    if set(terms) != required or len(terms) != len(required):
+        expected = " AND ".join(("MIT", *sorted(required - {"MIT"})))
+        raise KitError(f"kit-icon-data license must contain exactly {expected}")
+    if _field(manifest, top, "license-file") is not None:
+        raise KitError("kit-icon-data uses an SPDX license expression, not license-file")
+    return ("NOTICE", *(f"LICENSES/{i}.txt" for i in sorted(ids)))
+
+
 def check_licence(root: Path, cfg: config.KitToml, r: Report, network: bool) -> None:
     lic = root / "LICENSE"
     if not lic.is_file():
@@ -221,8 +250,19 @@ def check_licence(root: Path, cfg: config.KitToml, r: Report, network: bool) -> 
             if not publishable(m):
                 continue
             rel = path.relative_to(root).as_posix()
-            if _field(m, top, "license") != "MIT":
-                r.error("licence", 'license = "MIT" is required', rel)
+            try:
+                notices = icon_licence_files(m, top, cfg)
+            except KitError as error:
+                r.error("licence", str(error), rel)
+                notices = ()
+            else:
+                if not notices and _field(m, top, "license") != "MIT":
+                    r.error("licence", 'license = "MIT" is required', rel)
+            for needed in notices:
+                source = path.parent / needed
+                if (source.is_symlink() or source.parent.is_symlink() or not source.is_file()
+                        or not source.read_bytes().strip()):
+                    r.error("licence", f"the crate must contain a non-empty regular {needed}", rel)
             authors = _field(m, top, "authors") or []
             if authors and authors != ["Bowerbird SI"]:
                 r.error("licence", 'authors must be ["Bowerbird SI"] or left out', rel)
@@ -234,11 +274,11 @@ def check_licence(root: Path, cfg: config.KitToml, r: Report, network: bool) -> 
                     r.error("archive", f"cargo package --list failed: {result.stderr.strip()[-400:]}", rel)
                     continue
                 files = set(result.stdout.split())
-                for needed in ("LICENSE", "README.md"):
+                for needed in ("LICENSE", "README.md", *notices):
                     if needed not in files:
                         r.error("archive", f"the packaged crate lacks {needed} (set `include` or copy it into "
                                            "the crate folder)", rel)
-                if (root / "NOTICE").is_file() and "NOTICE" not in files:
+                if not notices and (root / "NOTICE").is_file() and "NOTICE" not in files:
                     r.error("archive", "the packaged crate lacks NOTICE", rel)
     else:
         if not (root / "go.mod").is_file():

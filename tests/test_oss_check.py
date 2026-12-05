@@ -2,6 +2,7 @@ import re
 import unittest
 import os
 import shutil
+import subprocess
 from unittest.mock import patch
 
 from kit import config, names, oss_check, readme
@@ -585,3 +586,69 @@ class NoticeTexts(unittest.TestCase):
             report = oss_check.Report()
             oss_check.check_upstream_licence(root, config.load(root), report)
             self.assertTrue(any("BSD-3-Clause missing" in f.message for f in report.errors), report.errors)
+
+
+class IconDataLicence(Checks):
+    def setUp(self):
+        super().setUp()
+        self.root, _ = self.package("rust", "original")
+        manifest = self.root / MANIFEST
+        self.original = manifest.read_text()
+        self.member = manifest.parent
+        self.opt_in()
+
+    def opt_in(self, licences='["ISC"]', expression="MIT AND ISC", extra=""):
+        text = self.original.replace('license.workspace = true', f'license = "{expression}"\n{extra}', 1)
+        put(self.root, MANIFEST, text + f'\n[package.metadata.kit-icon-data]\nlicenses = {licences}\n')
+        put(self.member, "NOTICE", "Pinned source and upstream notice\n")
+        for identifier in oss_check.ICON_ASSET_LICENCES:
+            put(self.member, f"LICENSES/{identifier}.txt", "Upstream licence and rights holder\n")
+
+    def test_allowed_licences(self):
+        for licences, expression in (
+            ('["MIT"]', "MIT"), ('["ISC"]', "MIT AND ISC"), ('["CC0-1.0"]', "CC0-1.0 AND MIT"),
+            ('["CC-BY-4.0", "OFL-1.1"]', "MIT AND OFL-1.1 AND CC-BY-4.0"),
+        ):
+            with self.subTest(expression=expression):
+                self.opt_in(licences, expression)
+                self.assertEqual(self.check(oss_check.check_licence, False), [])
+
+    def test_rejects_bad_metadata_and_expressions(self):
+        for licences, expression, error in (
+            ('["ISC"]', "ISC", "must contain exactly MIT AND ISC"),
+            ('["ISC"]', "MIT", "must contain exactly MIT AND ISC"),
+            ('["ISC"]', "MIT OR ISC", "must contain exactly MIT AND ISC"),
+            ('["ISC"]', "MIT AND ISC AND ISC", "must contain exactly MIT AND ISC"),
+            ('["ISC", "ISC"]', "MIT AND ISC", "distinct approved SPDX IDs"),
+            ('["Apache-2.0"]', "MIT AND Apache-2.0", "distinct approved SPDX IDs"),
+            ('["GPL-3.0-only"]', "MIT AND GPL-3.0-only", "distinct approved SPDX IDs"),
+            ('["../../NOTICE"]', "MIT", "distinct approved SPDX IDs"),
+            ('"ISC"', "MIT AND ISC", "must be a non-empty list"),
+            ('[["ISC"]]', "MIT AND ISC", "distinct approved SPDX IDs"),
+            ('[]', "MIT", "must be a non-empty list"),
+        ):
+            with self.subTest(expression=expression, licences=licences):
+                self.opt_in(licences, expression)
+                self.assertFinding(self.check(oss_check.check_licence, False), "licence", error, MANIFEST)
+
+    def test_not_for_ports(self):
+        replace(self.root, "kit.toml", 'kind = "original"', 'kind = "port"')
+        self.assertFinding(self.check(oss_check.check_licence, False), "licence", "in original packages", MANIFEST)
+
+    def test_rejects_concurrent_license_file(self):
+        self.opt_in(extra='license-file = "NOTICE"')
+        self.assertFinding(self.check(oss_check.check_licence, False), "licence", "not license-file", MANIFEST)
+
+    def test_requires_local_nonempty_notices(self):
+        (self.member / "NOTICE").write_text(" \n")
+        (self.member / "LICENSES/ISC.txt").unlink()
+        (self.member / "LICENSES/ISC.txt").symlink_to(self.member / "LICENSE")
+        findings = self.check(oss_check.check_licence, False)
+        for path in ("NOTICE", "LICENSES/ISC.txt"):
+            self.assertFinding(findings, "licence", f"non-empty regular {re.escape(path)}", MANIFEST)
+
+    def test_requires_notices_in_archive(self):
+        packaged = subprocess.CompletedProcess([], 0, stdout="README.md\nLICENSE\nNOTICE\n", stderr="")
+        with patch.object(oss_check.subprocess, "run", return_value=packaged):
+            self.assertFinding(self.check(oss_check.check_licence, True), "archive",
+                               "packaged crate lacks LICENSES/ISC.txt", MANIFEST)

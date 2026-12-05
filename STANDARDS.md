@@ -47,10 +47,10 @@ rest is checked in review.
 
 ## 2. Licence and credit
 
-- Every package is MIT licensed: `LICENSE` at the repository root reads
+- Our code is MIT licensed: `LICENSE` at the repository root reads
   `Copyright (c) <year> Bowerbird SI`. Rust crates also say `license = "MIT"` and ship `LICENSE` in the
   packaged crate; a Go module ships `LICENSE` at its root (Go has no licence field). Enforced by
-  `oss-check`.
+  `oss-check`. Generated Rust icon data crates have the narrow exception below.
 - The README credits every PHP package or project the package is based on, by name and link.
 - `NOTICE` (or `CREDITS.md`) keeps every third-party notice exactly as the upstream wrote it, upstream
   rights holders included. Bundled assets (fonts, images, data) ship with their licence files.
@@ -68,6 +68,37 @@ rest is checked in review.
     record `porting = "independent"` in `[upstream]`.
 - Parity fixtures come from running the PHP package, and are reviewed before they're committed: record
   facts about the output, never upstream templates, generated code, bundled assets or copied data.
+
+### Generated icon data crates
+
+This exception is for generated icon data crates in original Rust packages, not for ports or
+other code crates. The generated Rust code stays MIT. Declare the actual asset licences in each
+crate's manifest, for example:
+
+```toml
+[package]
+license = "MIT AND ISC"
+
+[package.metadata.kit-icon-data]
+licenses = ["ISC"]
+```
+
+Allowed asset licences are MIT, ISC, CC0-1.0, CC-BY-4.0 and OFL-1.1. Use `AND` for the
+required terms and write each term once. An all-MIT set declares `licenses = ["MIT"]`
+and `license = "MIT"`. Do not use `license-file` in place of or alongside the expression.
+
+- Review the upstream rights for the exact assets at the pinned version before copying any file.
+  A wrapper's licence is not evidence that it covers the icons. Re-check the rights when updating
+  the assets. The exception does not cover Apache-2.0, copyleft, custom licences, or assets with
+  unresolved per-icon rights.
+- Ship the kit's MIT `LICENSE`, a `LICENSES/<SPDX ID>.txt` for each asset licence, and a
+  `NOTICE` that preserves every applicable upstream notice (including the wrapper's). Keep rights
+  holders and legal text as written and record the pinned sources. For CC BY 4.0 include the creator,
+  licence link, notices and modification history in `NOTICE` and the README. For OFL 1.1 review
+  whether the files are font software or artwork, and follow the applicable notice, Reserved Font
+  Name and redistribution conditions.
+- The kit checks the manifest and that the notices ship in the crate. Review checks that the
+  declarations and notices are accurate, complete and applicable to the actual files.
 
 ## 3. Wording
 

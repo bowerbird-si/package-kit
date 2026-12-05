@@ -5,6 +5,13 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-05
+
+### Added
+
+- Generated icon data crates can declare approved asset licences alongside MIT. The kit checks the
+  SPDX expression and requires the asset licences and notices in the packaged crate.
+
 ### Fixed
 
 - `kit release --apply` also refreshes other lockfiles that pin the workspace's crates by path, such as
