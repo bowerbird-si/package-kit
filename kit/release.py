@@ -9,7 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from . import ci, config, oss_check
-from .util import KitError, git, run
+from .util import KitError, git, run, tracked_files
 
 GROUPS = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
 HEADLINE = re.compile(r"([a-z][a-z-]*)(?:\(([^\n()]+)\))?(!)?: (.+)")
@@ -290,9 +290,32 @@ def _rust_files(root: Path, target: str) -> dict[Path, str]:
     return updates
 
 
+def _other_locks(root: Path) -> list[tuple[Path, list[str]]]:
+    """Lockfiles of separate Cargo workspaces (such as `fuzz/`) that pin this workspace's crates by path."""
+    _, members = oss_check.cargo_manifests(root)
+    local = {manifest["package"]["name"] for _, manifest in members}
+    found = []
+    for rel in tracked_files(root):
+        if rel == "Cargo.lock" or not rel.endswith("/Cargo.lock"):
+            continue
+        lock = root / rel
+        if not (lock.parent / "Cargo.toml").is_file():
+            continue
+        try:
+            packages = tomllib.loads(lock.read_text()).get("package", [])
+        except tomllib.TOMLDecodeError as error:
+            raise KitError(f"{rel}: {error}") from error
+        names = sorted({p.get("name") for p in packages if p.get("name") in local and "source" not in p})
+        if names:
+            found.append((lock, names))
+    return found
+
+
 def _write_release(root: Path, updates: dict[Path, str], changelog: Path, text: str) -> None:
     lock = root / "Cargo.lock"
+    other_locks = _other_locks(root) if updates else []
     originals = {path: path.read_bytes() for path in updates}
+    originals.update({path: path.read_bytes() for path, _ in other_locks})
     if changelog.is_file():
         originals[changelog] = changelog.read_bytes()
     refresh_lock = bool(updates) and lock.is_file()
@@ -304,6 +327,10 @@ def _write_release(root: Path, updates: dict[Path, str], changelog: Path, text: 
             path.write_text(contents)
         if refresh_lock:
             run(["cargo", "update", "--workspace"], root)
+        for other, names in other_locks:
+            # Only this workspace's crates move; everything else in that lockfile stays pinned.
+            run(["cargo", "update", "--manifest-path", str(other.parent / "Cargo.toml"),
+                 *[arg for name in names for arg in ("-p", name)]], root)
         writing_changelog = True
         changelog.write_text(text)
     except (OSError, KitError, KeyboardInterrupt):

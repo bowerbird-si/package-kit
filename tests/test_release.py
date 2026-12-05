@@ -127,3 +127,50 @@ laravel-rust-demo = { path = "../laravel-rust-demo" }
         core_manifest = tomllib.loads(core.read_text())
         self.assertEqual(core_manifest["dependencies"]["demo-macros"]["version"], "0.1.1")
         self.assertEqual(release._rust_files(root, "0.1.1"), {})
+
+
+    def test_release_refreshes_other_lockfiles_that_pin_workspace_crates(self):
+        root = self.generate("rust")
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v0.1.0"], root)
+        fuzz = root / "fuzz"
+        fuzz.mkdir()
+        (fuzz / "Cargo.toml").write_text('''[package]
+name = "demo-fuzz"
+version = "0.0.0"
+publish = false
+
+[dependencies]
+laravel-rust-demo = { path = "../crates/laravel-rust-demo" }
+
+[workspace]
+''')
+        (fuzz / "Cargo.lock").write_text('''version = 4
+
+[[package]]
+name = "demo-fuzz"
+version = "0.0.0"
+
+[[package]]
+name = "laravel-rust-demo"
+version = "0.1.0"
+
+[[package]]
+name = "serde"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+''')
+        self.commit(root, "test: add a fuzz workspace")
+        calls = []
+        real_run = release.run
+
+        def record(cmd, cwd, *args, **kwargs):
+            if cmd[:2] == ["cargo", "update"]:
+                calls.append(cmd)
+                return None
+            return real_run(cmd, cwd, *args, **kwargs)
+
+        with patch.object(ci, "required_bump", return_value="patch"), patch.object(release, "run", side_effect=record):
+            self.assertEqual(release.main(root, apply=True, target=None), 0)
+        self.assertIn(["cargo", "update", "--manifest-path", str(fuzz / "Cargo.toml"), "-p", "laravel-rust-demo"],
+                      calls)

@@ -5,6 +5,12 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `kit release --apply` also refreshes other lockfiles that pin the workspace's crates by path, such as
+  `fuzz/Cargo.lock`, with `cargo update -p` for those crates only. `--locked` builds of a fuzz workspace no
+  longer fail after a version bump.
+
 ### Changed
 
 - `oss-check` pins the docs site's checker at `fa83006`. A package with no released version now fails when its
