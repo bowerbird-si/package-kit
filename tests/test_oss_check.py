@@ -648,7 +648,7 @@ class IconDataLicence(Checks):
             self.assertFinding(findings, "licence", f"non-empty regular {re.escape(path)}", MANIFEST)
 
     def test_requires_notices_in_archive(self):
-        packaged = subprocess.CompletedProcess([], 0, stdout="README.md\nLICENSE\nNOTICE\n", stderr="")
+        packaged = subprocess.CompletedProcess([], 0, stdout="README.md\nLICENSE\nNOTICE\nLICENSES/ISC.txt backup\n", stderr="")
         with patch.object(oss_check.subprocess, "run", return_value=packaged):
             self.assertFinding(self.check(oss_check.check_licence, True), "archive",
                                "packaged crate lacks LICENSES/ISC.txt", MANIFEST)

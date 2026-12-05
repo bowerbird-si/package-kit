@@ -97,6 +97,19 @@ and `license = "MIT"`. Do not use `license-file` in place of or alongside the ex
   licence link, notices and modification history in `NOTICE` and the README. For OFL 1.1 review
   whether the files are font software or artwork, and follow the applicable notice, Reserved Font
   Name and redistribution conditions.
+- When an approved asset licence is not in the default cargo-deny allowlist, grant it only to the
+  affected crate in the repository's `deny.toml`, not in the global allowlist. For example:
+
+  ```toml
+  [[licenses.exceptions]]
+  crate = "example-icons"
+  allow = ["CC-BY-4.0", "OFL-1.1"]
+  ```
+
+  Check the result with `scripts/kit ci deny`.
+- The README distinguishes the MIT code from the asset licences, states which terms apply to each
+  set, and points to the crate notices. Omit the MIT badge when any published member has additional
+  licence terms.
 - The kit checks the manifest and that the notices ship in the crate. Review checks that the
   declarations and notices are accurate, complete and applicable to the actual files.
 
@@ -453,7 +466,7 @@ badges added to it. All badges use the same shields.io style.
 | 4 | docs.rs (Rust, released), otherwise the guide | the API docs, or the guide on the docs site once listed (`docs/index.md` before) | always |
 | 5 | PHP parity, for example "parity: core · 412 fixtures" | the README's parity table | ports |
 | 6 | MSRV (Rust) or Go version | the compatibility table | always |
-| 7 | Licence: MIT | `LICENSE` | always, except a released Rust port, where it gives way to stay within seven |
+| 7 | Licence: MIT | `LICENSE` | MIT-only packages, unless it gives way to stay within seven |
 | 8 | `unsafe` forbidden (Rust), or OpenSSF Scorecard | the crate roots, or the published Scorecard report | Rust when every first-party library crate forbids `unsafe` (never for security-sensitive packages); Scorecard only once its report is published |
 
 - `[package] status` in `kit.toml` is `pre-release` until `CHANGELOG.md` has a dated release section

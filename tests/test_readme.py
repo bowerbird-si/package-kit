@@ -5,6 +5,16 @@ from helpers import PackageTestCase, put, replace
 
 
 class ReadmeTests(PackageTestCase):
+    def test_mixed_licence_member_removes_the_mit_badge(self):
+        root, cfg = self.package("rust", "original")
+        self.assertIn("Licence: MIT", readme.badges(root, cfg))
+        put(root, "crates/extra-icons/Cargo.toml",
+            '[package]\nname = "extra-icons"\nrust-version.workspace = true\nlicense = "MIT AND ISC"\n'
+            '[package.metadata.kit-icon-data]\nlicenses = ["ISC"]\n')
+        self.assertNotIn("Licence: MIT", readme.badges(root, cfg))
+        replace(root, "crates/extra-icons/Cargo.toml", 'license = "MIT AND ISC"', 'license = "MIT"')
+        self.assertIn("Licence: MIT", readme.badges(root, cfg))
+
     def test_write_refills_markers_and_is_idempotent(self):
         root, cfg = self.package()
         original = (root / "README.md").read_text()

@@ -273,7 +273,7 @@ def check_licence(root: Path, cfg: config.KitToml, r: Report, network: bool) -> 
                 if result.returncode != 0:
                     r.error("archive", f"cargo package --list failed: {result.stderr.strip()[-400:]}", rel)
                     continue
-                files = set(result.stdout.split())
+                files = set(result.stdout.splitlines())
                 for needed in ("LICENSE", "README.md", *notices):
                     if needed not in files:
                         r.error("archive", f"the packaged crate lacks {needed} (set `include` or copy it into "

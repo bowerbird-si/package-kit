@@ -66,7 +66,7 @@ def _rust_info(root: Path, cfg: KitToml) -> dict:
     framework = frameworks.get(main) or next((v for v in frameworks.values() if v), "")
     return {"crates": crates, "main": main, "framework": framework, "frameworks": frameworks,
             "toolchain": rust_version(root),
-            "license": _field(members[0][1], top, "license") if members else "MIT"}
+            "mit_only": all(_field(m, top, "license") == "MIT" for _, m in members if publishable(m))}
 
 
 def _go_info(root: Path) -> dict:
@@ -153,7 +153,8 @@ def badge_list(root: Path, cfg: KitToml) -> list[tuple[str, str, str, str]]:
         row.append(("toolchain", f"MSRV {tool}", static_badge("MSRV", tool, "blue", "rust"), "#compatibility"))
     else:
         row.append(("toolchain", f"Go {tool}", static_badge("Go", tool, "blue", "go"), "#compatibility"))
-    row.append(("licence", "Licence: MIT", static_badge("licence", "MIT", "blue"), "LICENSE"))
+    if cfg.language == "go" or info["mit_only"]:
+        row.append(("licence", "Licence: MIT", static_badge("licence", "MIT", "blue"), "LICENSE"))
     if flags.get("scorecard_badge"):
         row.append(("safety", "OpenSSF Scorecard", f"https://api.securityscorecards.dev/projects/github.com/{repo}/badge",
                     f"https://scorecard.dev/viewer/?uri=github.com/{repo}"))

@@ -31,7 +31,8 @@ and backed by a check (`STANDARDS.md` sections 4 and 16).
 8. **Credits**: the PHP package and other upstream projects, by name and link. Legally required notices
    stay in `NOTICE`.
 9. **Status and licence**: the maintenance status, "Community package, not affiliated with Laravel.",
-   MIT, and the trust line only if `kit.toml` opts in.
+   MIT, and the trust line only if `kit.toml` opts in. Generated icon data crates distinguish MIT code
+   from the licence terms of each asset set and point to the crate's `NOTICE` and `LICENSES/`.
 
 Longer material goes in `docs/` (the `package-docs` skill).
 
@@ -49,7 +50,7 @@ badges beside it.
 | 4 | Docs | docs.rs once released, otherwise the guide | the guide |
 | 5 | PHP parity | ports: level and fixture count from `parity.toml` | same |
 | 6 | Toolchain | MSRV | Go version |
-| 7 | Licence | MIT (left out for a released Rust port, to stay within seven) | MIT |
+| 7 | Licence | MIT (left out for mixed-licence workspaces or to stay within seven) | MIT |
 | 8 | Safety | `unsafe` forbidden (every first-party library crate), or OpenSSF Scorecard once its report is published | Scorecard once published |
 
 The docs badge links the guide on the docs site when `[readme] listed = true`, and `docs/index.md` otherwise.
