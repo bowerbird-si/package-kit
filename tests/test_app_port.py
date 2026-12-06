@@ -57,8 +57,6 @@ class AppPortTests(PackageTestCase):
         root = self.generate()
         commit(root)
         errors = docs_validator.validate(root, config.load(root), oss_check.DOCS_REPO, oss_check.DOCS_PIN, network=True)
-        if errors == [f"{NAME}: kit.toml: [package] kind must be port or original"]:
-            self.skipTest("TODO: remove after bumping DOCS_PIN to the docs check-package app-port change")
         self.assertEqual(errors, [])
 
     def test_bootstrap_uses_the_release_commits_app_settings(self):

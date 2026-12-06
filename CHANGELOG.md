@@ -62,9 +62,10 @@ All notable changes to the package kit. The format follows
 
 ### Changed
 
-- `oss-check` pins the docs site's checker at `fa83006`. A package with no released version now fails when its
-  docs pages or `home.toml` show registry install lines for its own artifacts (`cargo add name@version`,
-  `go get module@v…`). Use bare names, `--git` or `--path`, `@latest` or a commit until the first release.
+- `oss-check` pins the docs site's checker at `20b81c3`, which also accepts application ports. A package
+  with no released version now fails when its docs pages or `home.toml` show registry install lines for its
+  own artifacts (`cargo add name@version`, `go get module@v…`, `docker run ghcr.io/…:<tag>`). Use bare
+  names, `--git` or `--path`, `@latest` or a commit until the first release.
 
 ## [0.2.6] - 2026-12-04
 
