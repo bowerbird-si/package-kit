@@ -377,20 +377,11 @@ def _fixture_files(root: Path) -> dict[Path, Path | None]:
 
 def _parity(root: Path) -> None:
     contract = parity.load(root)
-    if contract.fixture_source == "self":
-        if not in_ci() and os.environ.get("KIT_PARITY_DOCKER") != "1":
-            raise SkipStep("the fixtures are regenerated in the pinned image in CI. Locally, run "
-                           "`scripts/kit parity check` with Docker, or `scripts/kit parity regenerate --local` "
-                           "with the PHP on PATH (not normative); KIT_PARITY_DOCKER=1 makes this step use Docker")
-        parity.check(contract)
-        return
-    relative = Path(contract.fixture_path)
-    if not relative.parts or relative.is_absolute() or ".." in relative.parts:
-        raise KitError("[fixtures] path must be a directory inside the package")
-    problems = parity.follower_check(contract)
-    if problems:
-        raise KitError("the shared fixtures don't match the pinned owner:\n" + "\n".join(problems))
-    print("✓ shared fixtures match the pinned owner")
+    if contract.fixture_source == "self" and not in_ci() and os.environ.get("KIT_PARITY_DOCKER") != "1":
+        raise SkipStep("the fixtures are regenerated in the pinned image in CI. Locally, run "
+                       "`scripts/kit parity check` with Docker, or `scripts/kit parity regenerate --local` "
+                       "with the PHP on PATH (not normative); KIT_PARITY_DOCKER=1 makes this step use Docker")
+    parity.check(contract)
 
 
 # Image index digests allow Docker to select the runner's architecture.

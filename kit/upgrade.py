@@ -274,7 +274,7 @@ def _adopt(root: Path, args) -> int:
         # The adopt CLI has no upstream flag. Supply a valid scaffold for the
         # maintainer to complete without requesting a placeholder from Packagist.
         ctx.update(kind="port", port=True, original=False, upstream_package="vendor/package",
-                   upstream_version="0.0.0", upstream_commit="0" * 40, upstream_license="NOASSERTION",
+                   upstream_version="0.0.0", parity_version="0.0.0", upstream_commit="0" * 40, upstream_license="NOASSERTION",
                    upstream_url="https://packagist.org/packages/vendor/package",
                    upstream_license_text="Copy the upstream LICENSE text here, unchanged.", translate=False, independent=False, licence_pending=True)
         files.append(("parity.toml", "port"))

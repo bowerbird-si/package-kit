@@ -131,11 +131,11 @@ def findability(ctx: dict, thing: str) -> None:
     """
     words = ["laravel"] if ctx["laravel"] else []
     words.append(thing)
-    prefix = ""
+    lead = ""
     if ctx["port"]:
         vendor, _, short = ctx["upstream_package"].partition("/")
         words += [short, vendor]
-        prefix = f"{ctx['lang_name']} port of {ctx['upstream_package']}: "
+        lead = f"{ctx['lang_name']} port of {ctx['upstream_package']}"
     keywords = []
     for word in words:
         word = re.sub(r"[^a-z0-9_-]", "-", word.lower()).strip("-_")[:20]
@@ -143,15 +143,19 @@ def findability(ctx: dict, thing: str) -> None:
             keywords.append(word)
     ctx["keywords"] = ", ".join(f'"{k}"' for k in keywords[:5])
     rest = ctx["description"]
-    if prefix and len(rest) > 1 and rest[1].islower():
-        rest = rest[0].lower() + rest[1:]  # "…: self-hosted image captcha", keeping acronyms such as PHP
-    ctx["summary"] = prefix + rest
-    ctx["readme_lead"] = (f"{ctx['lang_name']} port of [`{ctx['upstream_package']}`]({ctx['upstream_url']}): "
-                          if ctx["port"] else "") + rest
+    if lead:
+        # Render the prefix once, with the right form for plain text, Markdown or a Go package comment.
+        rest = re.sub(rf"^{re.escape(lead)}(?=[:\s]|\.$)\s*:?\s*", "", rest, flags=re.IGNORECASE)
+        if len(rest) > 1 and rest[1].islower():
+            rest = rest[0].lower() + rest[1:]  # "…: self-hosted image captcha", keeping acronyms such as PHP
+    details = f": {rest}" if rest != "." else rest
+    ctx["summary"] = lead + details if lead else rest
+    ctx["readme_lead"] = (f"{ctx['lang_name']} port of [`{ctx['upstream_package']}`]({ctx['upstream_url']})"
+                          + details if lead else rest)
     ctx["crate_description"] = ctx["summary"] + (" Community package, not affiliated with Laravel."
                                                  if ctx["laravel"] else "")
-    ctx["go_doc_sentence"] = (f"is a Go port of {ctx['upstream_package']}: " if ctx["port"] else
-                              f"is the {ctx['name']} module: ") + rest
+    ctx["go_doc_sentence"] = (f"is a Go port of {ctx['upstream_package']}{details}" if lead else
+                              f"is the {ctx['name']} module: {rest}")
     topics = ["laravel", f"laravel-{ctx['lang']}", ctx["lang"], thing] if ctx["laravel"] else [ctx["lang"], thing]
     if ctx["port"]:
         topics.append(re.sub(r"[^a-z0-9-]", "-", ctx["upstream_package"].lower().replace("/", "-")))
@@ -203,8 +207,10 @@ def context(args) -> dict:
         info = packagist(package, version)
         if not info:
             print(f"! could not look up {package} {version} on Packagist; fill in [upstream] in parity.toml")
+        upstream_version = info.get("version", version)
         ctx.update({
-            "upstream_package": package, "upstream_version": info.get("version", version),
+            "upstream_package": package, "upstream_version": upstream_version,
+            "parity_version": upstream_version.removeprefix("v"),
             "upstream_commit": info.get("commit") or "0" * 40,
             "upstream_license": info.get("license") or "NOASSERTION",
             "upstream_license_text": info.get("license_text") or "Copy the upstream LICENSE text here, unchanged.",

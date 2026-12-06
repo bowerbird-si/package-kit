@@ -17,6 +17,11 @@ All notable changes to the package kit. The format follows
   task recipes, reference, PHP migration, troubleshooting/FAQ, security notes, `docs/home.toml`),
   compiled/tested example rules, clean Markdown without leaked rustdoc `# ` lines, and cross-links.
 
+### Fixed
+
+- `kit new --kind port` avoids duplicate description prefixes and writes upstream versions without a leading `v`. Shared fixture checks and sync accept either form.
+- `kit parity check` verifies a follower's fixtures against the pinned owner, just like `kit ci`.
+
 ## [0.2.8] - 2026-12-05
 
 ### Added

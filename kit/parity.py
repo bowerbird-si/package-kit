@@ -312,12 +312,18 @@ DIFF_LINES = 200
 
 
 def check(p: Parity, local: bool = False) -> None:
-    """The diff contract: regenerate, then the committed fixtures must equal the regenerated ones.
+    """Verify a follower's pinned mirror or regenerate and diff an owner's fixtures.
 
-    On a difference it prints the changed files and the first lines of the diff, and, when
+    For owners, on a difference it prints the changed files and the first lines of the diff, and, when
     KIT_ARTIFACTS_DIR is set (CI sets it), copies the regenerated outputs to <dir>/parity/ so the CI run
     can upload them for packages that can't run the pinned image locally.
     """
+    if p.fixture_source != "self":
+        problems = follower_check(p)
+        if problems:
+            raise KitError("the shared fixtures don't match the pinned owner:\n" + "\n".join(problems))
+        print("✓ shared fixtures match the pinned owner")
+        return
     regenerate(p, local=local)
     status = git(["status", "--porcelain", "--untracked-files=all", "--", *p.outputs], p.root)
     if not status:
@@ -429,12 +435,12 @@ def _sync_abilities(p: Parity, owner: Parity) -> tuple[list[str], list[str]]:
 
 def _same_upstream(p: Parity, owner: Parity) -> None:
     """A follower ports the same upstream release, under the same licence, as the fixture owner."""
-    mine = (p.package, p.version, p.commit, p.license)
-    theirs = (owner.package, owner.version, owner.commit, owner.license)
+    mine = (p.package, p.version.removeprefix("v"), p.commit, p.license)
+    theirs = (owner.package, owner.version.removeprefix("v"), owner.commit, owner.license)
     if mine != theirs:
-        raise KitError(f"[upstream] is {mine[0]} {mine[1]} ({mine[3]}) but the fixture owner's is {theirs[0]} "
-                       f"{theirs[1]} ({theirs[3]}); copy the owner's [upstream] package, version, commit and "
-                       "license, and re-check the licence rules (STANDARDS.md section 2)")
+        raise KitError(f"[upstream] is {p.package} {p.version} ({p.license}) but the fixture owner's is "
+                       f"{owner.package} {owner.version} ({owner.license}); copy the owner's [upstream] "
+                       "package, version, commit and license, and re-check the licence rules (STANDARDS.md section 2)")
 
 
 def sync(p: Parity) -> None:
@@ -465,6 +471,9 @@ def sync(p: Parity) -> None:
 
 def follower_check(p: Parity) -> list[str]:
     """A follower's copy equals the owner's fixtures, its count and ability ids match the owner's."""
+    relative = Path(p.fixture_path)
+    if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+        raise KitError("[fixtures] path must be a directory inside the package")
     problems = []
     with _Owner(p.fixture_source) as owner:
         theirs = _files(owner.fixtures)

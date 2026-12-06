@@ -1,11 +1,12 @@
 import os
+import tomllib
 import unittest
 from unittest.mock import patch
 
-from kit import docs_validator, names, new, oss_check
+from kit import docs_validator, names, new, oss_check, parity
 from kit.util import KitError, git
 
-from helpers import PackageTestCase, commit, put
+from helpers import UPSTREAM, PackageTestCase, commit, put
 
 
 class RenderTests(unittest.TestCase):
@@ -24,6 +25,37 @@ class RenderTests(unittest.TestCase):
 
 
 class GenerateTests(PackageTestCase):
+    def test_prefixed_port_descriptions_are_rendered_once(self):
+        for lang, description in (
+            ("go", "Go port of mews/captcha: Generate demo values"),
+            ("rust", "rUST PORT OF MEWS/CAPTCHA Generate demo values"),
+        ):
+            with self.subTest(lang=lang), patch.object(new, "latest_go_patch", return_value=""):
+                root, cfg = self.package(lang, "port", "--description", description)
+                self.assertEqual(cfg.description, f"{lang.title()} port of mews/captcha: generate demo values.")
+                lead = f"{lang.title()} port of [`mews/captcha`]({UPSTREAM['url']}): generate demo values."
+                for rel in ("README.md", "docs/index.md"):
+                    self.assertIn(lead, (root / rel).read_text().splitlines())
+                if lang == "rust":
+                    manifest = tomllib.loads((root / "crates/laravel-rust-demo/Cargo.toml").read_text())
+                    self.assertEqual(manifest["package"]["description"],
+                                     cfg.description + " Community package, not affiliated with Laravel.")
+                else:
+                    self.assertEqual((root / "doc.go").read_text().splitlines()[0],
+                                     "// Package demo is a Go port of mews/captcha: generate demo values.")
+
+    def test_port_scaffold_strips_leading_v_from_upstream_version(self):
+        for label, args_version, info in (
+            ("packagist", "13.39.0", {**UPSTREAM, "version": "v13.39.0"}),
+            ("offline", "v13.39.0", {}),
+        ):
+            with self.subTest(label=label), patch.object(new, "packagist", return_value=info):
+                dest = self.scratch / label
+                code, _, error = self.cli("new", "laravel-rust-demo", "--lang", "rust", "--kind", "port",
+                                          "--dir", str(dest), "--upstream", f"mews/captcha@{args_version}")
+                self.assertEqual(code, 0, error)
+                self.assertEqual(parity.load(dest).version, "13.39.0")
+
     def test_rejects_bad_names_and_missing_or_invalid_upstream(self):
         dest = self.scratch / "invalid"
         for name, kind, opts, error in (
@@ -75,7 +107,6 @@ class GenerateTests(PackageTestCase):
 
 class FollowerTests(PackageTestCase):
     def test_a_follower_port_has_no_oracle_of_its_own(self):
-        from kit import parity
         source = "github.com/bowerbird-si/laravel-rust-demo@" + "c" * 40 + ":conformance/fixtures"
         with patch.object(parity, "sync", side_effect=KitError("offline")):
             root, cfg = self.package("go", "port", "--fixtures-from", source)

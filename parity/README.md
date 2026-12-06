@@ -78,9 +78,9 @@ source code (not fixtures) carry the same facts in a header comment, plus the up
 
 ## 4. The diff contract
 
-`scripts/kit parity check` (part of `kit ci`) regenerates in the image and then requires that git sees
-**no change** under `outputs`: no modified, deleted or new file. The comparison is byte for byte, so the
-generator's formatting is part of the contract (stable key order, a final newline).
+In a fixture owner, `scripts/kit parity check` (part of `kit ci`) regenerates in the image and then
+requires that git sees **no change** under `outputs`: no modified, deleted or new file. The comparison is
+byte for byte, so the generator's formatting is part of the contract (stable key order, a final newline).
 
 When it fails, it prints the changed files and the `git diff --stat`. Read the diff with the
 `php-parity` skill: either the committed fixtures are stale (commit the regenerated ones in the same
@@ -114,8 +114,9 @@ path = "testdata/conformance"          # the follower's copy
   `sync`), and copies the owner's `[fixtures] count` into the follower's `parity.toml`. If the owner's
   provenance carries a `format_version` that differs from the previous copy, `sync` says so, so the
   follower can update its runner.
-- `kit ci` in the follower checks that the copy equals the owner's files at that commit, `SOURCE`
-  excluded. It needs the network; without it, the check fails with that message, not a diff.
+- In a follower, `scripts/kit parity check` and `kit ci` both check the copy against the pinned owner.
+  The files (excluding `SOURCE`), upstream pin, fixture count and ability ids must match. A leading
+  `v` in the upstream version does not affect the comparison. The check needs the network, not Docker.
 - **The ability ids are shared.** The follower's `[[ability]]` ids equal the owner's at the synced commit
   (checked by `kit ci`), so the docs site can show both ports side by side. Each port keeps its own
   status and tests.
