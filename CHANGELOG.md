@@ -5,6 +5,10 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `kit parity validate` and `kit oss-check` validate test references on every parity row that names them.
+
 ## [0.3.5] - 2026-12-06
 
 ### Fixed

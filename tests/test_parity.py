@@ -3,7 +3,7 @@ import json
 import re
 from unittest.mock import patch
 
-from kit import new, parity
+from kit import new, parity, readme
 from kit.util import KitError, git
 
 from helpers import PackageTestCase, commit, put, replace
@@ -12,7 +12,7 @@ from helpers import PackageTestCase, commit, put, replace
 class ParityTests(PackageTestCase):
     def setUp(self):
         super().setUp()
-        self.root, _ = self.package()
+        self.root, self.cfg = self.package()
         self.path = self.root / "parity.toml"
 
     def test_missing_sections(self):
@@ -66,6 +66,42 @@ class ParityTests(PackageTestCase):
             with self.subTest(entry=entry):
                 row.tests = [entry]
                 self.assertRegex("\n".join(parity.validate(p)), error)
+
+    def test_optional_test_references_are_validated_by_both_commands(self):
+        put(self.root, "tests/api.rs", "#[test]\nfn matches_php() {}\n")
+        put(self.root, "conformance/cases/api.json", '[{"id": "empty-input"}]')
+        original = self.path.read_text()
+        cases = (
+            ("diverged", "tests/api.rs::does_not_exist", "tests/api.rs has no a test function 'does_not_exist'"),
+            ("diverged", "tests/missing.rs::matches_php", "test path tests/missing.rs does not exist or is not a file"),
+            ("diverged", "tests/api.rs", "'tests/api.rs' must name a specific test or case"),
+            ("diverged", "tests/api.rs::matches_php", None),
+            ("diverged", "conformance/cases/api.json#empty-input", None),
+            ("diverged", None, None),
+            ("planned", "tests/api.rs::does_not_exist", "tests/api.rs has no a test function 'does_not_exist'"),
+        )
+        for status, entry, error in cases:
+            row = f'status = "{status}"\ncore = true'
+            if status == "diverged":
+                row += '\nreason = "The port uses a native data type."'
+            if entry is not None:
+                row += f"\ntests = {json.dumps([entry])}"
+            self.path.write_text(original.replace('status = "planned"\ncore = true', row))
+            readme.write(self.root, self.cfg)
+            problem = f"ability example: {error}" if error else None
+            with self.subTest(status=status, entry=entry, check="parity.validate"):
+                problems = parity.validate(parity.load(self.root))
+                if problem:
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn(problem, problems[0])
+                else:
+                    self.assertEqual(problems, [])
+            for command in (("parity", "validate"), ("oss-check",)):
+                with self.subTest(status=status, entry=entry, command=command):
+                    code, output, stderr = self.cli("--root", str(self.root), *command)
+                    self.assertEqual(code, int(problem is not None), output + stderr)
+                    if problem:
+                        self.assertIn(problem, output)
 
     def test_diverged_requires_a_reason_and_claim_cannot_exceed_matrix(self):
         p = parity.load(self.root)

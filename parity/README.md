@@ -178,7 +178,8 @@ Rules (checked by `oss-check` unless noted):
 - **Every upstream ability has a row:** public methods and helpers, facades, config keys and their
   defaults, routes, commands, views, events, validation rules, translations, middleware. Completeness is
   checked in review (`review-port`), not by a machine.
-- A `covered` row names specific tests, and `oss-check` checks that each exists:
+- A `covered` row must name tests. Tests are optional on other rows. When any row names tests,
+  `kit parity validate` and `oss-check` check that each reference exists:
   - `path::name`: a test function declared in that file: `fn name` in Rust (`crates/x/tests/a.rs::limit_ascii`),
     `func Name(` in Go, where `Test*`, `Fuzz*`, `Example*` and `Benchmark*` all count. A subtest is
     written `path::TestName/sub/case`; the check finds `TestName`.

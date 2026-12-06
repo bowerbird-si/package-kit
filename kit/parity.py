@@ -248,23 +248,22 @@ def validate(p: Parity) -> list[str]:
     elif not any(a.core for a in p.abilities):
         problems.append("parity.toml must have at least one ability with core = true")
     for a in p.abilities:
-        if a.status == "covered":
-            if not a.tests:
-                problems.append(f"ability {a.id} is covered but names no tests")
-            for t in a.tests:
-                path, *selector = re.split(r"::|#", t, maxsplit=1)
-                if not path.strip() or not selector or not selector[0].strip():
-                    problems.append(f"ability {a.id}: {t!r} must name a specific test or case "
-                                    "(path::test_name or path#case-id)")
-                    continue
-                target = (p.root / path).resolve()
-                if Path(path).is_absolute() or not target.is_relative_to(p.root.resolve()):
-                    problems.append(f"ability {a.id}: test path {path} must be a relative path inside the package")
-                elif not target.is_file():
-                    problems.append(f"ability {a.id}: test path {path} does not exist or is not a file")
-                elif not _names_test(target, t[len(path)], selector[0].strip()):
-                    kind = "a test function" if t[len(path)] == ":" else "a case id"
-                    problems.append(f"ability {a.id}: {path} has no {kind} {selector[0].strip()!r}")
+        if a.status == "covered" and not a.tests:
+            problems.append(f"ability {a.id} is covered but names no tests")
+        for t in a.tests:
+            path, *selector = re.split(r"::|#", t, maxsplit=1)
+            if not path.strip() or not selector or not selector[0].strip():
+                problems.append(f"ability {a.id}: {t!r} must name a specific test or case "
+                                "(path::test_name or path#case-id)")
+                continue
+            target = (p.root / path).resolve()
+            if Path(path).is_absolute() or not target.is_relative_to(p.root.resolve()):
+                problems.append(f"ability {a.id}: test path {path} must be a relative path inside the package")
+            elif not target.is_file():
+                problems.append(f"ability {a.id}: test path {path} does not exist or is not a file")
+            elif not _names_test(target, t[len(path)], selector[0].strip()):
+                kind = "a test function" if t[len(path)] == ":" else "a case id"
+                problems.append(f"ability {a.id}: {path} has no {kind} {selector[0].strip()!r}")
         if a.status == "diverged" and len(a.reason.strip()) < 15:
             problems.append(f"ability {a.id} is diverged: give the reason in a sentence (`reason`)")
     computed = p.computed_level()
