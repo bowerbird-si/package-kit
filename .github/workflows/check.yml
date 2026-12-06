@@ -40,3 +40,5 @@ jobs:
           tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
       # actionlint's schema predates job.workflow_sha (runner 2.334+); everything else must pass.
       - run: /tmp/actionlint -ignore 'property "workflow_sha" is not defined' .github/workflows/*.yml templates/common/.github/workflows/ci.yml.tmpl
+      - name: Lint generated app and library release workflows
+        run: PATH="/tmp:$PATH" PYTHONPATH=tests python3 -m unittest test_app_port.AppPortTests.test_actionlint_for_app_and_library_workflows
