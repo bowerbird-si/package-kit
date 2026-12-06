@@ -53,7 +53,7 @@ commit = "<40-hex kit commit>"
 name = "laravel-rust-thing"
 slug = "thing"           # the docs site's URL segment
 language = "rust"        # rust | go
-kind = "port"            # port | original
+kind = "port"            # port | app-port (Rust only) | original
 description = "One sentence."
 status = "pre-release"   # until the first release tag; then alpha | beta | stable
 laravel = true           # says "not affiliated with Laravel"
@@ -86,6 +86,12 @@ Go packages with bundled data under different terms can set `[package] license` 
 such as `MIT AND ODbL-1.0` (the default is `MIT`). Keep the MIT code licence in `LICENSE`, put each other
 licence text in `LICENSES/<SPDX ID>.txt`, and name those IDs in `NOTICE`. Run `scripts/kit readme` to
 refresh the badge and licence line.
+
+For a Rust application port, use `kit new <name> --lang rust --kind app-port --upstream
+github.com/owner/repo@tag`. In `[app]`, set `bin` to the crate that provides the same-named
+executable. The `binaries` and `image` channels default to true. The default `targets` are
+`x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`. Use both or select one.
+crates.io publishing is always enabled.
 
 ## Skills
 

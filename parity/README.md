@@ -9,6 +9,12 @@ engine, step-by-step scenarios for a captcha.
 `oss-check` validates `parity.toml`; `kit parity` runs the contract; the `php-parity` skill teaches the
 workflow.
 
+For a GitHub upstream, set `[upstream] package` to `github.com/owner/repo`, `version` to
+the tag, `commit` to the full commit SHA and `url` to the repository's HTTPS URL.
+`oss-check --network` checks the tag and peels annotated tags if needed. The regeneration
+command receives the pinned repository and commit as `KIT_UPSTREAM_REPOSITORY` and
+`KIT_UPSTREAM_COMMIT`. Run the oracle against the commit, not the tag.
+
 ## 1. The pinned environment
 
 The **normative** PHP environment is a container image pinned by digest, named in `parity.toml`:

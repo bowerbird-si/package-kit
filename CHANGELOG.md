@@ -5,6 +5,15 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Implemented application ports (`kind = "app-port"`), published to crates.io and as attested
+  release binaries and a multi-platform OCI image. Verify builds and smoke-tests the application.
+  Finalize and recovery use the original receipt-bound bytes.
+- App releases use the existing `actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6` (v4.2.2)
+  pin for binary and image attestations. No new action pins are required. The kit pins the ORAS 1.4.0
+  download by SHA-256 and the BuildKit, Ubuntu and QEMU images by digest.
+
 ## [0.2.9] - 2026-12-06
 
 ### Added

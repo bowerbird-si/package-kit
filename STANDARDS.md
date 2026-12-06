@@ -4,10 +4,10 @@ The rules every `bowerbird-si` package follows: Laravel for Rust and Laravel for
 PHP packages and original packages alike. They are written for anyone who contributes, people and
 agents.
 
-Rules marked **(ports only)** apply to packages that port a PHP package. A package's kind is set once,
-when it is generated (`kind = "port"` or `"original"` in `kit.toml`), and changing it is reviewed like
-a breaking change. Ports have a `parity.toml`; original packages have a `design/` folder with a spec and
-a decision log instead.
+Rules marked **(ports only)** apply to PHP library and application ports. Set the kind when generating
+the package. Use `kind = "port"` for a library port, `"app-port"` for a Rust application port, and
+`"original"` for an original package. Review a change of kind as a breaking change. Ports have
+`parity.toml`. Original packages have a spec and decision log in `design/`.
 
 `oss-check` (part of the kit) enforces what a machine can check, and each rule it enforces says so. The
 rest is checked in review.

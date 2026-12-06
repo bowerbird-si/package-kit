@@ -2,9 +2,7 @@
 
 Date: 2026-12-06
 
-Status: decided; not implemented yet. Until it is, an application uses `kind = "original"`, and its
-maintainers apply the port rules below by hand: `parity.toml`, `NOTICE`, the licence rules in
-`STANDARDS.md` section 2 and upstream tracking.
+Status: decided.
 
 ## Context
 
