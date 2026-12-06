@@ -51,6 +51,11 @@ def migrate_kit_toml(root: Path) -> list[str]:
 KIT_LINK_RE = re.compile(r"(https://github\.com/bowerbird-si/package-kit/blob/)[0-9a-f]{40}/")
 
 
+def _markdown_files(root: Path) -> list[Path]:
+    candidates = {*root.glob("*.md"), *root.glob("docs/*.md"), *root.glob(".github/**/*.md")}
+    return sorted(path for path in candidates if not path.is_symlink() and path.is_file())
+
+
 def repin_links(root: Path, commit: str) -> list[str]:
     """Point every SHA-pinned link to the kit (STANDARDS.md, CONTRIBUTING.md, …) at the new kit commit.
 
@@ -58,10 +63,7 @@ def repin_links(root: Path, commit: str) -> list[str]:
     whole by skills.vendor.
     """
     changed = []
-    candidates = [*root.glob("*.md"), *root.glob("docs/*.md"), *root.glob(".github/**/*.md")]
-    for path in sorted(set(candidates)):
-        if path.is_symlink() or not path.is_file():
-            continue
+    for path in _markdown_files(root):
         text = path.read_text()
         new = KIT_LINK_RE.sub(lambda m: f"{m.group(1)}{commit}/", text)
         if new != text:
@@ -88,6 +90,26 @@ def _attribution_off(root: Path) -> None:
 
 def _exists(path: Path) -> bool:
     return path.exists() or path.is_symlink()
+
+
+def _check_destination(root: Path, rel: str | Path) -> None:
+    """Reject symlinks in any part of a managed path, including dangling links."""
+    relative = Path(rel)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise KitError(f"unsafe upgrade destination {rel}: must stay inside the package")
+    path = root
+    for part in relative.parts:
+        path /= part
+        if path.is_symlink():
+            raise KitError(f"unsafe upgrade destination {rel}: {path.relative_to(root)} is a symlink")
+
+
+def _check_vendored_skill(root: Path, name: str) -> None:
+    source = skills.SKILLS / name
+    destination = Path(".agents/skills") / name
+    _check_destination(root, destination)
+    for path in source.rglob("*"):
+        _check_destination(root, destination / path.relative_to(source))
 
 
 def _write_template(root: Path, rel: str, ctx: dict, layer: str = "common") -> None:
@@ -141,6 +163,7 @@ def _print_changelog(old: str, new_version: str) -> None:
 
 
 def _upgrade(root: Path) -> int:
+    _check_destination(root, "kit.toml")
     cfg = config.load(root)
     commit, version = kit_commit(), kit_version()
     if not commit:
@@ -150,6 +173,13 @@ def _upgrade(root: Path) -> int:
                  ":(exclude,glob)**/__pycache__/**"], KIT_ROOT)
     if dirty and os.environ.get("KIT_ALLOW_DIRTY") != "1":
         raise KitError("the kit checkout has uncommitted changes; use a clean checkout or set KIT_ALLOW_DIRTY=1")
+
+    destinations = [WORKFLOW, oss_check.RELEASE_WORKFLOW, "scripts/kit", "CLAUDE.md", ".claude/settings.json",
+                    f".agents/skills/{skills.INDEX}", *UPGRADE_ADDS]
+    if cfg.app:
+        destinations.append("Dockerfile")
+    for rel in destinations:
+        _check_destination(root, rel)
 
     workflow = root / WORKFLOW
     if not workflow.is_file():
@@ -161,16 +191,22 @@ def _upgrade(root: Path) -> int:
     release_wrapper = oss_check.rendered_release(cfg.language, commit, version,
                                                   app_port=bool(cfg.app), app_image=bool(cfg.app and cfg.app.image))
     link = root / SKILLS_LINK
-    if link.exists() and not link.is_symlink():
-        raise KitError(f"move {SKILLS_LINK} before upgrading so the kit can install its symlink")
+    # This one managed path is intentionally a symlink. Never write through it.
+    if _exists(link) and not (link.is_symlink() and os.readlink(link) == SKILLS_TARGET):
+        raise KitError(f"move {SKILLS_LINK} before upgrading so the kit can install its symlink to {SKILLS_TARGET}")
 
-    removed = sorted(_old_skills(cfg.kit_commit) - set(skills.kit_skills()))
+    current_skills = skills.kit_skills()
+    removed = sorted(_old_skills(cfg.kit_commit) - set(current_skills))
+    for name in current_skills:
+        _check_vendored_skill(root, name)
+    for name in removed:
+        _check_destination(root, Path(".agents/skills") / name)
+    for path in _markdown_files(root):
+        _check_destination(root, path.relative_to(root))
     # Refuse an unsafe README or broken install markers before changing the kit pin or other files.
     added_install = cfg.app and readme.add_app_install(root, cfg)
     config.set_pin(cfg.path, version, commit)
     workflow.write_text(wrapper)
-    if release.is_symlink():
-        release.unlink()
     release.write_text(release_wrapper)
     skills.vendor(root, remove=removed)
     _write_template(root, "scripts/kit", {})
@@ -287,6 +323,12 @@ def _adopt(root: Path, args) -> int:
                    upstream_url="https://packagist.org/packages/vendor/package",
                    upstream_license_text="Copy the upstream LICENSE text here, unchanged.", translate=False, independent=False, licence_pending=True)
         files.append(("parity.toml", "port"))
+
+    for rel, _ in files:
+        if not _exists(root / rel):
+            _check_destination(root, rel)
+    _check_destination(root, ".agents/skills")
+    _check_destination(root, ".claude/settings.json")
 
     skipped = []
     for rel, layer in files:

@@ -38,6 +38,39 @@ sys.exit(not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not 
 ' "$1" || fail "unsafe cache directory $1 (must be owned by you, not symlinked or writable by others)"
 }
 
+private_run_base() {
+  # Validate top-down before creating or trusting each child. A root-owned sticky
+  # ancestor (such as /tmp) also protects the next checked entry from replacement.
+  python3 -I -c '
+import os, stat, sys
+from pathlib import Path
+
+base = Path(sys.argv[1]) / "bowerbird-kit" / "runs"
+if not base.is_absolute() or ".." in base.parts:
+    sys.exit(f"scripts/kit: unsafe upgrade cache directory {base} (expected an absolute path without ..)")
+base = Path("/", *base.parts[1:])
+
+uid = os.geteuid()
+os.umask(0o077)
+for path in (*reversed(base.parents), base):
+    private = path == base or path == base.parent
+    try:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            path.mkdir(mode=0o700, exist_ok=True)
+            info = path.lstat()
+    except OSError as error:
+        sys.exit(f"scripts/kit: cannot prepare upgrade cache directory {path}: {error.strerror}")
+    sticky = not private and info.st_uid == 0 and info.st_mode & stat.S_ISVTX
+    owners = (uid,) if private else (uid, 0)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in owners
+            or (info.st_mode & 0o022 and not sticky) or (path == base and info.st_mode & 0o077)):
+        sys.exit(f"scripts/kit: unsafe upgrade cache directory {path} (check owner, permissions and symlinks)")
+print(base)
+' "${XDG_CACHE_HOME:-$HOME/.cache}"
+}
+
 check_entrypoint() {
   [ ! -L "$1/bin" ] && [ ! -L "$1/bin/kit" ] && [ -f "$1/bin/kit" ] &&
     [ ! -L "$1/kit" ] && [ -d "$1/kit" ] || fail "missing or symlinked kit entry point in $1"
@@ -70,10 +103,10 @@ if [ "${1:-}" = upgrade ] && [ "${2:-}" = --to ]; then
   # A verified HEAD does not authenticate cached working-tree files. Always upgrade
   # with a fresh checkout, even if the resolved commit is already cached.
   old_commit=$(read_pin)
-  temp_base=$(cd -P "${TMPDIR:-/tmp}" && pwd -P)
-  tmp=$(mktemp -d "$temp_base/bowerbird-kit.XXXXXXXX")
+  temp_base=$(private_run_base)
+  tmp=$(umask 077; mktemp -d "$temp_base/bowerbird-kit.XXXXXXXX")
   trap 'rm -rf "$tmp"' EXIT
-  chmod 700 "$tmp"
+  trap 'exit 1' HUP INT TERM
   kit_git init -q --template=
   fetch_kit "${ref:-$commit}"
   resolved=$(kit_git rev-parse --verify 'FETCH_HEAD^{commit}') || fail "${ref:-$commit} is not a kit commit"

@@ -3,6 +3,7 @@ import contextlib
 import io
 import os
 import shutil
+import stat
 import subprocess
 from argparse import Namespace
 from unittest.mock import patch
@@ -29,6 +30,7 @@ class UpgradeTests(GeneratedTestCase):
         block = self.scratch / "block-network"
         tmp = self.scratch / "tmp"
         tmp.mkdir()
+        tmp.chmod(0o770)
         shim = commands / "git"
         shim.write_text(f"""#!/usr/bin/env python3
 import os, stat, subprocess, sys
@@ -45,6 +47,9 @@ if "fetch" in args:
     assert directory == directory.resolve()
     assert directory.stat().st_uid == os.getuid()
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    if directory.name.startswith("bowerbird-kit."):
+        assert directory.parent == Path({str(self.scratch / "cache/bowerbird-kit/runs")!r})
+        assert stat.S_IMODE(directory.parent.stat().st_mode) == 0o700
     url = args[-2]
     assert url == {KIT_URL!r}
     effective = subprocess.check_output([git, "-C", str(directory), "ls-remote", "--get-url", url], text=True)
@@ -63,9 +68,53 @@ os.execv(git, [git, *args])
             result = subprocess.run([str(root / "scripts/kit"), *args], cwd=root,
                                     env=dict(env, **overrides), capture_output=True, text=True)
             self.assertEqual(list(tmp.iterdir()), [], "temporary checkout was not removed")
+            runs = self.scratch / "cache/bowerbird-kit/runs"
+            if not runs.is_symlink() and runs.is_dir() and runs.stat().st_uid == os.geteuid():
+                self.assertEqual(list(runs.iterdir()), [], "private checkout was not removed")
             return result
 
         return run, remote, block
+
+    def test_wrapper_refuses_unsafe_run_base(self):
+        root = self.generate()
+        run, _, block = self.fixture_runner(self.kit_source(), root)
+        block.touch()
+        base = self.scratch / "cache/bowerbird-kit/runs"
+        base.mkdir(mode=0o700, parents=True)
+        for path in (base, base.parent, base.parent.parent):
+            with self.subTest(path=path):
+                mode = stat.S_IMODE(path.stat().st_mode)
+                path.chmod(0o770)
+                try:
+                    self.assert_unsafe_run_base(root, run, path)
+                finally:
+                    path.chmod(mode)
+        base.rmdir()
+        target = self.scratch / "other-runs"
+        target.mkdir(mode=0o700)
+        base.symlink_to(target, target_is_directory=True)
+        self.assert_unsafe_run_base(root, run, base)
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_wrapper_refuses_foreign_owned_run_base(self):
+        root = self.generate()
+        run, _, block = self.fixture_runner(self.kit_source(), root)
+        block.touch()
+        base = self.scratch / "cache/bowerbird-kit/runs"
+        base.mkdir(mode=0o700, parents=True)
+        try:
+            os.chown(base, 65534 if os.getuid() != 65534 else 0, -1)
+        except PermissionError:
+            self.skipTest("cannot change the fixture directory owner without chown privileges")
+        self.assert_unsafe_run_base(root, run, base)
+
+    def assert_unsafe_run_base(self, root, run, path):
+        pin = (root / "kit.toml").read_bytes()
+        result = run("upgrade", "--to", "kit-v1.2.3")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"unsafe upgrade cache directory {path}", result.stderr)
+        self.assertNotIn("fixture blocked fetch", result.stderr)
+        self.assertEqual((root / "kit.toml").read_bytes(), pin)
 
     def test_wrapper_upgrades_from_official_tag_or_sha(self):
         root = self.generate()
@@ -267,6 +316,45 @@ class AppUpgradeTests(PackageTestCase):
                 else:
                     self.assertEqual(target.read_bytes(), original)
                 self.assertEqual(readme.readlink(), target)
+
+    def test_upgrade_refuses_symlinked_destinations_before_writing(self):
+        root, _ = self.app_package()
+        pin = root / "kit.toml"
+        config.set_pin(pin, "0.0.1", "a" * 40)
+        original_pin = pin.read_bytes()
+        vendored = f".agents/skills/{skills.kit_skills()[0]}/SKILL.md"
+        put(root, "docs/pinned.md", f"https://github.com/bowerbird-si/package-kit/blob/{'a' * 40}/STANDARDS.md\n")
+        paths = ("kit.toml", "CLAUDE.md", "scripts/kit", upgrade.WORKFLOW, oss_check.RELEASE_WORKFLOW,
+                 ".claude/settings.json", f".agents/skills/{skills.INDEX}", vendored, "Dockerfile",
+                 *upgrade.UPGRADE_ADDS, "scripts", "docs", ".agents/skills")
+        for rel in paths:
+            with self.subTest(path=rel):
+                path = root / rel
+                outside = self.scratch / "outside"
+                existed = path.exists()
+                if existed:
+                    path.rename(outside)
+                else:
+                    outside.write_text("unchanged\n")
+                path.symlink_to(outside, target_is_directory=outside.is_dir())
+                original_target = outside.read_bytes() if outside.is_file() else None
+                try:
+                    commit(root)
+                    with patch.dict(os.environ, KIT_ALLOW_DIRTY="1"):
+                        code, _, error = self.cli("--root", str(root), "upgrade")
+                    self.assertNotEqual(code, 0)
+                    self.assertIn("unsafe upgrade destination", error)
+                    self.assertIn(f"{rel} is a symlink", error)
+                    self.assertEqual(git(["status", "--porcelain"], root), "")
+                    self.assertEqual(pin.read_bytes(), original_pin)
+                    if original_target is not None:
+                        self.assertEqual(outside.read_bytes(), original_target)
+                finally:
+                    path.unlink()
+                    if existed:
+                        outside.rename(path)
+                    else:
+                        outside.unlink()
 
     def test_upgrade_reports_incomplete_app_install_markers_without_changes(self):
         root, _ = self.app_package()
