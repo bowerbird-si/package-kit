@@ -6,6 +6,7 @@ import subprocess
 from argparse import Namespace
 from unittest.mock import patch
 
+from helpers import PackageTestCase, commit, put, replace
 from kit import config, oss_check, skills, upgrade
 from kit.util import KIT_ROOT, KIT_URL, KitError, git
 from test_ci import GeneratedTestCase
@@ -134,6 +135,43 @@ class UpgradeTests(GeneratedTestCase):
         self.assertTrue((root / "parity.toml").is_file())
         self.assertTrue((root / oss_check.RELEASE_WORKFLOW).is_file())
         self.assertTrue((root / ".claude/skills").is_symlink())
+
+
+class AppUpgradeTests(PackageTestCase):
+    def test_upgrading_a_port_adds_install_section_and_dockerfile(self):
+        root, cfg = self.package()
+        replace(root, "kit.toml", 'kind = "port"', 'kind = "app-port"')
+        with cfg.path.open("a") as out:
+            out.write(f'\n[app]\nbin = "{cfg.name}"\n')
+        put(root, f"crates/{cfg.name}/src/main.rs", "//! App entry point.\nfn main() {}\n")
+        put(root, "Cargo.lock", f'version = 4\n\n[[package]]\nname = "{cfg.name}"\nversion = "0.1.0"\n')
+        commit(root)
+
+        with patch.dict(os.environ, KIT_ALLOW_DIRTY="1"):
+            code, out, error = self.cli("--root", str(root), "upgrade")
+        self.assertEqual(code, 0, error)
+        self.assertIn("Added: README.md install section, Dockerfile", out)
+        readme = (root / "README.md").read_text()
+        dockerfile = root / "Dockerfile"
+        self.assertIn(f'ENTRYPOINT ["/opt/app/{cfg.name}"]', dockerfile.read_text())
+        self.assertIn(f"<!-- kit:install -->\n- Install from crates.io with `cargo install --locked {cfg.name}`.", readme)
+        self.assertIn("<!-- /kit:install -->\n\n## Quick start", readme)
+        self.assertLess(readme.index("**Status:**"), readme.index("## Install"))
+        commit(root, "chore: upgrade app port")
+        cfg = config.load(root)
+        report = oss_check.Report()
+        for check in (oss_check.check_app, oss_check.check_generated, oss_check.check_workflows):
+            check(root, cfg, report)
+        self.assertEqual(report.errors, [], "\n".join(map(str, report.findings)))
+
+        custom = dockerfile.read_text() + "# Package-specific image setup.\n"
+        dockerfile.write_text(custom)
+        with patch.dict(os.environ, KIT_ALLOW_DIRTY="1"):
+            code, out, error = self.cli("--root", str(root), "upgrade")
+        self.assertEqual(code, 0, error)
+        self.assertNotIn("Added:", out)
+        self.assertEqual(dockerfile.read_text(), custom)
+        self.assertEqual((root / "README.md").read_text(), readme)
 
 
 class DetectTests(unittest.TestCase):

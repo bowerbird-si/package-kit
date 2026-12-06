@@ -10,7 +10,7 @@ import tomllib
 from argparse import Namespace
 from pathlib import Path
 
-from . import config, new, oss_check, skills
+from . import config, new, oss_check, readme, skills
 from .util import KIT_ROOT, KitError, git, kit_commit, kit_version
 
 WORKFLOW = ".github/workflows/ci.yml"
@@ -185,6 +185,12 @@ def _upgrade(root: Path) -> int:
         if not _exists(root / rel):
             _write_template(root, rel, {})
             added.append(rel)
+    if cfg.app:
+        if readme.add_app_install(root, cfg):
+            added.append("README.md install section")
+        if not _exists(root / "Dockerfile"):
+            _write_template(root, "Dockerfile", {"app_bin": cfg.app.bin}, "app-port")
+            added.append("Dockerfile")
     if added:
         print("Added: " + ", ".join(added))
     print(f"Updated the kit from v{cfg.kit_version} to v{version} ({commit[:12]}).")

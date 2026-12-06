@@ -261,6 +261,31 @@ def install(root: Path, cfg: KitToml) -> str:
     return "\n".join(lines)
 
 
+def add_app_install(root: Path, cfg: KitToml) -> bool:
+    """Insert the app install block without replacing the existing README or its examples."""
+    from .oss_check import _strip_code
+
+    path = root / "README.md"
+    if not path.is_file():
+        return False
+    text = path.read_text()
+    if "<!-- kit:install -->" in text or "<!-- /kit:install -->" in text:
+        return False
+    lines = text.splitlines(keepends=True)
+    headings = [(i, line) for i, line in enumerate(_strip_code(text).splitlines()) if line.startswith("## ")]
+    block = f"<!-- kit:install -->\n{install(root, cfg)}\n<!-- /kit:install -->"
+    existing = next((i + 1 for i, line in headings if line.rstrip() == "## Install"), None)
+    if existing is None:
+        index = headings[0][0] if headings else len(lines)
+        block = "## Install\n\n" + block
+    else:
+        index = existing
+    before = "".join(lines[:index]).rstrip("\n")
+    after = "".join(lines[index:]).lstrip("\n")
+    path.write_text((before + "\n\n" if before else "") + block + ("\n\n" + after if after else "\n"))
+    return True
+
+
 def generate(root: Path, cfg: KitToml) -> dict[str, str]:
     out = {"badges": badges(root, cfg), "counts": counts(root, cfg), "compatibility": compatibility(root, cfg)}
     if cfg.language == "go":

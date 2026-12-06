@@ -14,6 +14,10 @@ All notable changes to the package kit. The format follows
 - `STANDARDS.md` section 1 names Blade companion packages (`oxblade-<thing>`) and application ports
   (`ox<name>`). `kit new` accepts an `oxblade-<thing>` name for a Laravel package without `--no-laravel`.
 
+### Fixed
+
+- Upgrading a port after changing its kind to `app-port` adds the missing README install section and starter Dockerfile.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added
