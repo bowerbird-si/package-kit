@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -18,7 +19,7 @@ import zipfile
 from pathlib import Path
 from urllib.parse import quote
 
-from . import ci, config, crate_upload, go_proxy, oss_check, release, release_setup, release_target
+from . import app_release, ci, config, crate_upload, go_proxy, oss_check, release, release_setup, release_target
 from .util import KIT_ROOT, KitError, git, kit_commit, kit_version, run
 
 
@@ -67,6 +68,8 @@ def crates(root, version=None, crate_name=None):
             if version is not None and oss_check._field(manifest, top, "version") != version:
                 raise KitError(f"Cargo manifest for {name} must declare version {version}")
             names.append(name)
+    if excluded and (root / "kit.toml").is_file() and config.load(root).app:
+        raise KitError("every app-port crate must publish to crates.io")
     if not names:
         raise KitError("there are no publishable workspace crates")
     return sorted(names), sorted(excluded)
@@ -302,6 +305,7 @@ def verify(root, version, directory, crate_name=None):
     else:
         _go_consumer(tags, version, local=True)
         artifacts = []
+    app = app_release.build(root, cfg, directory, version, artifacts) if cfg.app else None
     if git(["rev-parse", "HEAD"], root) != head or git(["status", "--porcelain", "--untracked-files=all"], root):
         raise KitError("release verification changed the package checkout")
     if set(directory.iterdir()) != set(artifacts):
@@ -315,6 +319,7 @@ def verify(root, version, directory, crate_name=None):
             "run_id": os.environ.get("GITHUB_RUN_ID", ""),
             "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
             "crates": checksums,
+            **({"app": app} if app else {}),
         }, sort_keys=True) + "\n")
         digest = _sha(manifest)
         bundle = _bundle(directory, repo, head, version, digest, os.environ.get("GITHUB_RUN_ID", ""),
@@ -323,6 +328,8 @@ def verify(root, version, directory, crate_name=None):
     else:
         digest = _module_digest(tags)
     _output(commit=head, digest=digest, attempt=os.environ.get("GITHUB_RUN_ATTEMPT", ""))
+    if app:
+        _output(binaries=str(bool(app["archives"])).lower(), image=str(bool(app["image"])).lower())
     print(f"Verified v{version} at {head}.")
     if artifacts:
         print(f"Release artifacts: {directory}")
@@ -358,6 +365,8 @@ def _bundle(directory, repo, head, version, digest, run_id, run_attempt, *, appr
     if not isinstance(manifest, dict) or tuple(manifest.get(key) for key in (
             "repo", "commit", "version", "run_id", "run_attempt")) != (repo, head, version, run_id, run_attempt):
         raise KitError("verified manifest belongs to a different release run attempt")
+    if "app" in manifest:
+        app_release.validate(manifest["app"], repo, version)
     checksums = manifest.get("crates")
     if not isinstance(checksums, dict) or not checksums or any(
             not crate_upload.NAME.fullmatch(name) or not isinstance(checksum, str)
@@ -374,9 +383,10 @@ def _bundle(directory, repo, head, version, digest, run_id, run_attempt, *, appr
     return [crate_upload.Archive.load(directory, name, version, checksum) for name, checksum in checksums.items()]
 
 
-def _receipt(repo, head, version, run_id, attempt, artifact, digest, *, crates=None, modules=None):
+def _receipt(repo, head, version, run_id, attempt, artifact, digest, *, crates=None, modules=None, app_artifacts=None):
     return {"repo": repo, "commit": head, "version": version, "run_id": run_id, "run_attempt": attempt,
-            "artifact_id": artifact, "digest": digest, "crates": crates, "modules": modules}
+            "artifact_id": artifact, "digest": digest, "crates": crates, "modules": modules,
+            **({"app_artifacts": app_artifacts} if app_artifacts is not None else {})}
 
 
 def _validate_rust_receipt(receipt, repo, head, version, run_id, attempt, artifact, digest):
@@ -387,10 +397,69 @@ def _validate_rust_receipt(receipt, repo, head, version, run_id, attempt, artifa
             not all(isinstance(name, str) and crate_upload.NAME.fullmatch(name) for name in names) or
             names != sorted(set(names))):
         raise KitError("invalid crate names in tag receipt")
+    app_artifacts = receipt.get("app_artifacts")
+    if "app_artifacts" in receipt:
+        _validate_app_artifacts(app_artifacts)
     if (not ID.fullmatch(artifact) or not crate_upload.SHA256.fullmatch(digest) or receipt !=
-            _receipt(repo, head, version, run_id, attempt, artifact, digest, crates=names)):
+            _receipt(repo, head, version, run_id, attempt, artifact, digest, crates=names, app_artifacts=app_artifacts)):
         raise KitError("tag receipt differs from the verified release bundle")
     return names
+
+
+def _validate_app_artifacts(artifacts):
+    if not isinstance(artifacts, dict) or set(artifacts) - {"binaries", "image"}:
+        raise KitError("invalid application artifacts in tag receipt")
+    for record in artifacts.values():
+        if (not isinstance(record, dict) or record.keys() != {"artifact_id", "zip_digest"}
+                or not isinstance(record["artifact_id"], str) or not ID.fullmatch(record["artifact_id"])
+                or not isinstance(record["zip_digest"], str) or not crate_upload.SHA256.fullmatch(record["zip_digest"])):
+            raise KitError("invalid application artifact ID or SHA-256 in tag receipt")
+
+
+def _verified_app(directory, cfg, repo, version):
+    app = json.loads(_read_release_json(directory / MANIFEST, "verified manifest")).get("app")
+    if bool(app is not None) != bool(cfg.app):
+        raise KitError("verified manifest and kit.toml differ on the application kind")
+    return app_release.validate(app, repo, version, cfg) if cfg.app else None
+
+
+def _app_artifact_name(channel, attempt, digest):
+    return f"release-{channel}-{attempt}-{digest}"
+
+
+def _match_app_artifacts(receipt, app):
+    records = receipt.get("app_artifacts")
+    if (app is None) != (records is None) or (records is not None and set(records) != set(app_release.channels(app))):
+        raise KitError("application artifacts in the receipt differ from the verified channels")
+    return records or {}
+
+
+def _download_app(api, receipt, app, directory, *, original=None):
+    records = _match_app_artifacts(receipt, app)
+    for channel, record in records.items():
+        artifact, digest = record["artifact_id"], record["zip_digest"]
+        if original is not None:
+            _run_artifact_digest(original, _app_artifact_name(channel, receipt["run_attempt"], receipt["digest"]),
+                                 artifact, receipt["run_id"], receipt["commit"], expected=digest)
+        if channel == "binaries":
+            files = dict.fromkeys(app["archives"], app_release.ARCHIVE_LIMIT)
+            limit = app_release.ARCHIVES_LIMIT
+        else:
+            files, limit = {app_release.LAYOUT: app_release.IMAGE_LIMIT}, app_release.IMAGE_LIMIT
+        _artifact_files(api, artifact, digest, files, app_release.artifact_dir(directory, channel),
+                        limit + 1024**2, expanded_limit=limit)
+
+
+def _app_assets(app, directory, *, extract=False):
+    archives = app_release.check_archives(app_release.artifact_dir(directory, "binaries"), app["archives"]) if app["archives"] else []
+    index = None
+    if image := app["image"]:
+        image_dir = app_release.artifact_dir(directory, "image")
+        layout = image_dir / "layout"
+        if extract:
+            app_release.unpack_layout(image_dir / app_release.LAYOUT, layout)
+        index = app_release.check_layout(layout, app["targets"], image["digest"])
+    return archives, index
 
 
 def _receipt_binding():
@@ -440,7 +509,7 @@ def _find_github_release(api, tag):
     return next((row for row in api.pages("releases") if row["tag_name"] == tag), None)
 
 
-def _release_assets(api, tag, record, notes, artifacts):
+def _release_assets(api, tag, record, notes, artifacts, *, allow_missing=False):
     if record.get("tag_name") != tag:
         raise KitError(f"GitHub release {tag} has a different tag; review it before resuming")
     if record.get("prerelease") is not False:
@@ -456,7 +525,7 @@ def _release_assets(api, tag, record, notes, artifacts):
         if asset.get("digest") != expected[name] or asset["state"] != "uploaded":
             raise KitError(f"GitHub release {tag} has an incomplete or different asset {name}")
         assets.add(name)
-    if assets != expected.keys() and not record["draft"]:
+    if assets != expected.keys() and not record["draft"] and not allow_missing:
         raise KitError(f"published GitHub release {tag} is missing expected assets")
     return assets
 
@@ -531,48 +600,90 @@ def _matches_release_provenance(result, root, tag, receipt, binding):
         return False
 
 
+def _matching_attestation(api, root, tag, path, receipt, binding, *, subject=None, bundles=None):
+    digest = f"sha256:{_sha(path)}"
+    with tempfile.TemporaryDirectory() as temp:
+        bundle_file = Path(temp) / "bundles.jsonl"
+        if bundles is None:
+            bundles = (record.get("bundle") for record in
+                       api.pages(f"attestations/{digest}", "attestations", allow_missing_first_page=True))
+        with bundle_file.open("w") as out:
+            for bundle in bundles:
+                if isinstance(bundle, dict) and bundle:
+                    print(json.dumps(bundle), file=out)
+        failures = []
+        if bundle_file.stat().st_size:
+            for predicate_type, commit in ((SLSA_PROVENANCE, receipt["commit"]), (RECOVERY_PROVENANCE, None)):
+                try:
+                    verified = _verified_provenance(api, path, bundle_file, predicate_type, commit=commit)
+                except KitError as error:
+                    failures.append(str(error))
+                    continue
+                for result in verified:
+                    if not _matches_release_provenance(result, root, tag, receipt, binding):
+                        continue
+                    if subject is None or any(
+                            item.get("name") == subject and item.get("digest", {}).get("sha256") == digest[7:]
+                            for item in result["verificationResult"]["statement"].get("subject", [])):
+                        return True
+        if failures:
+            detail = "; ".join(dict.fromkeys(failures))
+            raise KitError(f"could not verify release provenance for {path.name} ({digest}): {detail}")
+        return False
+
+
 def _require_attestations(api, root, tag, artifacts, receipt, binding):
     for path in artifacts:
-        digest = f"sha256:{_sha(path)}"
-        with tempfile.TemporaryDirectory() as temp:
-            bundle_file = Path(temp) / "bundles.jsonl"
-            with bundle_file.open("w") as out:
-                for record in api.pages(f"attestations/{digest}", "attestations", allow_missing_first_page=True):
-                    bundle = record.get("bundle")
-                    if isinstance(bundle, dict) and bundle:
-                        print(json.dumps(bundle), file=out)
-            failures = []
-            matched = False
-            if bundle_file.stat().st_size:
-                for predicate_type, commit in ((SLSA_PROVENANCE, receipt["commit"]), (RECOVERY_PROVENANCE, None)):
-                    try:
-                        verified = _verified_provenance(api, path, bundle_file, predicate_type, commit=commit)
-                    except KitError as error:
-                        failures.append(str(error))
-                        continue
-                    if any(_matches_release_provenance(result, root, tag, receipt, binding) for result in verified):
-                        matched = True
-                        break
-            if matched:
-                continue
-            if failures:
-                detail = "; ".join(dict.fromkeys(failures))
-                raise KitError(f"could not verify release provenance for {path.name} ({digest}): {detail}")
+        if not _matching_attestation(api, root, tag, path, receipt, binding):
             raise KitError(f"published GitHub release {tag} is missing a matching attestation for {path.name} "
-                           f"({digest}); review it before recovering")
+                           f"(sha256:{_sha(path)}); review it before recovering")
 
 
-def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=None, receipt=None):
-    record = _check_recovery_release(api, tag) if binding else _find_github_release(api, tag)
+def _app_recovery_needed(api, root, tag, record, notes, assets, index, app, receipt, binding):
+    image = app["image"]
+    # Check for tag conflicts even if the GitHub release itself is missing.
+    present = app_release.image_present(api, image, receipt["version"]) if image else True
+    if not record:
+        return True
+    existing = _release_assets(api, tag, record, notes, assets, allow_missing=True)
+    if existing != {path.name for path in assets}:
+        if record.get("immutable") and not record["draft"]:
+            raise KitError(f"immutable GitHub release {tag} is missing assets")
+        return True
+    if record["draft"] or not present:
+        return True
+    for path in assets:
+        subject = path.name if path.name in app["archives"] else None
+        if not _matching_attestation(api, root, tag, path, receipt, binding, subject=subject):
+            return True
+    return bool(image and not _matching_attestation(api, root, tag, index, receipt, binding,
+                                                    subject=image["name"], bundles=app_release.image_bundles(api, image)))
+
+
+def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=None, receipt=None, app=False):
+    record = _check_recovery_release(api, tag) if binding and not app else _find_github_release(api, tag)
     if not record:
         record = api("releases", method="POST", body={
             "tag_name": tag, "name": tag, "body": notes, "draft": True, "prerelease": False,
         })
-    existing = _release_assets(api, tag, record, notes, artifacts)
-    if record["draft"]:
+    existing = _release_assets(api, tag, record, notes, artifacts, allow_missing=app)
+    if record["draft"] or app and existing != {path.name for path in artifacts}:
+        if not record["draft"]:
+            if record.get("immutable"):
+                raise KitError(f"immutable GitHub release {tag} is missing assets")
+            _require_current_main(api, dispatch or head)
+            if binding:
+                _tag_receipt(tag, _require_tag(api, tag, head), binding)
         for path in artifacts:
             if path.name not in existing:
                 api.upload_release_asset(record["id"], path)
+        if not record["draft"]:
+            current = api(f"releases/{record['id']}")
+            if not current or current.get("draft") is not False:
+                raise KitError(f"published GitHub release {tag} changed while uploading assets")
+            _release_assets(api, tag, current, notes, artifacts)
+            print(f"GitHub release: https://github.com/{api.repo}/releases/tag/{tag}")
+            return
         _require_current_main(api, dispatch or head)
         annotated = _require_tag(api, tag, head)
         if binding:
@@ -587,7 +698,7 @@ def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=
         if _release_assets(api, tag, draft, notes, artifacts) != {path.name for path in artifacts}:
             raise KitError(f"GitHub release {tag} is missing expected assets")
         api(endpoint, method="PATCH", body={"draft": False, "prerelease": False})
-    elif binding:
+    elif binding and not app:
         _require_attestations(api, api.root, tag, artifacts, receipt, binding)
     print(f"GitHub release: https://github.com/{api.repo}/releases/tag/{tag}")
 
@@ -687,17 +798,17 @@ def package_stage(root, args):
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT" if tagging else "TAG_ATTEMPT", "")
     if tagging and (not ID.fullmatch(attempt) or os.environ.get("VERIFY_ATTEMPT") != attempt):
         raise KitError("tagging requires verification from the same run attempt; re-run all jobs")
-    names = modules = artifact = None
+    names = modules = artifact = app = None
     tags = {tag: None} if cfg.language == "rust" else go_tags(root, args.target, repo)
     if args.stage == "tag":
         binding = _receipt_binding()
-        if crate_name:
+        if crate_name or cfg.app:
             with tempfile.TemporaryDirectory() as temp:
                 receipt = _download_receipt(api, binding, Path(temp))
             approved = _validate_rust_receipt(
                 receipt, repo, head, args.target, os.environ["GITHUB_RUN_ID"], attempt,
                 os.environ.get("VERIFIED_ARTIFACT", ""), os.environ.get("VERIFIED_DIGEST", ""))
-            if approved != [crate_name]:
+            if crate_name and approved != [crate_name]:
                 raise KitError("tag receipt names a different crate than --crate")
         missing = []
         for candidate in tags:
@@ -722,6 +833,16 @@ def package_stage(root, args):
             _download_verified_bundle(api, artifact, os.environ.get("VERIFIED_ZIP_DIGEST", ""),
                                       args.artifacts, names, args.target)
         archives = _workflow_bundle(args, repo, attempt, approved=names)
+        app = _verified_app(args.artifacts, cfg, repo, args.target)
+        if cfg.app and not recovering and not tagging:
+            binding = _receipt_binding()
+            _tag_receipt(tag, _require_tag(api, tag, head), binding)
+            receipt = _recovery_receipt(api, tag, head, args.target, binding)
+            if names != _validate_rust_receipt(receipt, repo, head, args.target, os.environ["GITHUB_RUN_ID"],
+                                               attempt, os.environ["VERIFIED_ARTIFACT"], args.digest):
+                raise KitError("tag receipt differs from the checked-out Cargo manifests")
+        if app and not tagging:
+            _match_app_artifacts(receipt, app)
     elif recovering:
         if _go_receipt_tags(receipt, repo, args.target) != {tag: path for tag, (path, _) in tags.items()}:
             raise KitError("tag receipt differs from the checked-out Go manifests")
@@ -730,8 +851,15 @@ def package_stage(root, args):
             raise KitError("verified modules differ from the checked-out Go manifests")
         modules = _module_paths(tags)
     if args.stage == "prepare-tag":
+        app_artifacts = None
+        if app:
+            app_artifacts = {channel: {
+                "artifact_id": os.environ.get(f"APP_{channel.upper()}_ARTIFACT", ""),
+                "zip_digest": os.environ.get(f"APP_{channel.upper()}_ZIP_DIGEST", ""),
+            } for channel in app_release.channels(app)}
+            _validate_app_artifacts(app_artifacts)
         record = _receipt(repo, head, args.target, os.environ["GITHUB_RUN_ID"], attempt, artifact, args.digest,
-                          crates=names, modules=modules)
+                          crates=names, modules=modules, app_artifacts=app_artifacts)
         args.receipt.write_text(json.dumps(record, sort_keys=True) + "\n")
         return
     for candidate in tags:
@@ -747,8 +875,32 @@ def package_stage(root, args):
             _output(digest=_sha(artifacts[0]))
         else:
             artifacts = _rust_artifacts(args.artifacts, names, args.target)
+        if app:
+            _require_published_crates(archives, recover=recovering)
+            _download_app(api, receipt, app, args.artifacts)
+            binaries, index = _app_assets(app, args.artifacts, extract=True)
+            artifacts += binaries
+            if recovering and not _app_recovery_needed(
+                    api, root, tag, _find_github_release(api, tag), notes, artifacts, index, app, receipt, binding):
+                _output(finalize="false")
+                print(f"All enabled channels for {tag} are already published and attested.")
+                return
+            if image := app["image"]:
+                image_dir = app_release.artifact_dir(args.artifacts, "image")
+                def guard():
+                    _require_current_main(api, dispatch or head)
+                    _tag_receipt(tag, _require_tag(api, tag, head), binding)
+
+                guard()
+                docker_config = Path.home() / ".docker"
+                app_release.push_image(api, image, args.target, image_dir / "layout", docker_config, guard)
+                _output(image_name=image["name"], image_digest=image["digest"], docker_config=docker_config)
+            if binaries:
+                checksums = args.artifacts.with_name(args.artifacts.name + ".binaries.sha256")
+                checksums.write_text("".join(f"{app['archives'][path.name]}  {path.name}\n" for path in binaries))
+                _output(binary_checksums=checksums)
         if recovering:
-            if record := _check_recovery_release(api, tag):
+            if not app and (record := _check_recovery_release(api, tag)):
                 _check_published_release(api, tag, record, notes, artifacts, receipt, binding)
                 return
             predicate = args.artifacts.with_name(args.artifacts.name + ".predicate.json")
@@ -763,12 +915,18 @@ def package_stage(root, args):
         if cfg.language == "rust":
             _require_published_crates(archives, recover=recovering)
             artifacts = _rust_artifacts(args.artifacts, names, args.target)
+            if app:
+                binaries, _ = _app_assets(app, args.artifacts)
+                artifacts += binaries
+                if app["image"] and not app_release.image_present(api, app["image"], args.target, writing=True):
+                    raise KitError("verified image is missing from GHCR")
         else:
             artifacts = [args.artifacts / f"source-{tag}.tar.gz"]
             if set(args.artifacts.iterdir()) != set(artifacts) or _sha(artifacts[0]) != args.digest:
                 raise KitError("source archive differs from the attested archive")
         _require_current_main(api, dispatch or head)
-        _github_release(api, tag, notes, artifacts, head, dispatch=dispatch, binding=binding, receipt=receipt)
+        _github_release(api, tag, notes, artifacts, head, dispatch=dispatch, binding=binding, receipt=receipt,
+                        **({"app": True} if app else {}))
 
 
 def _read_token(path):
@@ -856,7 +1014,7 @@ def _download_verified_bundle(api, artifact_id, digest, directory, names, versio
     _artifact_files(api, artifact_id, digest, {MANIFEST: MAX_RELEASE_JSON, **files}, directory, MAX_BUNDLE_ZIP)
 
 
-def _artifact_files(api, artifact_id, digest, files, directory, limit):
+def _artifact_files(api, artifact_id, digest, files, directory, limit, *, expanded_limit=None):
     if not ID.fullmatch(artifact_id) or not crate_upload.SHA256.fullmatch(digest):
         raise KitError("missing release artifact ID or SHA-256")
     with tempfile.TemporaryFile() as bundle:
@@ -875,13 +1033,14 @@ def _artifact_files(api, artifact_id, digest, files, directory, limit):
                 raise KitError("release artifact uses an unsupported ZIP compression method")
             if sum(entry.file_size for entry in entries if entry.filename.endswith(".crate")) > crate_upload.MAX_BUNDLE:
                 raise KitError("release artifact exceeds the aggregate compressed crate limit")
+            if expanded_limit is not None and sum(entry.file_size for entry in entries) > expanded_limit:
+                raise KitError("release artifact exceeds its aggregate extracted size limit")
             directory.mkdir(parents=True, exist_ok=True)
             for entry in entries:
-                with archive.open(entry) as file:
-                    data = file.read(entry.file_size + 1)
-                if len(data) != entry.file_size:
-                    raise KitError("release artifact entry differs from its declared size")
-                (directory / entry.filename).write_bytes(data)
+                with archive.open(entry) as file, (directory / entry.filename).open("wb") as target:
+                    shutil.copyfileobj(file, target, 64 * 1024)
+                    if target.tell() != entry.file_size:
+                        raise KitError("release artifact entry differs from its declared size")
 
 
 def _recovery_dispatch(root, *, commit=None):
@@ -1008,8 +1167,10 @@ def recover(root, version, crate_name=None):
     original = _original_artifacts(api, run_id, attempt, head, binding)
 
     with tempfile.TemporaryDirectory() as temp:
-        directory = Path(temp)
+        directory = Path(temp) / "release-artifacts"
+        directory.mkdir()
         zip_digest = ""
+        app = None
         if cfg.language == "rust":
             if not isinstance(artifact, str):
                 raise KitError("invalid verified bundle ID in tag receipt")
@@ -1021,6 +1182,15 @@ def recover(root, version, crate_name=None):
             archives = _bundle(directory, repo, head, version, digest, run_id, attempt, approved=names)
             _require_published_crates(archives, recover=True)
             assets = _rust_artifacts(directory, names, version)
+            manifest = json.loads(_read_release_json(directory / MANIFEST, "verified manifest"))
+            if "app" in manifest:
+                # The tagged release, not today's channel settings, decides what recovery must check.
+                app = manifest["app"]
+                _download_app(api, receipt, app, directory, original=original)
+                binaries, index = _app_assets(app, directory, extract=True)
+                assets += binaries
+            else:
+                _match_app_artifacts(receipt, None)
         else:
             tags = _go_receipt_tags(receipt, repo, version)
             for candidate in tags:
@@ -1031,7 +1201,14 @@ def recover(root, version, crate_name=None):
                                          tag=candidate, commit=head, env=_child_env())
             assets = []
 
-        if record := _check_recovery_release(api, tag):
+        if app:
+            notes = _changelog_notes(git(["show", f"{head}:{changelog}"], root, env=_child_env()), version)
+            if not _app_recovery_needed(
+                    api, root, tag, _find_github_release(api, tag), notes, assets, index, app, receipt, binding):
+                _output(finalize="false")
+                print(f"All enabled channels for {tag} are already published and attested.")
+                return
+        elif record := _check_recovery_release(api, tag):
             notes = _changelog_notes(git(["show", f"{head}:{changelog}"], root, env=_child_env()), version)
             if cfg.language == "go":
                 assets = [_source_archive(root, directory, head, version, recover=True)]
@@ -1147,7 +1324,7 @@ def main(root, args):
                 raise KitError("--setup can only be combined with --apply")
             cfg = config.load(root)
             if (root / oss_check.RELEASE_WORKFLOW).read_bytes() != oss_check.rendered_release(
-                    cfg.language, cfg.kit_commit, cfg.kit_version).encode():
+                    cfg.language, cfg.kit_commit, cfg.kit_version, app_port=bool(cfg.app)).encode():
                 raise KitError("release workflow differs from the pinned kit template; run kit upgrade")
             names = crates(root)[0] if cfg.language == "rust" else []
             return release_setup.setup(root, f"bowerbird-si/{cfg.name}", names, args.apply)
@@ -1159,7 +1336,7 @@ def main(root, args):
                 verify(root, args.target, args.artifacts.resolve(), crate_name)
             else:
                 with tempfile.TemporaryDirectory() as temp:
-                    verify(root, args.target, Path(temp), crate_name)
+                    verify(root, args.target, Path(temp) / "release-artifacts", crate_name)
                 print("Temporary artifacts removed. Use --artifacts to keep a copy.")
         elif args.release_action == "recover":
             recover(root, args.target, crate_name)
