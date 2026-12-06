@@ -145,6 +145,32 @@ def chosen(expression: str) -> tuple[str, list[str]]:
     return _text(tree), ids(tree)
 
 
+def go_licence(expression: str) -> tuple[str, tuple[str, ...]]:
+    """Return the SPDX expression and all non-MIT licence IDs for a Go module."""
+    tree = _parse(expression)
+    if tree is None:
+        raise ValueError("must be an SPDX licence expression")
+    ids = set()
+
+    def requires_mit(node):
+        if node[0] == "ID":
+            term = node[1]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*\+?(?: WITH [A-Za-z0-9][A-Za-z0-9.-]*)?", term):
+                raise ValueError("must be an SPDX licence expression")
+            identifier = term.partition(" WITH ")[0].removesuffix("+")
+            if identifier.upper() in {"NONE", "NOASSERTION"}:
+                raise ValueError("must name the SPDX licences that apply")
+            if identifier != "MIT":
+                ids.add(identifier)
+            return term == "MIT"
+        required = [requires_mit(child) for child in node[1]]
+        return any(required) if node[0] == "AND" else all(required)
+
+    if not requires_mit(tree):
+        raise ValueError("must require MIT for the code (for example, MIT AND ODbL-1.0)")
+    return _text(tree), tuple(sorted(ids))
+
+
 # A phrase every copy of each notice-only licence contains, to check NOTICE holds each required text.
 NOTICE_PHRASES = {
     "mit": "permission is hereby granted", "mit-0": "permission is hereby granted",

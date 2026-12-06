@@ -1,4 +1,6 @@
-from kit import oss_check, readme
+import tomllib
+
+from kit import config, docs_validator, oss_check, readme
 from kit.util import KitError
 
 from helpers import PackageTestCase, put, replace
@@ -14,6 +16,38 @@ class ReadmeTests(PackageTestCase):
         self.assertNotIn("Licence: MIT", readme.badges(root, cfg))
         replace(root, "crates/extra-icons/Cargo.toml", 'license = "MIT AND ISC"', 'license = "MIT"')
         self.assertIn("Licence: MIT", readme.badges(root, cfg))
+
+    def test_go_bundled_licence_updates_badge_line_and_catalogue(self):
+        root, cfg = self.package("go", "original")
+        self.assertEqual(cfg.license, "MIT")
+        self.assertIn("Licence: [MIT](LICENSE).", (root / "README.md").read_text())
+        expression = "MIT AND ODbL-1.0 AND DBCL-1.0"
+        replace(root, "kit.toml", "[package]", f'[package]\nlicense = "{expression}"')
+        cfg = config.load(root)
+        self.assertCountEqual(readme.stale_sections(root, cfg), ["badges", "licence"])
+        self.assertCountEqual(readme.write(root, cfg), ["badges", "licence"])
+        readme_text = (root / "README.md").read_text()
+        self.assertIn(f"Licence: {expression}", readme_text)
+        self.assertIn("licence-MIT%20AND%20ODbL--1.0%20AND%20DBCL--1.0-blue", readme_text)
+        self.assertIn(f"Licence: `{expression}`.", readme_text)
+        [entry] = tomllib.loads(docs_validator.entry(root, cfg))["package"]
+        self.assertEqual(entry["license"], expression)
+        self.assertEqual(readme.write(root, cfg), [])
+
+    def test_go_bundled_licence_migrates_an_old_scaffold(self):
+        root, _ = self.package("go", "original")
+        replace(root, "README.md",
+                "Maintenance status: active.\n\n<!-- kit:licence -->\nLicence: [MIT](LICENSE).\n<!-- /kit:licence -->",
+                "Maintenance status: active. MIT licensed, see [LICENSE](LICENSE).")
+        replace(root, "kit.toml", "[package]", '[package]\nlicense = "MIT AND ODbL-1.0"')
+        cfg = config.load(root)
+        self.assertIn("licence", readme.stale_sections(root, cfg))
+        readme.write(root, cfg)
+        text = (root / "README.md").read_text()
+        self.assertIn("Maintenance status: active.", text)
+        self.assertNotIn("MIT licensed, see [LICENSE]", text)
+        self.assertIn("Licence: `MIT AND ODbL-1.0`.", text)
+        self.assertEqual(readme.write(root, cfg), [])
 
     def test_disclaimer_edits_point_to_the_inherited_description(self):
         root, cfg = self.package("rust", "original")

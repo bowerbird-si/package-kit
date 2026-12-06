@@ -82,6 +82,11 @@ command = "cargo bench -p laravel-rust-thing"
 baseline = "php conformance/bench/run.php"
 ```
 
+Go packages with bundled data under different terms can set `[package] license` to an SPDX expression
+such as `MIT AND ODbL-1.0` (the default is `MIT`). Keep the MIT code licence in `LICENSE`, put each other
+licence text in `LICENSES/<SPDX ID>.txt`, and name those IDs in `NOTICE`. Run `scripts/kit readme` to
+refresh the badge and licence line.
+
 ## Skills
 
 | Skill | Use it to |

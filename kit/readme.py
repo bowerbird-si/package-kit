@@ -159,7 +159,10 @@ def badge_list(root: Path, cfg: KitToml) -> list[tuple[str, str, str, str]]:
         row.append(("toolchain", f"MSRV {tool}", static_badge("MSRV", tool, "blue", "rust"), "#compatibility"))
     else:
         row.append(("toolchain", f"Go {tool}", static_badge("Go", tool, "blue", "go"), "#compatibility"))
-    if cfg.language == "go" or info["mit_only"]:
+    if cfg.language == "go":
+        link = "LICENSE" if cfg.license == "MIT" else "#status-and-licence"
+        row.append(("licence", f"Licence: {cfg.license}", static_badge("licence", cfg.license, "blue"), link))
+    elif info["mit_only"]:
         row.append(("licence", "Licence: MIT", static_badge("licence", "MIT", "blue"), "LICENSE"))
     if flags.get("scorecard_badge"):
         row.append(("safety", "OpenSSF Scorecard", f"https://api.securityscorecards.dev/projects/github.com/{repo}/badge",
@@ -168,7 +171,7 @@ def badge_list(root: Path, cfg: KitToml) -> list[tuple[str, str, str, str]]:
         row.append(("safety", "unsafe forbidden", static_badge("unsafe", "forbidden", "brightgreen", "rust"),
                     "https://github.com/rust-secure-code/safety-dance/"))
     if len(row) > BADGE_LIMIT:
-        row = [b for b in row if b[0] != "licence"]  # LICENSE and the README's last section still say MIT
+        row = [b for b in row if b[0] != "licence"]  # Licence details are still in the README's last section.
     return row[:BADGE_LIMIT]
 
 
@@ -242,13 +245,21 @@ def compatibility(root: Path, cfg: KitToml) -> str:
 
 def generate(root: Path, cfg: KitToml) -> dict[str, str]:
     out = {"badges": badges(root, cfg), "counts": counts(root, cfg), "compatibility": compatibility(root, cfg)}
+    if cfg.language == "go":
+        out["licence"] = (
+            "Licence: [MIT](LICENSE)." if cfg.license == "MIT" else
+            f"Licence: `{cfg.license}`. The [MIT licence](LICENSE) covers the code. "
+            "See [NOTICE](NOTICE) and [LICENSES/](LICENSES/) for bundled data."
+        )
     if cfg.is_port and (root / "parity.toml").is_file():
         out["parity"] = parity.table(parity.load(root))
     return out
 
 
 def required(cfg: KitToml) -> set[str]:
-    return {"badges", "compatibility"} | ({"parity"} if cfg.is_port else set())
+    return {"badges", "compatibility"} | ({"parity"} if cfg.is_port else set()) | (
+        {"licence"} if cfg.language == "go" and cfg.license != "MIT" else set()
+    )
 
 
 def _with_disclaimer(text: str, *, readme: bool = False) -> str:
@@ -301,6 +312,22 @@ def stale_sections(root: Path, cfg: KitToml) -> list[str]:
     return sorted(set(stale))
 
 
+def _add_go_licence(text: str, line: str) -> str:
+    block = f"<!-- kit:licence -->\n{line}\n<!-- /kit:licence -->"
+    heading = "## Status and licence"
+    status = re.search(rf"(?m)^{heading}[ \t]*$", text)
+    if not status:
+        return text.rstrip() + f"\n\n{heading}\n\n{block}\n"
+    start = status.end()
+    following = text[start:].lstrip("\n")
+    # Replace the old scaffold sentence but keep custom text (including data notices).
+    legacy = re.match(r"(Maintenance status: [^\n]+?\.) MIT licensed, see \[LICENSE\]\(LICENSE\)\.(?=\n|\Z)", following)
+    if legacy:
+        tail = following[legacy.end():]
+        return text[:start] + f"\n\n{legacy[1]}\n\n{block}" + tail
+    return text[:start] + f"\n\n{block}\n\n" + following
+
+
 def write(root: Path, cfg: KitToml) -> list[str]:
     path = root / "README.md"
     text = path.read_text()
@@ -316,6 +343,10 @@ def write(root: Path, cfg: KitToml) -> list[str]:
 
     text = MARKER_RE.sub(repl, text)
     missing = required(cfg) - {m["name"] for m in MARKER_RE.finditer(text)}
+    if "licence" in missing:
+        text = _add_go_licence(text, want["licence"])
+        changed.append("licence")
+        missing.remove("licence")
     if missing:
         raise KitError("README.md lacks the markers for " + ", ".join(sorted(missing)) +
                        ": add `<!-- kit:<name> -->` and `<!-- /kit:<name> -->` where each section goes")

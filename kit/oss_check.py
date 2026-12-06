@@ -284,6 +284,20 @@ def check_licence(root: Path, cfg: config.KitToml, r: Report, network: bool) -> 
         if not (root / "go.mod").is_file():
             r.error("licence", "go.mod is missing")
         # The module zip holds every file under the module root; LICENSE at the root is what pkg.go.dev reads.
+        _, ids = licences.go_licence(cfg.license)
+        notice = root / "NOTICE"
+        notice_text = notice.read_text(errors="replace") if ids and notice.is_file() else ""
+        for identifier in ids:
+            source = root / "LICENSES" / f"{identifier}.txt"
+            if (source.is_symlink() or source.parent.is_symlink() or not source.is_file()
+                    or not source.read_bytes().strip()):
+                r.error("licence", f"bundled licence {identifier} needs its text in a non-empty regular file",
+                        source.relative_to(root).as_posix())
+            # Accept a standalone ID, including one in a LICENSES/<id>.txt reference.
+            mention = rf"(?<![\w.+-]){re.escape(identifier)}(?:\.txt)?(?![\w+-]|\.\w)"
+            if not re.search(mention, notice_text, re.I):
+                r.error("licence", f"NOTICE must mention the bundled licence {identifier}", "NOTICE")
+
 
 
 def publisher_copy(rel: str) -> str:

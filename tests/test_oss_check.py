@@ -6,7 +6,7 @@ import subprocess
 from unittest.mock import patch
 
 from kit import config, names, oss_check, readme
-from kit.util import git, tracked_files
+from kit.util import KitError, git, tracked_files
 
 from helpers import NON_PLACEHOLDER_DOMAIN, PackageTestCase, commit, put, replace
 
@@ -652,3 +652,42 @@ class IconDataLicence(Checks):
         with patch.object(oss_check.subprocess, "run", return_value=packaged):
             self.assertFinding(self.check(oss_check.check_licence, True), "archive",
                                "packaged crate lacks LICENSES/ISC.txt", MANIFEST)
+
+
+class GoBundledLicenceTests(PackageTestCase):
+    def test_requires_mit_and_rejects_bad_expressions(self):
+        root, _ = self.package("go", "original")
+        conf = root / "kit.toml"
+        initial = conf.read_text()
+        for value in ('"ODbL-1.0"', '"MIT OR ODbL-1.0"', '"MIT AND"', '"MIT AND ../bad"', 'true'):
+            with self.subTest(value=value):
+                conf.write_text(initial.replace("[package]", f"[package]\nlicense = {value}"))
+                with self.assertRaisesRegex(KitError, r"kit.toml \[package\] license"):
+                    config.load(root)
+
+    def test_rust_licence_still_comes_from_cargo(self):
+        root, _ = self.package("rust", "original")
+        replace(root, "kit.toml", "[package]", '[package]\nlicense = "MIT"')
+        with self.assertRaisesRegex(KitError, "Rust uses Cargo.toml"):
+            config.load(root)
+
+    def test_every_non_mit_term_needs_a_text_file_and_notice(self):
+        root, _ = self.package("go", "original")
+        replace(root, "kit.toml", "[package]", '[package]\nlicense = "MIT AND (ODbL-1.0 OR DBCL-1.0)"')
+        cfg = config.load(root)
+
+        def findings():
+            report = oss_check.Report()
+            oss_check.check_licence(root, cfg, report, network=False)
+            return [(f.where, f.message) for f in report.errors]
+
+        put(root, "LICENSES/DBCL-1.0.txt", "Example DBCL licence text")
+        put(root, "LICENSES/ODbL-1.0.txt", "\n")
+        put(root, "NOTICE", "For the data see LICENSES/ODbL-1.0.txt. DBCL-1.0-example is not an exact ID.")
+        self.assertEqual(findings(), [
+            ("NOTICE", "NOTICE must mention the bundled licence DBCL-1.0"),
+            ("LICENSES/ODbL-1.0.txt", "bundled licence ODbL-1.0 needs its text in a non-empty regular file"),
+        ])
+        put(root, "LICENSES/ODbL-1.0.txt", "Example ODbL licence text")
+        put(root, "NOTICE", "Boundaries: ODbL-1.0. Contents: DBCL-1.0.")
+        self.assertEqual(findings(), [])

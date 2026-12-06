@@ -7,6 +7,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import licences
 from .util import KitError
 
 LANGUAGES = {"rust", "go"}
@@ -22,7 +23,7 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9-]*[a-z0-9]$")
 KNOWN = {
     "kit": {"version", "commit"},
     "package": {"name", "slug", "language", "kind", "description", "status", "maintenance",
-                "security_sensitive", "trust_line", "used_in_bowerbird", "laravel", "independent_crates"},
+                "security_sensitive", "trust_line", "used_in_bowerbird", "laravel", "independent_crates", "license"},
     "ci": {"services", "env", "skip", "run_examples"},
     "oss_check": {"third_party", "allow_emails"},
     "readme": {"listed", "parity_badge", "scorecard_badge"},
@@ -41,6 +42,7 @@ class KitToml:
     language: str
     kind: str
     description: str
+    license: str = "MIT"
     status: str = "pre-release"
     maintenance: str = "active"
     security_sensitive: bool = False
@@ -107,6 +109,15 @@ def load(root: Path) -> KitToml:
     language = _type(pkg.get("language"), str, "kit.toml [package] language")
     if language not in LANGUAGES:
         raise KitError(f"kit.toml [package] language must be one of {sorted(LANGUAGES)}")
+    license_ = "MIT"
+    if "license" in pkg:
+        if language != "go":
+            raise KitError("kit.toml [package] license is only for Go; Rust uses Cargo.toml")
+        license_expr = _type(pkg["license"], str, "kit.toml [package] license")
+        try:
+            license_, _ = licences.go_licence(license_expr)
+        except (ValueError, RecursionError) as error:
+            raise KitError(f"kit.toml [package] license: {error}") from None
     kind = _type(pkg.get("kind"), str, "kit.toml [package] kind")
     if kind not in KINDS:
         raise KitError(f"kit.toml [package] kind must be one of {sorted(KINDS)}")
@@ -146,7 +157,7 @@ def load(root: Path) -> KitToml:
     return KitToml(
         path=path, kit_version=version, kit_commit=commit, name=name, slug=slug, language=language, kind=kind,
         description=_type(pkg.get("description", ""), str, "kit.toml [package] description"),
-        status=status, maintenance=maintenance, **flags,
+        license=license_, status=status, maintenance=maintenance, **flags,
         services=services, env={str(k): str(v) for k, v in env.items()}, skip=skip,
         run_examples=_type(ci.get("run_examples", []), list, "kit.toml [ci] run_examples"),
         third_party=_type(oss.get("third_party", []), list, "kit.toml [oss_check] third_party"),

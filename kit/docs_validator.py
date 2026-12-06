@@ -90,6 +90,8 @@ def entry(root: Path, cfg: KitToml) -> str:
               "artifacts": artifacts or [cfg.name],
               "used_in_bowerbird": cfg.used_in_bowerbird, "trust_line": cfg.trust_line,
               "maintenance": cfg.maintenance}
+    if cfg.language == "go":
+        fields["license"] = cfg.license
     if artifact_licenses:
         fields.update(license="MIT", artifact_licenses=artifact_licenses)
     lines = ["[[package]]"] + [f"{k} = {_toml(v)}" for k, v in fields.items()]
