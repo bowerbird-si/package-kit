@@ -5,12 +5,15 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-06
+
 ### Added
 
 - Decision 0005: application ports (`kind = "app-port"`), published to crates.io and as attested
   release binaries and an OCI image. Not implemented yet.
-
-- Go packages can declare bundled-data licences alongside MIT and generate matching README and docs metadata.
+- Go packages can declare bundled data under other licences with `[package] license` in `kit.toml`, an
+  SPDX expression that includes MIT (for example `MIT AND ODbL-1.0`). `kit readme` uses it for the badge and
+  licence line, and `oss-check` requires each extra licence's text in `LICENSES/` and a mention in `NOTICE`.
 
 ### Changed
 
