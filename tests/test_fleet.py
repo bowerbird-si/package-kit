@@ -1,6 +1,7 @@
 import contextlib
 import copy
 import datetime as dt
+import io
 import json
 import tempfile
 import tomllib
@@ -24,8 +25,7 @@ def result(repo=CAPTCHA):
         ref = {"head": HEAD, "latest": "0.2.1", "lowest": "0.2.0", "advisories": ""}[name]
         cases.append({"case": name, "status": "pass", "framework_ref": ref, "resolved": ref,
                       "log_tail": "", "duration": 0.1, "advisories": []})
-    return {"schema": 1, "repo": repo, "language": "rust", "cases": cases,
-            "kit_lag": None, "lag_error": False}
+    return {"schema": 2, "repo": repo, "language": "rust", "cases": cases, "kit_pin": None}
 
 
 class ResultTests(unittest.TestCase):
@@ -230,6 +230,59 @@ class IssueTests(unittest.TestCase):
                    for n, (key, problem) in enumerate(grouped.items(), 1)]
         self.assertEqual(fleet.issue_plan(grouped, current, complete=True), [])
 
+    def test_report_checks_discovered_pins_with_its_token_and_reports_lookup_failure(self):
+        pin = {"kit_version": "0.1.0", "kit_commit": HEAD}
+        entry = result()
+        entry["kit_pin"] = {**pin, "kit_commit": OTHER}
+        entry["cases"][0]["status"] = "fail"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifact = root / "fleet-laravel-rust-captcha"
+            artifact.mkdir()
+            (artifact / "result.json").write_text(json.dumps(entry))
+            matrix = root / "matrix.json"
+            matrix.write_text(json.dumps([{"repo": CAPTCHA, "language": "rust", **pin}]))
+            args = Namespace(matrix=matrix, results_dir=root, apply=True)
+
+            def request(url, **kwargs):
+                self.assertEqual(kwargs["token"], "read-token")
+                if "/tags?" in url:
+                    return [{"name": "kit-v0.1.1", "commit": {"sha": OTHER}}]
+                self.assertTrue(url.endswith(f"/commits/{HEAD}"))
+                raise fleet.KitError("HTTP 403")
+
+            with patch.dict(fleet.os.environ, {"GITHUB_TOKEN": "read-token"}), \
+                 patch.object(fleet, "request_json", side_effect=request), \
+                 patch.object(fleet, "sync_issues", return_value=[]) as sync, \
+                 contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(fleet.report(args), 1)
+            self.assertIn("kit lag lookup failed: HTTP 403", stderr.getvalue())
+            self.assertFalse(sync.call_args.kwargs["complete"])
+            self.assertIn(f"framework-head:rust:{HEAD}", sync.call_args.args[1])
+
+    def test_package_fleet_does_not_make_kit_lag_api_calls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "local-demo"
+            repo.mkdir()
+
+            def clone(args, cwd, env, case):
+                self.assertNotIn("GITHUB_TOKEN", env)
+                base = Path(args[-1])
+                base.mkdir()
+                (base / "Cargo.toml").write_text('[package]\nname = "demo"\n')
+                (base / "kit.toml").write_text(
+                    f'[kit]\nversion = "0.1.0"\ncommit = "{HEAD}"\n[package]\nlanguage = "rust"\n'
+                )
+
+            with patch.dict(fleet.os.environ, {"GITHUB_TOKEN": "unavailable-to-package"}), \
+                 patch.object(fleet, "command", side_effect=clone), \
+                 patch.object(fleet, "run_advisories", side_effect=lambda *args: setattr(args[3], "status", "pass")), \
+                 patch.object(fleet, "request_json") as request:
+                entry, failed = fleet.run_package(str(repo))
+            request.assert_not_called()
+            self.assertFalse(failed)
+            self.assertEqual(entry["kit_pin"], {"kit_version": "0.1.0", "kit_commit": HEAD})
+
     def test_lag_thresholds(self):
         today = dt.date(2026, 12, 4)
         pin = {"kit_version": "0.1.0", "kit_commit": HEAD}
@@ -246,8 +299,8 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(lag["days_behind"], 0)
         self.assertFalse(fleet.lag_problem(lag))
         entry = result()
-        entry["kit_lag"] = fleet.lag_info(pin, tags, None, today)
-        self.assertIn(f"kit-lag:{CAPTCHA}", fleet.group_problems([entry]))
+        lag = fleet.lag_info(pin, tags, None, today)
+        self.assertIn(f"kit-lag:{CAPTCHA}", fleet.group_problems([entry], {CAPTCHA: lag}))
 
 
 if __name__ == "__main__":

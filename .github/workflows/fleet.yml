@@ -105,6 +105,7 @@ jobs:
           pattern: fleet-*
           path: ${{ runner.temp }}/fleet-results
 
+      # The report checks kit lag using the discovery matrix and this job's token.
       - name: Reconcile fleet issues
         env:
           GITHUB_TOKEN: ${{ github.token }}

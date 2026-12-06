@@ -217,18 +217,33 @@ def lag_problem(lag: dict | None) -> bool:
     return lag is not None and (lag["releases_behind"] > 3 or (lag["days_behind"] or 0) > 90)
 
 
-def kit_lag(api: GitHub, pin: dict) -> dict | None:
+def kit_lags(api: GitHub, pins: dict[str, dict]) -> tuple[dict, list[str]]:
+    if not pins:
+        return {}, []
     tags = {}
     base = f"/repos/{KIT_REPO}"
-    for tag in api.pages(f"{base}/tags"):
-        name = tag["name"].removeprefix("kit-v")
-        if tag["name"].startswith("kit-v") and config.VERSION_RE.fullmatch(name):
-            tags[name] = tag["commit"]["sha"]
+    try:
+        for tag in api.pages(f"{base}/tags"):
+            name = tag["name"].removeprefix("kit-v")
+            if tag["name"].startswith("kit-v") and config.VERSION_RE.fullmatch(name):
+                tags[name] = tag["commit"]["sha"]
+    except (KitError, OSError, ValueError, KeyError, TypeError) as error:
+        return {}, [f"kit lag lookup failed: {error}"]
     if not tags:
-        return None
-    commit = api.request(f"{base}/commits/{pin['kit_commit']}", missing_ok=True)
-    date = dt.date.fromisoformat(commit["commit"]["committer"]["date"][:10]) if commit else None
-    return lag_info(pin, tags, date, dt.datetime.now(dt.timezone.utc).date())
+        return {}, []
+
+    today = dt.datetime.now(dt.timezone.utc).date()
+    dates, lags, errors = {}, {}, []
+    for repo, pin in pins.items():
+        sha = pin["kit_commit"]
+        try:
+            if sha not in dates:
+                commit = api.request(f"{base}/commits/{sha}", missing_ok=True)
+                dates[sha] = dt.date.fromisoformat(commit["commit"]["committer"]["date"][:10]) if commit else None
+            lags[repo] = lag_info(pin, tags, dates[sha], today)
+        except (KitError, OSError, ValueError, KeyError, TypeError) as error:
+            errors.append(f"{repo}: kit lag lookup failed: {error}")
+    return lags, errors
 
 
 @dataclasses.dataclass
@@ -526,17 +541,9 @@ def run_package(source: str) -> tuple[dict, bool]:
                 case.log(str(error))
             case.duration = round(time.monotonic() - started, 3)
             cases.append(dataclasses.asdict(case))
-        lag, lag_error = None, False
-        if pin:
-            try:
-                # The public tag and commit lookups need no token in the package job.
-                lag = kit_lag(GitHub(), pin)
-            except (KitError, OSError, ValueError, KeyError) as error:
-                print(f"{repo}: kit lag lookup failed: {error}", file=sys.stderr)
-                lag_error = True
-        result = {"schema": 1, "repo": repo, "language": language,
-                  "cases": cases, "kit_lag": lag, "lag_error": lag_error}
-        return validate_result(result), lag_error or any(case["status"] == "error" for case in cases)
+        result = {"schema": 2, "repo": repo, "language": language, "cases": cases,
+                  "kit_pin": {key: pin[key] for key in ("kit_version", "kit_commit")} if pin else None}
+        return validate_result(result), any(case["status"] == "error" for case in cases)
 
 
 def strict_json(raw: bytes):
@@ -570,11 +577,10 @@ def valid_string(value, pattern: re.Pattern) -> bool:
 
 
 def validate_result(result) -> dict:
-    if (not exact_fields(result, {"schema", "repo", "language", "cases", "kit_lag", "lag_error"})
-            or type(result["schema"]) is not int or result["schema"] != 1
+    if (not exact_fields(result, {"schema", "repo", "language", "cases", "kit_pin"})
+            or type(result["schema"]) is not int or result["schema"] != 2
             or not valid_string(result["repo"], REPO)
             or result["language"] not in ("rust", "go")
-            or type(result["lag_error"]) is not bool
             or type(result["cases"]) is not list or len(result["cases"]) != len(CASES)):
         raise ValueError("invalid result header or case count")
     seen = set()
@@ -601,18 +607,11 @@ def validate_result(result) -> dict:
             raise ValueError("invalid framework ref or advisories for case")
         case["resolved"] = case["resolved"][:256]
         case["log_tail"] = case["log_tail"][-MAX_LOG:]
-    lag = result["kit_lag"]
-    if lag is not None and (
-        not exact_fields(lag, {"latest", "latest_commit", "releases_behind", "days_behind",
-                               "matches_latest_commit"})
-        or not valid_string(lag["latest"], RELEASE)
-        or not valid_string(lag["latest_commit"], config.SHA_RE)
-        or type(lag["releases_behind"]) is not int or not 0 <= lag["releases_behind"] <= 10000
-        or (lag["days_behind"] is not None
-            and (type(lag["days_behind"]) is not int or not 0 <= lag["days_behind"] <= 100000))
-        or type(lag["matches_latest_commit"]) is not bool
-    ):
-        raise ValueError("invalid kit lag")
+    pin = result["kit_pin"]
+    if pin is not None and (not exact_fields(pin, {"kit_version", "kit_commit"})
+                            or not valid_string(pin["kit_version"], RELEASE)
+                            or not valid_string(pin["kit_commit"], config.SHA_RE)):
+        raise ValueError("invalid result kit pin")
     return result
 
 
@@ -661,15 +660,13 @@ def load_results(root: Path, expected: dict[str, dict] | None = None) -> tuple[l
             continue
         seen.add(repo.casefold())
         results.append(result)
-        if result["lag_error"] or any(case["status"] == "error" for case in result["cases"]):
-            checks = [case["case"] for case in result["cases"] if case["status"] == "error"]
-            if result["lag_error"]:
-                checks.append("kit lag")
+        checks = [case["case"] for case in result["cases"] if case["status"] == "error"]
+        if checks:
             errors.append(f"{repo}: incomplete checks ({', '.join(checks)})")
     return results, errors
 
 
-def group_problems(results: list[dict]) -> dict[str, dict]:
+def group_problems(results: list[dict], lags: dict | None = None) -> dict[str, dict]:
     problems = {}
 
     def add(key: str, title: str, repo: str, detail: str = "") -> None:
@@ -693,7 +690,8 @@ def group_problems(results: list[dict]) -> dict[str, dict]:
                 elif name == "advisories":
                     for identifier in case["advisories"]:
                         add(f"advisory:{identifier}", f"Dependency advisory {identifier}", repo)
-        lag = result["kit_lag"]
+
+    for repo, lag in (lags or {}).items():
         if lag_problem(lag):
             days = lag["days_behind"]
             detail = f"{lag['releases_behind']} releases behind kit `{lag['latest']}`."
@@ -755,15 +753,22 @@ def sync_issues(api: GitHub, problems: dict, *, complete: bool) -> list[dict]:
 def report(args) -> int:
     expected = read_matrix(args.matrix) if args.matrix else None
     results, errors = load_results(args.results_dir, expected)
+    token = os.environ.get("GITHUB_TOKEN", "")
+    api = GitHub(token)
+    # The central run uses the discovery job's pins, never pins from package artifacts.
+    pins = expected if expected is not None else {
+        result["repo"]: result["kit_pin"] for result in results if result["kit_pin"] is not None
+    }
+    lags, lag_errors = kit_lags(api, pins)
+    errors.extend(lag_errors)
     for error in errors:
         print(f"fleet: {error}", file=sys.stderr)
-    problems = group_problems(results)
+    problems = group_problems(results, lags)
     if args.apply:
-        if results:
-            token = os.environ.get("GITHUB_TOKEN")
+        if results or problems:
             if not token:
                 raise KitError("fleet report --apply needs GITHUB_TOKEN")
-            for item in sync_issues(GitHub(token), problems, complete=not errors):
+            for item in sync_issues(api, problems, complete=not errors):
                 print(f"{item['action']} {item['key']}")
     else:
         for key, problem in sorted(problems.items()):
