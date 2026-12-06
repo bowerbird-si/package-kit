@@ -30,6 +30,7 @@ Every release ships three ways from the same verified commit:
 
 A package can turn the binaries or the image off; the image still needs the executables, so Verify builds
 them whenever either is on.
+Release binaries and the image are built with the binary crate's default features; put everything users need in `default`.
 
 **Everything is built in the read-only Verify job.** Verify builds the executables, smoke-tests each one on
 a matching runner or emulator, and assembles the image as an OCI layout. The kit checks digest pins for

@@ -13,6 +13,7 @@ All notable changes to the package kit. The format follows
 
 - `STANDARDS.md` section 1 names Blade companion packages (`oxblade-<thing>`) and application ports
   (`ox<name>`). `kit new` accepts an `oxblade-<thing>` name for a Laravel package without `--no-laravel`.
+- Documented that app-port release builds use the binary crate's default features.
 
 ### Fixed
 
