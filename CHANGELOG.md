@@ -5,6 +5,13 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Expanded the `package-docs` skill and `STANDARDS.md` section 6 to define the standard for package
+  documentation: required and recommended page types (getting started, concepts and guides, `cookbook.md`
+  task recipes, reference, PHP migration, troubleshooting/FAQ, security notes, `docs/home.toml`),
+  compiled/tested example rules, clean Markdown without leaked rustdoc `# ` lines, and cross-links.
+
 ## [0.2.8] - 2026-12-05
 
 ### Added

@@ -181,7 +181,7 @@ read. The format is in the kit's `parity/README.md`; `oss-check` validates it.
 | `.agents/skills/` | The kit's skills, vendored at the pinned kit commit; `.claude/skills` links to it |
 | `kit.toml` | The kit pin and the package's settings for the kit |
 | `scripts/kit` | Runs the kit at the pinned commit |
-| `docs/` | User documentation only: Markdown files directly in `docs/`, `docs/index.md` links every page in reading order, one `# Title` per page, relative links |
+| `docs/` | User documentation only (the `package-docs` skill): Markdown files directly in `docs/`, `docs/index.md` links every page in reading order, one `# Title` per page, relative links; published packages cover getting started, task recipes (cookbook), troubleshooting/FAQ, migration (ports), feature guides as scope warrants, and security notes where relevant |
 | `design/` | Internal specs, decisions and threat models. Not published on the docs site |
 | examples | Programs that compile in CI: `examples/` in the main crate (Rust), `Example*` functions (Go) |
 | `conformance/` | **(ports only)** The PHP oracle: the pinned PHP project, cases and generated fixtures |
