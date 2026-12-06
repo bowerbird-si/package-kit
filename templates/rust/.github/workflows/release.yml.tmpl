@@ -371,5 +371,9 @@ jobs:
         if: always() && steps.prepare.outputs.docker_config != ''
         env:
           DOCKER_CONFIG: ${{ steps.prepare.outputs.docker_config }}
-        run: rm -f -- "$DOCKER_CONFIG/config.json"
+        run: |
+          rm -f -- "$DOCKER_CONFIG/config.json"
+          if [[ -e "$DOCKER_CONFIG/config.json.kit-backup" || -L "$DOCKER_CONFIG/config.json.kit-backup" ]]; then
+            mv -- "$DOCKER_CONFIG/config.json.kit-backup" "$DOCKER_CONFIG/config.json"
+          fi
 {{/app_port}}

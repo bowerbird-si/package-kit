@@ -367,8 +367,14 @@ def _registry_request(url, authorization, *, accept=None, redirect=False):
         return crate_upload._response_bytes(reply, METADATA_LIMIT)
 
 
-def _registry_token(api, name, *, writing=False):
+def _missing_package(api):
     from .release_setup import request_json
+    name = api.repo.partition("/")[2]
+    return request_json(f"https://api.github.com/orgs/bowerbird-si/packages/container/{name}",
+                        token=api.token) is None
+
+
+def _registry_token(api, name, *, writing=False):
     repo = name.removeprefix("ghcr.io/")
     if repo != api.repo or not re.fullmatch(r"bowerbird-si/[a-z][a-z0-9-]+", repo):
         raise KitError("unexpected GHCR release destination")
@@ -383,9 +389,7 @@ def _registry_token(api, name, *, writing=False):
     except urllib.error.HTTPError as error:
         # GHCR can deny a token before the package exists. Only treat this as missing
         # when the GitHub Packages API also finds no package under the same credential.
-        if error.code in (401, 403, 404) and request_json(
-                f"https://api.github.com/orgs/bowerbird-si/packages/container/{repo.split('/')[1]}",
-                token=api.token) is None:
+        if error.code in (401, 403, 404) and _missing_package(api):
             return None
         raise KitError(f"GHCR authentication failed (HTTP {error.code})") from error
     return f"Bearer {token}"
@@ -405,10 +409,15 @@ def registry_index(api, name, reference, *, writing=False):
     token = _registry_token(api, name, writing=writing)
     if token is None:
         return None
-    data = _registry_read(api.repo, f"manifests/{reference}", token,
-                          accept=f"{INDEX}, {MANIFEST}, application/vnd.docker.distribution.manifest.list.v2+json,"
-                                 " application/vnd.docker.distribution.manifest.v2+json")
-    return f"sha256:{hashlib.sha256(data).hexdigest()}" if data is not None else None
+    accept = (f"{INDEX}, {MANIFEST}, application/vnd.docker.distribution.manifest.list.v2+json,"
+              " application/vnd.docker.distribution.manifest.v2+json")
+    try:
+        data = _registry_request(f"https://ghcr.io/v2/{api.repo}/manifests/{reference}", token, accept=accept)
+    except urllib.error.HTTPError as error:
+        if error.code == 404 or error.code in (401, 403) and _missing_package(api):
+            return None
+        raise KitError(f"could not check GHCR manifest (HTTP {error.code})") from error
+    return f"sha256:{hashlib.sha256(data).hexdigest()}"
 
 
 def image_bundles(api, image):
@@ -488,16 +497,20 @@ def push_image(api, image, version, layout, docker_config, guard):
     # the standard runner home path, regardless of DOCKER_CONFIG.
     auth = base64.b64encode(f"{os.environ['GITHUB_ACTOR']}:{api.token}".encode()).decode()
     credential = docker_config / "config.json"
+    backup = credential.with_suffix(".json.kit-backup")
+    if backup.exists() or backup.is_symlink():
+        raise KitError("another app credential backup already exists on the runner")
+    if credential.exists() or credential.is_symlink():
+        credential.rename(backup)
     try:
         descriptor = os.open(credential, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError as error:
-        raise KitError("expected an unused Docker credential file on the Finalize runner") from error
-    with os.fdopen(descriptor, "wb") as file:
-        file.write(_json({"auths": {"ghcr.io": {"auth": auth}}}))
-    try:
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(_json({"auths": {"ghcr.io": {"auth": auth}}}))
         _push(api, image, version, layout, guard, env)
     except BaseException:
         credential.unlink(missing_ok=True)
+        if backup.exists() or backup.is_symlink():
+            backup.rename(credential)
         raise
 
 

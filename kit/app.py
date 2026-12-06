@@ -88,4 +88,3 @@ def dockerfile(root):
     if not bases:
         raise KitError("Dockerfile: use at least one base pinned by digest")
     return path
-

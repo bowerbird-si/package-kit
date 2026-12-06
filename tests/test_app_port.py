@@ -236,6 +236,32 @@ class AppReleaseTests(PackageTestCase):
             attest.side_effect = [True, True]
             self.assertFalse(workflow._app_recovery_needed(*args))
 
+    def test_reads_matching_oci_bundle_from_fallback_referrers_tag(self):
+        def raw(doc):
+            data = json.dumps(doc).encode()
+            return data, f"sha256:{hashlib.sha256(data).hexdigest()}"
+
+        bundle, bundle_digest = raw({"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json"})
+        manifest, manifest_digest = raw({
+            "subject": {"digest": self.image["digest"]},
+            "layers": [{"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json", "digest": bundle_digest}],
+        })
+        referrers, _ = raw({"manifests": [{"mediaType": app_release.MANIFEST, "digest": manifest_digest}]})
+        with patch.object(app_release, "_registry_token", return_value="Bearer scoped"), \
+             patch.object(app_release, "_registry_read", side_effect=[None, referrers, manifest, bundle]) as fetch:
+            self.assertEqual(list(app_release.image_bundles(self.api, self.image)), [json.loads(bundle)])
+        self.assertEqual(fetch.call_args_list[1].args[1], f"manifests/{self.image['digest'].replace(':', '-')}")
+        self.assertTrue(fetch.call_args.kwargs["redirect"])
+
+    def test_registry_mismatch_after_push_fails_and_removes_credentials(self):
+        auth = self.scratch / "auth"
+        with patch.dict(os.environ, {"GITHUB_ACTOR": "github-actions"}), \
+             patch.object(app_release, "registry_index", side_effect=[None, None, "sha256:" + "f" * 64]), \
+             patch.object(app_release, "_oras", return_value=self.scratch / "oras"), patch.object(app_release, "run"):
+            with self.assertRaisesRegex(KitError, "points at a different digest"):
+                app_release.push_image(self.api, self.image, VERSION, self.scratch / "layout", auth, Mock())
+        self.assertFalse((auth / "config.json").exists())
+
     def test_missing_image_copies_verified_index_and_rechecks_before_tagging(self):
         layout = self.scratch / "layout"
         guard = Mock()
