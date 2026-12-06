@@ -308,12 +308,19 @@ def framework_head(url: str, root: Path, env: dict, case: Case) -> str:
 
 
 def run_rust(root: Path, env: dict, case: Case, requirements: set[str], releases) -> None:
-    cargo = ["cargo", "+stable"]
     if case.case == "head":
         case.framework_ref = framework_head(RUST_FRAMEWORK, root, env, case)
-        cargo += ["--config", f'patch.crates-io.laravel-rust.git="{RUST_FRAMEWORK}"',
-                  "--config", f'patch.crates-io.laravel-rust.rev="{case.framework_ref}"']
-        precise = []
+        cargo_home = Path(env["CARGO_HOME"])
+        cargo_home.mkdir(exist_ok=True)
+        cargo_config = cargo_home / "config.toml"
+        # Nested Cargo invocations (e.g. trybuild) inherit CARGO_HOME, not CLI flags.
+        cargo_config.write_text(f'[patch.crates-io.laravel-rust]\ngit = "{RUST_FRAMEWORK}"\n'
+                                f'rev = "{case.framework_ref}"\n')
+        try:
+            check_rust_resolution(root, env, case, [])
+        finally:
+            # Release cases share the Cargo cache, but must resolve from crates.io.
+            cargo_config.unlink(missing_ok=True)
     else:
         matches = [release for release in releases()
                    if all(requirement_matches(req, release) for req in requirements)]
@@ -322,6 +329,11 @@ def run_rust(root: Path, env: dict, case: Case, requirements: set[str], releases
         select = min if case.case == "lowest" else max
         case.framework_ref = select(matches, key=version_tuple)
         precise = ["--precise", case.framework_ref] if case.case == "lowest" else []
+        check_rust_resolution(root, env, case, precise)
+
+
+def check_rust_resolution(root: Path, env: dict, case: Case, precise: list[str]) -> None:
+    cargo = ["cargo", "+stable"]
     # Resolve using stable before testing the minimum toolchain. The locked test then
     # catches minimum-toolchain incompatibilities without silently selecting other versions.
     # An update error is distinct from a successful resolution that ignored the patch.

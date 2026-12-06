@@ -3,6 +3,7 @@ import copy
 import datetime as dt
 import json
 import tempfile
+import tomllib
 import unittest
 from argparse import Namespace
 from pathlib import Path
@@ -92,6 +93,34 @@ class ResolutionTests(unittest.TestCase):
         metadata["packages"][1]["source"] = "registry+https://github.com/rust-lang/crates.io-index"
         self.assertEqual(fleet.cargo_resolution(metadata, HEAD, head=True), (False, "0.2.0"))
         self.assertEqual(fleet.cargo_resolution(metadata, "0.2.0", head=False), (True, "0.2.0"))
+
+    def test_rust_head_patch_is_shared_with_nested_cargo_only_for_head(self):
+        for selected in (True, False):
+            with self.subTest(selected=selected), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                env = fleet.package_env(root)
+                cargo_config = Path(env["CARGO_HOME"]) / "config.toml"
+                case = fleet.Case("head")
+
+                def run(args, cwd, child_env, check, *, capture=False):
+                    self.assertNotIn("--config", args)
+                    self.assertEqual(child_env["CARGO_HOME"], env["CARGO_HOME"])
+                    patch_config = tomllib.loads(cargo_config.read_text())["patch"]["crates-io"]
+                    self.assertEqual(patch_config, {"laravel-rust": {"git": fleet.RUST_FRAMEWORK, "rev": HEAD}})
+                    if args[2] == "metadata":
+                        source = (f"git+{fleet.RUST_FRAMEWORK}?rev={HEAD}#{HEAD}" if selected else
+                                  "registry+https://github.com/rust-lang/crates.io-index")
+                        return json.dumps({"packages": [
+                            {"name": "laravel-rust", "version": "0.2.0", "source": source},
+                        ]})
+
+                with patch.object(fleet, "framework_head", return_value=HEAD), \
+                     patch.object(fleet, "command", side_effect=run) as command:
+                    fleet.run_rust(root, env, case, {"0.2"}, None)
+                commands = [call.args[0][2] for call in command.call_args_list]
+                self.assertEqual(commands, ["update", "metadata", "test"] if selected else ["update", "metadata"])
+                self.assertEqual(case.status, "pass" if selected else "unused-patch")
+                self.assertFalse(cargo_config.exists())
 
     def test_go_head_pseudo_version_and_replacement(self):
         version = f"v0.2.1-0.20261204123456-{HEAD[:12]}"
