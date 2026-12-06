@@ -5,6 +5,12 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `oss-check` pins the docs site's checker at `5b5284b`. Docs code fences must use a language the docs site
+  can highlight (`env` becomes `dotenv`, otherwise `text`), and a released package's docs and `home.toml` must
+  not call it pre-release or install it only from git or a path.
+
 ## [0.3.1] - 2026-12-06
 
 ### Added
