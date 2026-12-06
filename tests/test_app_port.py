@@ -7,9 +7,12 @@ import os
 import shutil
 import subprocess
 import tarfile
+import unittest
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 from helpers import PackageTestCase, UPSTREAM, commit, put, replace
 from kit import app as app_config, app_release, ci, config, docs_validator, new, oss_check, parity, readme, release_setup, release_target
@@ -21,6 +24,39 @@ NAME = "sample-app"
 REPO = f"bowerbird-si/{NAME}"
 VERSION = "0.1.0"
 HEAD = "a" * 40
+
+
+class AppImagePinTests(unittest.TestCase):
+    def assert_smoke_manifests(self, raw):
+        digest = app_release.BASE.split("@", 1)[1]
+        self.assertEqual(f"sha256:{hashlib.sha256(raw).hexdigest()}", digest)
+        index = json.loads(raw)
+        self.assertEqual(index["mediaType"], app_release.INDEX)
+        arches = set(app_release.ARCH.values())
+        children = [
+            (entry["platform"]["architecture"], entry["digest"]) for entry in index["manifests"]
+            if entry["mediaType"] == app_release.MANIFEST and entry["platform"]["os"] == "linux"
+            and entry["platform"]["architecture"] in arches
+        ]
+        self.assertCountEqual(children, list(app_release.SMOKE_MANIFESTS.items()))
+        self.assertEqual(set(app_release.SMOKE_MANIFESTS), arches)
+
+    def test_smoke_pins_are_children_of_recorded_ubuntu_index(self):
+        # Unmodified response bytes from Docker Hub's library/ubuntu registry endpoint.
+        index = Path(__file__).with_name("fixtures") / "ubuntu-24.04-index.json"
+        self.assert_smoke_manifests(index.read_bytes())
+
+    @unittest.skipUnless(os.environ.get("KIT_LIVE_TESTS") == "1", "set KIT_LIVE_TESTS=1 to check Docker Hub")
+    def test_smoke_pins_are_children_of_live_ubuntu_index(self):
+        repo = "library/ubuntu"
+        query = urlencode({"service": "registry.docker.io", "scope": f"repository:{repo}:pull"})
+        with urlopen(f"https://auth.docker.io/token?{query}", timeout=15) as response:
+            token = json.load(response)["token"]
+        digest = app_release.BASE.split("@", 1)[1]
+        request = Request(f"https://registry-1.docker.io/v2/{repo}/manifests/{digest}",
+                          headers={"Authorization": f"Bearer {token}", "Accept": app_release.INDEX})
+        with urlopen(request, timeout=15) as response:
+            self.assert_smoke_manifests(response.read(app_release.METADATA_LIMIT + 1))
 
 
 class AppPortTests(PackageTestCase):
@@ -53,6 +89,50 @@ class AppPortTests(PackageTestCase):
         self.assertIn("packages: write", image)
         self.assertIn("create-storage-record: false", image)
         self.assertIn("cargo install --locked sample-app", (app / "README.md").read_text())
+
+    def test_release_smokes_platform_manifests_but_builds_from_the_index(self):
+        root = self.generate()
+        cfg = config.load(root)
+        smoke_commands = []
+        builds = []
+        setup = []
+
+        def run(command, _cwd, **_kwargs):
+            if command == ["rustc", "--version"]:
+                return Mock(stdout="rustc 1.99.0")
+            if command[:3] == ["cargo", "+1.99.0", "build"]:
+                target = command[command.index("--target") + 1]
+                target_dir = Path(command[command.index("--target-dir") + 1])
+                put(target_dir, f"{target}/release/{NAME}", "binary")
+            elif command[:2] == ["docker", "run"] and "--platform" in command:
+                platform = command[command.index("--platform") + 1]
+                image = command[command.index("--entrypoint") + 2]
+                smoke_commands.append((platform, image))
+            elif command[:2] == ["docker", "run"] or command[:3] == ["docker", "buildx", "create"]:
+                setup.append(command)
+            elif command[:3] == ["docker", "buildx", "build"]:
+                recipe = Path(command[command.index("--file") + 1]).read_text()
+                platforms = command[command.index("--platform") + 1]
+                self.assertTrue(command[command.index("--output") + 1].startswith("type=oci,"))
+                builds.append((platforms, recipe.splitlines()[0]))
+
+        with patch.object(app_release, "_install"), \
+             patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), \
+             patch.object(app_release.shutil, "which", return_value="/usr/bin/aarch64-linux-gnu-gcc"), \
+             patch.object(app_release, "run", side_effect=run), \
+             patch.object(app_release, "unpack_layout"), patch.object(app_release, "canonical_index"):
+            app_release.build(root, cfg, self.scratch / "artifacts", VERSION, [])
+
+        self.assertEqual(smoke_commands, [
+            (f"linux/{arch}", f"ubuntu:24.04@{app_release.SMOKE_MANIFESTS[arch]}")
+            for arch in ("amd64", "arm64")
+        ])
+        self.assertEqual(builds, [("linux/amd64,linux/arm64", f"FROM {app_release.BASE}")])
+        self.assertEqual(setup, [
+            ["docker", "run", "--privileged", "--rm", app_release.BINFMT, "--install", "arm64"],
+            ["docker", "buildx", "create", "--name", f"kit-app-{os.getpid()}", "--driver", "docker-container",
+             "--driver-opt", f"image={app_release.BUILDKIT}"],
+        ])
 
     def test_recover_refuses_drafts_hidden_from_the_image_job(self):
         root = self.generate()

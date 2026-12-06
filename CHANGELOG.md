@@ -5,6 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- App release smoke tests pin Ubuntu manifests per architecture so Docker can run both targets without
+  an image-store digest collision. The OCI build still uses the multi-platform base.
+
 ## [0.3.2] - 2026-12-06
 
 ### Added

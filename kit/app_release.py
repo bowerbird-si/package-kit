@@ -21,7 +21,13 @@ from .config import APP_TARGETS
 from .util import KIT_ROOT, KitError, run
 
 ARCH = dict(zip(APP_TARGETS, ("amd64", "arm64"), strict=True))
+# The scaffold Dockerfile uses this index to let BuildKit resolve both platforms.
 BASE = "ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391"
+# Pulling the same index reference for different platforms can clash in Docker's image store.
+SMOKE_MANIFESTS = {
+    "amd64": "sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486",
+    "arm64": "sha256:0441d7a15b4d567b3e581c598cea45bd2f38cb2834c3b706550c8bebf075064f",
+}
 BINFMT = "tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"
 BUILDKIT = "moby/buildkit@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c"
 ARCHIVES_LIMIT = 256 * 1024**2
@@ -126,7 +132,7 @@ def _build_tools(root, targets):
                 raise KitError("install aarch64-linux-gnu-gcc to verify the arm64 archive")
             run(["sudo", "apt-get", "update"], root)
             run(["sudo", "apt-get", "install", "-y", "gcc-aarch64-linux-gnu"], root)
-        # A digest-pinned QEMU distribution lets both Linux targets use one read-only runner.
+        # Run the digest-pinned QEMU installer once on the Docker host, not on the target platform.
         if os.environ.get("GITHUB_ACTIONS") == "true":
             run(["docker", "run", "--privileged", "--rm", BINFMT, "--install", "arm64"], root)
     return compiler
@@ -159,9 +165,10 @@ def build(root, cfg, directory, version, archives):
                 dest = stage / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, dest)
+            smoke_base = f"{BASE.split('@', 1)[0]}@{SMOKE_MANIFESTS[arch]}"
             run(["docker", "run", "--rm", "--platform", f"linux/{arch}", "--network", "none",
                  "--mount", f"type=bind,src={stage},dst=/opt/app,readonly", "--workdir", "/opt/app",
-                 "--entrypoint", f"/opt/app/{spec.binary}", BASE, *spec.smoke], root)
+                 "--entrypoint", f"/opt/app/{spec.binary}", smoke_base, *spec.smoke], root)
             if app.binaries:
                 output = artifact_dir(directory, "binaries")
                 output.mkdir(exist_ok=True)
@@ -182,6 +189,8 @@ def build(root, cfg, directory, version, archives):
                               f'LABEL org.opencontainers.image.source="https://github.com/bowerbird-si/{cfg.name}"\n'
                               'COPY ${TARGETARCH}/ /opt/app/\n')
             builder = f"kit-app-{os.getpid()}"
+            # Only the builder itself runs on the Docker host. It resolves the recipe's base
+            # in its own content store and exports the target images to a tar, not to the host store.
             run(["docker", "buildx", "create", "--name", builder, "--driver", "docker-container",
                  "--driver-opt", f"image={BUILDKIT}"], scratch)
             try:
