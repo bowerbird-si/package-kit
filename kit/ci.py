@@ -162,11 +162,11 @@ def _rust_compare(root: Path, version: str, baseline: list[str]) -> str:
     return max(bumps, key=BUMP_ORDER.__getitem__)
 
 
-def rust_registry_baselines(root: Path, *, exclude_version: str | None = None, crate_name: str | None = None) -> dict[str, str]:
+def rust_registry_baselines(root: Path, *, exclude_version: str | None = None, crate_name: str | None = None, libraries_only=False) -> dict[str, str]:
     _, members = oss_check.cargo_manifests(root)
     baselines = {}
-    for _, manifest in members:
-        if oss_check.publishable(manifest):
+    for path, manifest in members:
+        if oss_check.publishable(manifest) and (not libraries_only or oss_check.rust_lib(path, manifest)):
             name = manifest["package"]["name"]
             if crate_name and name != crate_name:
                 continue
@@ -262,6 +262,17 @@ def required_bump(root: Path, *, exclude_version: str | None = None, crate_name:
                 elif version := registry_version(name, exclude_version=exclude_version):
                     bumps.append(_rust_compare(root, version, ["-p", name, "--baseline-version", version]))
             bump = max(bumps, key=BUMP_ORDER.__getitem__, default=None)
+        elif cfg.app:
+            tag = latest_tag(root, exclude_version=exclude_version)
+            if tag:
+                _, members = oss_check.cargo_manifests(root)
+                comparisons = ((m["package"]["name"], tag[1:], "--baseline-rev", tag)
+                               for path, m in members if oss_check.publishable(m) and oss_check.rust_lib(path, m))
+            else:
+                baselines = rust_registry_baselines(root, exclude_version=exclude_version, libraries_only=True)
+                comparisons = ((name, version, "--baseline-version", version) for name, version in baselines.items())
+            bump = max((_rust_compare(root, version, ["-p", name, flag, value])
+                        for name, version, flag, value in comparisons), key=BUMP_ORDER.__getitem__, default=None)
         elif cfg.language == "rust":
             bump = _rust_bump(root, latest_tag(root, exclude_version=exclude_version), exclude_version)
         else:

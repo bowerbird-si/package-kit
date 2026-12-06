@@ -12,6 +12,15 @@ that PHP itself generates.
 
 **Status:** in development, not released yet.
 
+{{#app_port}}
+## Install
+
+<!-- kit:install -->
+<!-- /kit:install -->
+
+Run `{{app_bin}} --version` to check the installation.
+{{/app_port}}
+{{^app_port}}
 ## Quick start
 
 {{#rust}}
@@ -38,6 +47,7 @@ go get {{module}}
 
 The same code is in [`example_test.go`](example_test.go); CI compiles it, and runs it when it has an `// Output:` line.
 {{/go}}
+{{/app_port}}
 {{#port}}
 
 ## PHP parity
@@ -59,9 +69,11 @@ The parity fixtures are outputs recorded by running the PHP package.
 {{/independent}}
 {{/port}}
 
+{{^app_port}}
 ## Installation and configuration
 
 See the [guide](docs/index.md).
+{{/app_port}}
 
 ## Compatibility
 

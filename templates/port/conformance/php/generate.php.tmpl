@@ -5,18 +5,28 @@
 
 declare(strict_types=1);
 
+{{#github_upstream}}
+// Load the application from getenv('KIT_UPSTREAM_DIR') after installing its locked dependencies.
+{{/github_upstream}}
+{{^github_upstream}}
 require __DIR__ . '/vendor/autoload.php';
+{{/github_upstream}}
 
 $casesDir = dirname(__DIR__) . '/cases';
 $outDir = dirname(__DIR__) . '/fixtures';
 @mkdir($outDir, 0o755, true);
 
+{{#github_upstream}}
+$versions = ['{{upstream_package}}' => getenv('KIT_UPSTREAM_COMMIT')];
+{{/github_upstream}}
+{{^github_upstream}}
 $installed = json_decode((string) file_get_contents(__DIR__ . '/vendor/composer/installed.json'), true);
 $versions = [];
 foreach ($installed['packages'] ?? $installed as $package) {
     $versions[$package['name']] = $package['version'];
 }
 ksort($versions);
+{{/github_upstream}}
 
 foreach (glob($casesDir . '/*.json') ?: [] as $file) {
     $group = basename($file, '.json');

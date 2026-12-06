@@ -11,7 +11,8 @@ from . import licences
 from .util import KitError
 
 LANGUAGES = {"rust", "go"}
-KINDS = {"port", "original"}
+KINDS = {"port", "original", "app-port"}
+APP_TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu")
 MAINTENANCE = {"active", "maintenance", "unmaintained"}
 STATUSES = ["pre-release", "alpha", "beta", "stable"]
 SERVICES = {"postgres", "redis", "mysql"}
@@ -24,12 +25,21 @@ KNOWN = {
     "kit": {"version", "commit"},
     "package": {"name", "slug", "language", "kind", "description", "status", "maintenance",
                 "security_sensitive", "trust_line", "used_in_bowerbird", "laravel", "independent_crates", "license"},
+    "app": {"bin", "binaries", "image", "targets"},
     "ci": {"services", "env", "skip", "run_examples"},
     "oss_check": {"third_party", "allow_emails"},
     "readme": {"listed", "parity_badge", "scorecard_badge"},
     "lifecycle": {"last_supported_framework", "successor", "security_reports"},
     "bench": {"command", "baseline", "notes"},
 }
+
+
+@dataclass(frozen=True)
+class App:
+    bin: str
+    binaries: bool = True
+    image: bool = True
+    targets: tuple[str, ...] = APP_TARGETS
 
 
 @dataclass
@@ -58,13 +68,15 @@ class KitToml:
     allow_emails: list[str] = field(default_factory=list)
     lifecycle: dict[str, str] = field(default_factory=dict)
 
+    app: App | None = None
+
     @property
     def root(self) -> Path:
         return self.path.parent
 
     @property
     def is_port(self) -> bool:
-        return self.kind == "port"
+        return self.kind in {"port", "app-port"}
 
 
 def _type(value, kind, where: str):
@@ -85,6 +97,7 @@ def load(root: Path) -> KitToml:
     for section, value in data.items():
         if section not in KNOWN:
             raise KitError(f"kit.toml: unknown section [{section}]")
+        _type(value, dict, f"kit.toml [{section}]")
         unknown = set(value) - KNOWN[section]
         if unknown:
             raise KitError(f"kit.toml: unknown keys in [{section}]: {', '.join(sorted(unknown))}")
@@ -121,6 +134,22 @@ def load(root: Path) -> KitToml:
     kind = _type(pkg.get("kind"), str, "kit.toml [package] kind")
     if kind not in KINDS:
         raise KitError(f"kit.toml [package] kind must be one of {sorted(KINDS)}")
+    app = None
+    if kind == "app-port":
+        if language != "rust":
+            raise KitError("kit.toml app-port requires Rust")
+        settings = data.get("app", {})
+        binary = _type(settings.get("bin"), str, "kit.toml [app] bin")
+        if not NAME_RE.fullmatch(binary):
+            raise KitError("kit.toml [app] bin must be a lowercase crate name")
+        targets = _type(settings.get("targets", list(APP_TARGETS)), list, "kit.toml [app] targets")
+        if (not targets or any(target not in APP_TARGETS for target in targets)
+                or len(targets) != len(set(targets))):
+            raise KitError(f"kit.toml [app] targets must select distinct targets from {APP_TARGETS}")
+        app = App(binary, _type(settings.get("binaries", True), bool, "kit.toml [app] binaries"),
+                  _type(settings.get("image", True), bool, "kit.toml [app] image"), tuple(targets))
+    elif "app" in data:
+        raise KitError("kit.toml [app] requires kind = app-port")
     status = pkg.get("status", "pre-release")
     if status not in STATUSES:
         raise KitError(f"kit.toml [package] status must be one of {STATUSES}")
@@ -157,7 +186,7 @@ def load(root: Path) -> KitToml:
     return KitToml(
         path=path, kit_version=version, kit_commit=commit, name=name, slug=slug, language=language, kind=kind,
         description=_type(pkg.get("description", ""), str, "kit.toml [package] description"),
-        license=license_, status=status, maintenance=maintenance, **flags,
+        license=license_, status=status, maintenance=maintenance, app=app, **flags,
         services=services, env={str(k): str(v) for k, v in env.items()}, skip=skip,
         run_examples=_type(ci.get("run_examples", []), list, "kit.toml [ci] run_examples"),
         third_party=_type(oss.get("third_party", []), list, "kit.toml [oss_check] third_party"),

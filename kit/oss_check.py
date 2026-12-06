@@ -176,6 +176,29 @@ def publishable(manifest: dict) -> bool:
     return publish is not False and publish != []
 
 
+def rust_lib(path: Path, manifest: dict) -> Path | None:
+    if "lib" not in manifest and not manifest["package"].get("autolib", True):
+        return None
+    lib = path.parent / manifest.get("lib", {}).get("path", "src/lib.rs")
+    return lib if lib.is_file() else None
+
+
+def rust_bins(path: Path, manifest: dict) -> dict[str, Path]:
+    package = manifest["package"]
+    base = path.parent
+    implicit = {package["name"]: base / "src/main.rs"}
+    for source in sorted((base / "src/bin").glob("*")):
+        if source.suffix == ".rs":
+            implicit[source.stem] = source
+        elif (source / "main.rs").is_file():
+            implicit[source.name] = source / "main.rs"
+    bins = {name: source for name, source in implicit.items() if source.is_file()} if package.get("autobins", True) else {}
+    for binary in manifest.get("bin", []):
+        name = binary.get("name", package["name"])
+        bins[name] = base / binary["path"] if "path" in binary else implicit.get(name, base / "src/bin" / f"{name}.rs")
+    return bins
+
+
 def rust_version(root: Path) -> str:
     top, members = cargo_manifests(root)
     for _, m in members:
@@ -507,7 +530,7 @@ def check_findability(root: Path, cfg: config.KitToml, r: Report) -> None:
     if cfg.language != "rust" or not (root / "Cargo.toml").is_file():
         return
     top, members = cargo_manifests(root)
-    vendor, _, short = upstream.partition("/")
+    vendor, _, short = upstream.removeprefix("github.com/").partition("/")
     for path, m in members:
         if not publishable(m):
             continue
@@ -542,11 +565,17 @@ def check_manifest_metadata(root: Path, cfg: config.KitToml, r: Report) -> None:
         "repository": f"https://github.com/bowerbird-si/{cfg.name}",
     }
     for path, m in members:
+        crate = m["package"]["name"]
+        rel = path.relative_to(root).as_posix()
+        if cfg.app and (not publishable(m) or (
+                isinstance(registries := m["package"].get("publish"), list) and "crates-io" not in registries)):
+            r.error("metadata", "app-port crates must publish to crates.io", rel)
         if not publishable(m):
             continue
-        rel = path.relative_to(root).as_posix()
-        crate = m["package"]["name"]
-        for key, value in {**want, "documentation": f"https://docs.rs/{crate}"}.items():
+        metadata = {**want}
+        if not cfg.app or rust_lib(path, m):
+            metadata["documentation"] = f"https://docs.rs/{crate}"
+        for key, value in metadata.items():
             got = _field(m, top, key)
             if got != value:
                 r.error("metadata", f'{key} = "{value}" (found {got!r})', rel)
@@ -572,10 +601,12 @@ def check_rust_code(root: Path, cfg: config.KitToml, r: Report) -> None:
 
     checked_clippy = set()
     for path, manifest in members:
-        lib = path.parent / manifest.get("lib", {}).get("path", "src/lib.rs")
-        if not lib.is_file():
+        lib = rust_lib(path, manifest)
+        targets = [(lib, True)] if lib else []
+        if cfg.app:
+            targets += [(binary, False) for binary in rust_bins(path, manifest).values() if binary.is_file()]
+        if not targets:
             continue
-        rel = lib.relative_to(root).as_posix()
         lint_path = path.relative_to(root).as_posix()
         lints = manifest.get("lints", {})
         if lints.get("workspace") is True:
@@ -583,17 +614,35 @@ def check_rust_code(root: Path, cfg: config.KitToml, r: Report) -> None:
             lint_path = "Cargo.toml"
         rust_lints = lints.get("rust", {})
         clippy = lints.get("clippy", {})
-        head = lib.read_text()
-        for lint, levels in (("unsafe_code", ("forbid",)), ("missing_docs", ("deny", "forbid"))):
-            attr = rf"(?m)^[ \t]*#!\[\s*(?:{'|'.join(levels)})\s*\(\s*{lint}\s*\)\s*\]"
-            if level(rust_lints, lint) not in levels and not re.search(attr, head):
-                r.error("code", f'#![{levels[0]}({lint})] or {lint} = "{levels[0]}" in the crate\'s Cargo lints', rel)
+        for source, library in targets:
+            head = source.read_text()
+            required = [("unsafe_code", ("forbid",))]
+            if library:
+                required.append(("missing_docs", ("deny", "forbid")))
+            for lint, levels in required:
+                attr = rf"(?m)^[ \t]*#!\[\s*(?:{'|'.join(levels)})\s*\(\s*{lint}\s*\)\s*\]"
+                if level(rust_lints, lint) not in levels and not re.search(attr, head):
+                    rel = source.relative_to(root).as_posix()
+                    r.error("code", f'#![{levels[0]}({lint})] or {lint} = "{levels[0]}" in the crate\'s Cargo lints', rel)
         if lint_path not in checked_clippy:
             for lint in ("unwrap_used", "expect_used"):
                 if level(clippy, lint) not in {"deny", "forbid"}:
                     r.error("code", f'{lint} = "deny" in the crate\'s Clippy lints (tests may unwrap; see clippy.toml)',
                             lint_path)
             checked_clippy.add(lint_path)
+
+
+def check_app(root: Path, cfg: config.KitToml, r: Report) -> None:
+    if not cfg.app:
+        return
+    lock = root / "Cargo.lock"
+    if lock.is_symlink() or not lock.is_file() or git(["ls-tree", "HEAD", "--", "Cargo.lock"], root, check=False) == "":
+        r.error("app", "commit a regular Cargo.lock for the application", "Cargo.lock")
+    from .app import settings
+    try:
+        settings(root, cfg)
+    except KitError as error:
+        r.error("app", str(error))
 
 
 def _workflow_events(lines: list[str]) -> set[str]:
@@ -630,7 +679,7 @@ def _workflow_events(lines: list[str]) -> set[str]:
 RELEASE_WORKFLOW = ".github/workflows/release.yml"
 
 
-def rendered_release(language, commit, version, *, pinned=False):
+def rendered_release(language, commit, version, *, pinned=False, app_port=False):
     from . import new
     template = new.TEMPLATES / language / (RELEASE_WORKFLOW + ".tmpl")
     if pinned and commit != kit_commit():
@@ -641,7 +690,7 @@ def rendered_release(language, commit, version, *, pinned=False):
         source = result.stdout.decode()
     else:
         source = template.read_text()
-    return new.render(source, {"kit_commit": commit, "kit_version": version})
+    return new.render(source, {"kit_commit": commit, "kit_version": version, "app_port": app_port})
 
 
 def check_workflows(root: Path, cfg: config.KitToml, r: Report) -> None:
@@ -665,7 +714,7 @@ def check_workflows(root: Path, cfg: config.KitToml, r: Report) -> None:
         events = _workflow_events(lines)
         if wf.name in {"release.yml", "release.yaml"}:
             try:
-                expected = rendered_release(cfg.language, cfg.kit_commit, cfg.kit_version, pinned=True)
+                expected = rendered_release(cfg.language, cfg.kit_commit, cfg.kit_version, pinned=True, app_port=bool(cfg.app))
             except KitError as error:
                 r.error("pin", str(error), rel)
             else:
@@ -770,7 +819,7 @@ def check_vendored(root: Path, cfg: config.KitToml, r: Report) -> None:
                     r.error("skills", f".agents/skills/{p.relative_to(target).as_posix()} is not in the pinned kit")
 
 
-def check_parity(root: Path, cfg: config.KitToml, r: Report) -> None:
+def check_parity(root: Path, cfg: config.KitToml, r: Report, network=False) -> None:
     present = (root / "parity.toml").is_file()
     if cfg.kind == "original":
         if present:
@@ -778,6 +827,8 @@ def check_parity(root: Path, cfg: config.KitToml, r: Report) -> None:
         return
     try:
         p = parity.load(root)
+        if network:
+            parity.check_pin(p)
     except KitError as error:
         r.error("parity", str(error))
         return
@@ -939,10 +990,11 @@ def run_checks(root: Path, network: bool = False, rev_range: str | None = None) 
     check_findability(root, cfg, r)
     check_upstream_licence(root, cfg, r)
     check_rust_code(root, cfg, r)
+    check_app(root, cfg, r)
     check_workflows(root, cfg, r)
     check_agents(root, cfg, r)
     check_vendored(root, cfg, r)
-    check_parity(root, cfg, r)
+    check_parity(root, cfg, r, network)
     check_generated(root, cfg, r)
     check_docs(root, cfg, r, network)
     if rev_range:

@@ -133,7 +133,7 @@ def findability(ctx: dict, thing: str) -> None:
     words.append(thing)
     lead = ""
     if ctx["port"]:
-        vendor, _, short = ctx["upstream_package"].partition("/")
+        vendor, _, short = ctx["upstream_package"].removeprefix("github.com/").partition("/")
         words += [short, vendor]
         lead = f"{ctx['lang_name']} port of {ctx['upstream_package']}"
     keywords = []
@@ -166,12 +166,15 @@ def context(args) -> dict:
     name, lang, kind = args.name, args.lang, args.kind
     laravel = not args.no_laravel
     prefix = f"laravel-{lang}-"
-    if laravel and not name.startswith(prefix):
+    app_port = kind == "app-port"
+    if app_port and lang != "rust":
+        raise KitError("app-port requires Rust")
+    if laravel and not app_port and not name.startswith(prefix):
         raise KitError(f"a Laravel {lang} package is named {prefix}<thing> (or pass --no-laravel)")
     if not re.fullmatch(r"[a-z][a-z0-9-]*[a-z0-9]", name):
         raise KitError("the name is lowercase letters, digits and hyphens")
-    if kind == "port" and not args.upstream:
-        raise KitError("a port needs --upstream vendor/package@version")
+    if kind in {"port", "app-port"} and not args.upstream:
+        raise KitError("a port needs --upstream vendor/package@version or github.com/owner/repo@tag")
     thing = name.removeprefix(prefix) if laravel else name
     # The docs site's slug: Rust drops the prefix (format), Go keeps `go-` (go-captcha), originals keep their name.
     slug = args.slug or (thing if not laravel or lang == "rust" else f"go-{thing}")
@@ -188,11 +191,12 @@ def context(args) -> dict:
     ctx = {
         "name": name, "slug": slug, "lang": lang, "kind": kind, "description": description,
         "laravel": laravel, "security_sensitive": bool(args.security_sensitive),
-        "port": kind == "port", "original": kind == "original", "rust": lang == "rust", "go": lang == "go",
+        "port": kind in {"port", "app-port"}, "app_port": app_port, "app_bin": name, "original": kind == "original", "rust": lang == "rust", "go": lang == "go",
         "kit_commit": commit, "kit_version": kit_version(), "year": today.year, "today": today.isoformat(),
         "lang_name": lang_name, "framework_name": framework,
         "toolchain_name": "Rust (with rustup)" if lang == "rust" else f"Go {DEFAULT_GO} or newer",
-        "crate": name, "crate_ident": name.replace("-", "_"),
+        "crate": f"{name}-core" if app_port else name,
+        "crate_ident": (name + ("-core" if app_port else "")).replace("-", "_"),
         "crate_description": description + (" Community package, not affiliated with Laravel." if laravel else ""),
         "keywords": ", ".join(f'"{k}"' for k in (["laravel", thing] if laravel else [thing])[:5]),
         "categories": '"web-programming"',
@@ -200,11 +204,22 @@ def context(args) -> dict:
         "go_doc_sentence": f"is the {name} module. " + description,
         "php_image": DEFAULT_PHP_IMAGE, "php_version": "8.4",
     }
-    if kind == "port":
+    if ctx["port"]:
+        from .parity import GITHUB_RE, github_commit
         package, _, version = args.upstream.partition("@")
-        if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", package) or not version:
-            raise KitError("--upstream is vendor/package@version, for example mews/captcha@3.5.1")
-        info = packagist(package, version)
+        github = bool(GITHUB_RE.fullmatch(package))
+        ctx["github_upstream"] = github
+        if github:
+            from .release_setup import GitHub
+            pin = github_commit(package, version)
+            url = f"https://{package}"
+            licence = GitHub(package.removeprefix("github.com/"), None, public=True)(f"license?ref={pin}") or {}
+            info = {"url": url, "commit": pin, "license": (licence.get("license") or {}).get("spdx_id"),
+                    "license_text": licence_text(url, pin)}
+        else:
+            if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", package) or not version:
+                raise KitError("--upstream is vendor/package@version or github.com/owner/repo@tag")
+            info = packagist(package, version)
         if not info:
             print(f"! could not look up {package} {version} on Packagist; fill in [upstream] in parity.toml")
         upstream_version = info.get("version", version)
@@ -220,20 +235,20 @@ def context(args) -> dict:
         ctx.update({k: "" for k in ("upstream_package", "upstream_version", "upstream_commit",
                                     "upstream_license", "upstream_license_text", "upstream_url")})
     from .licences import classify
-    licence_kind = classify(ctx["upstream_license"]) if kind == "port" else ""
+    licence_kind = classify(ctx["upstream_license"]) if ctx["port"] else ""
     ctx.update(translate=licence_kind == "translate", independent=licence_kind == "independent",
                licence_pending=licence_kind == "unknown")
     if licence_kind == "unknown":
         print(f"! the upstream licence {ctx['upstream_license']!r} isn't one the kit can classify; read the "
               "port-package skill and ask a maintainer before anyone reads the PHP source")
     source = getattr(args, "fixtures_from", None)
-    if source and kind != "port":
+    if source and not ctx["port"]:
         raise KitError("--fixtures-from is for ports")
     if source:
         from .parity import SOURCE_RE
         if not SOURCE_RE.fullmatch(source):
             raise KitError("--fixtures-from is github.com/bowerbird-si/<repo>@<40-hex sha>:<path>")
-    ctx.update({"follower": bool(source), "owner": kind == "port" and not source, "fixtures_source": source or "",
+    ctx.update({"follower": bool(source), "owner": ctx["port"] and not source, "fixtures_source": source or "",
                 "fixtures_path": "testdata/conformance" if lang == "go" else "conformance/fixtures"})
     # The toolchain that builds and runs the tools: the newest patch of the minimum Go minor. It doesn't bind
     # importers; `go` stays the minimum that `kit ci minimum` tests.
@@ -270,7 +285,8 @@ func Example() {
 
 
 def layers(lang: str, kind: str) -> list[Path]:
-    return [TEMPLATES / "common", TEMPLATES / lang, TEMPLATES / kind]
+    base = [TEMPLATES / "common", TEMPLATES / lang]
+    return base + ([TEMPLATES / "port"] if kind == "app-port" else []) + [TEMPLATES / kind]
 
 
 def generate(dest: Path, ctx: dict) -> list[str]:
@@ -280,9 +296,11 @@ def generate(dest: Path, ctx: dict) -> list[str]:
             if src.is_dir():
                 continue
             rel = src.relative_to(layer).as_posix()
+            if ctx.get("github_upstream") and rel == "conformance/php/composer.json.tmpl":
+                continue
             if ctx.get("follower") and rel.startswith("conformance/"):
                 continue  # a follower has no PHP oracle of its own: its fixtures come from the owner
-            rel = rel.replace("__crate__", ctx["crate"]).replace("__pkg__", ctx["go_package"])
+            rel = rel.replace("__crate__", ctx["crate"]).replace("__bin__", ctx.get("app_bin", "")).replace("__pkg__", ctx["go_package"])
             if rel.endswith(".tmpl"):
                 rel = rel[: -len(".tmpl")]
                 body = render(src.read_text(), ctx)
@@ -308,11 +326,13 @@ def finish(dest: Path, ctx: dict) -> None:
     if not link.is_symlink():
         link.symlink_to("../.agents/skills")
     if ctx["lang"] == "rust":
-        crate_dir = dest / "crates" / ctx["crate"]
-        for f in ("README.md", "LICENSE") + (("NOTICE",) if ctx["port"] else ()):
-            target = crate_dir / f
-            if not target.exists():
-                target.symlink_to(f"../../{f}")
+        crates = [ctx["crate"]] + ([ctx["app_bin"]] if ctx.get("app_port") else [])
+        for crate in crates:
+            crate_dir = dest / "crates" / crate
+            for f in ("README.md", "LICENSE") + (("NOTICE",) if ctx["port"] else ()):
+                target = crate_dir / f
+                if not target.exists():
+                    target.symlink_to(f"../../{f}")
 
 
 def main(args) -> int:

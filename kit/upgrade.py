@@ -158,7 +158,7 @@ def _upgrade(root: Path) -> int:
     if count != 1:
         raise KitError(f"{WORKFLOW} must contain one call to the kit's reusable workflow")
     release = root / oss_check.RELEASE_WORKFLOW
-    release_wrapper = oss_check.rendered_release(cfg.language, commit, version)
+    release_wrapper = oss_check.rendered_release(cfg.language, commit, version, app_port=bool(cfg.app))
     link = root / SKILLS_LINK
     if link.exists() and not link.is_symlink():
         raise KitError(f"move {SKILLS_LINK} before upgrading so the kit can install its symlink")

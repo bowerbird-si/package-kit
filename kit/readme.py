@@ -54,18 +54,20 @@ def _crate_framework(m: dict, top: dict) -> str:
 
 
 def _rust_info(root: Path, cfg: KitToml) -> dict:
-    from .oss_check import cargo_manifests, publishable, rust_version, _field
+    from .oss_check import cargo_manifests, publishable, rust_version, rust_lib, _field
     top, members = cargo_manifests(root)
-    crates, frameworks = [], {}
-    for _, m in members:
+    crates, libraries, frameworks = [], [], {}
+    for path, m in members:
         if not publishable(m):
             continue
         crate = m["package"]["name"]
         crates.append(crate)
+        if cfg.app and rust_lib(path, m):
+            libraries.append(crate)
         frameworks[crate] = _crate_framework(m, top)
     main = cfg.name if cfg.name in crates else (crates[0] if crates else cfg.name)
     framework = frameworks.get(main) or next((v for v in frameworks.values() if v), "")
-    return {"crates": crates, "main": main, "framework": framework, "frameworks": frameworks,
+    return {"crates": crates, "libraries": libraries, "main": main, "framework": framework, "frameworks": frameworks,
             "toolchain": rust_version(root),
             "mit_only": all(_field(m, top, "license") == "MIT" for _, m in members if publishable(m))}
 
@@ -127,7 +129,7 @@ def badge_list(root: Path, cfg: KitToml) -> list[tuple[str, str, str, str]]:
     guide = f"https://oss.bowerbird.si/{cfg.slug}/" if listed(root) else "docs/index.md"
     if cfg.language == "rust":
         info = _rust_info(root, cfg)
-        crate = info["main"]
+        crate = cfg.app.bin if cfg.app else info["main"]
         if cfg.independent_crates and released:
             from .stats import crate_releases
             dated = crate_releases(root)
@@ -136,8 +138,10 @@ def badge_list(root: Path, cfg: KitToml) -> list[tuple[str, str, str, str]]:
         if released:
             row.append(("registry", "crates.io", f"{SHIELDS}/crates/v/{crate}?style=flat&logo=rust&label=crates.io",
                         f"https://crates.io/crates/{crate}"))
-            row.append(("docs", "docs.rs", f"{SHIELDS}/docsrs/{crate}?style=flat&logo=docsdotrs&label=docs.rs",
-                        f"https://docs.rs/{crate}"))
+            docs = next(iter(info["libraries"]), "") if cfg.app else crate
+            if docs:
+                row.append(("docs", "docs.rs", f"{SHIELDS}/docsrs/{docs}?style=flat&logo=docsdotrs&label=docs.rs",
+                            f"https://docs.rs/{docs}"))
         else:
             row.append(("docs", "docs", static_badge("docs", "guide", "blue", "readthedocs"), guide))
     else:
@@ -243,6 +247,20 @@ def compatibility(root: Path, cfg: KitToml) -> str:
     return f"| Module | Framework | Go |\n| --- | --- | --- |\n| `{info['module']}` | {framework} | {info['toolchain']} |"
 
 
+def install(root: Path, cfg: KitToml) -> str:
+    from .stats import latest_release
+    app = cfg.app
+    lines = [f"- Install from crates.io with `cargo install --locked {app.bin}`."]
+    if app.binaries:
+        lines.append(f"- Download an archive for your platform from [GitHub Releases]"
+                     f"(https://github.com/bowerbird-si/{cfg.name}/releases).")
+    if app.image:
+        release = latest_release(root)
+        version = release["version"] if release else "<version>"
+        lines.append(f"- Run the image with `docker run ghcr.io/bowerbird-si/{cfg.name}:{version}`.")
+    return "\n".join(lines)
+
+
 def generate(root: Path, cfg: KitToml) -> dict[str, str]:
     out = {"badges": badges(root, cfg), "counts": counts(root, cfg), "compatibility": compatibility(root, cfg)}
     if cfg.language == "go":
@@ -253,13 +271,15 @@ def generate(root: Path, cfg: KitToml) -> dict[str, str]:
         )
     if cfg.is_port and (root / "parity.toml").is_file():
         out["parity"] = parity.table(parity.load(root))
+    if cfg.app:
+        out["install"] = install(root, cfg)
     return out
 
 
 def required(cfg: KitToml) -> set[str]:
     return {"badges", "compatibility"} | ({"parity"} if cfg.is_port else set()) | (
         {"licence"} if cfg.language == "go" and cfg.license != "MIT" else set()
-    )
+    ) | ({"install"} if cfg.app else set())
 
 
 def _with_disclaimer(text: str, *, readme: bool = False) -> str:

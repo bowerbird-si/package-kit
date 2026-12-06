@@ -3,5 +3,14 @@
 # regenerate`, which uses the PHP image pinned in parity.toml.
 set -eu
 cd "$(dirname "$0")/php"
+{{#github_upstream}}
+upstream_dir=$(mktemp -d)
+trap 'rm -rf "$upstream_dir"' EXIT
+curl -fsSL "https://codeload.github.com/${KIT_UPSTREAM_REPOSITORY#github.com/}/tar.gz/${KIT_UPSTREAM_COMMIT}" -o "$upstream_dir/source.tar.gz"
+tar -xzf "$upstream_dir/source.tar.gz" -C "$upstream_dir" --strip-components=1
+KIT_UPSTREAM_DIR="$upstream_dir" php generate.php
+{{/github_upstream}}
+{{^github_upstream}}
 composer install --no-interaction --no-progress --quiet
 php generate.php
+{{/github_upstream}}

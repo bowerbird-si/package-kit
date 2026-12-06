@@ -14,11 +14,15 @@ url = "{{upstream_url}}"
 image = "{{php_image}}"
 php = "{{php_version}}"
 
+{{^github_upstream}}
 [environment.packages]
 "{{upstream_package}}" = "{{upstream_version}}"
+{{/github_upstream}}
 
 [regenerate]
+{{^github_upstream}}
 setup = "install-php-extensions @composer >/dev/null"
+{{/github_upstream}}
 command = "{{regen_command}}"
 outputs = ["{{regen_output}}"]
 

@@ -15,6 +15,7 @@ import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import quote
 
 from .util import KitError, git, run, which
 
@@ -24,6 +25,8 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 IMAGE_RE = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]*$")
 SOURCE_RE = re.compile(r"^github\.com/(?P<repo>bowerbird-si/[A-Za-z0-9._-]+)@(?P<sha>[0-9a-f]{40}):(?P<path>[^\s]+)$")
+GITHUB_RE = re.compile(r"github\.com/([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*)")
+TAG_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
 TOP_KEYS = {"schema", "upstream", "environment", "regenerate", "fixtures", "parity", "ability"}
 
 
@@ -86,6 +89,36 @@ class Parity:
         return f"{self.package} {'.'.join(parts[:2])}"
 
 
+def github_commit(package: str, tag: str) -> str:
+    """Resolve the tag (not a branch), peeling annotated tags to a commit."""
+    from .release_setup import GitHub
+    match = GITHUB_RE.fullmatch(package)
+    if not match or not TAG_RE.fullmatch(tag):
+        raise KitError("GitHub upstream must be github.com/owner/repo at a tag")
+    api = GitHub(match[1], None, public=True)
+    ref = api("git/ref/tags/" + quote(tag, safe=""))
+    if not isinstance(ref, dict) or ref.get("ref") != "refs/tags/" + tag:
+        raise KitError(f"{package}: no GitHub tag {tag}")
+    obj = ref.get("object")
+    for _ in range(10):
+        if not isinstance(obj, dict) or not SHA_RE.fullmatch(str(obj.get("sha", ""))):
+            break
+        if obj.get("type") == "commit":
+            return obj["sha"]
+        if obj.get("type") != "tag":
+            break
+        record = api(f"git/tags/{obj['sha']}") or {}
+        obj = record.get("object")
+    raise KitError(f"{package}: tag {tag} does not resolve to a commit")
+
+
+def check_pin(p: Parity) -> None:
+    if GITHUB_RE.fullmatch(p.package):
+        found = github_commit(p.package, p.version)
+        if found != p.commit:
+            raise KitError(f"{p.package}: tag {p.version} resolves to {found}, not {p.commit}")
+
+
 def _need(table: dict, key: str, kind, where: str):
     value = table.get(key)
     if not isinstance(value, kind) or (kind is str and not value.strip()):
@@ -119,6 +152,11 @@ def load(root: Path) -> Parity:
     url = _need(up, "url", str, "[upstream]")
     if not url.startswith("https://"):
         raise KitError("parity.toml [upstream] url must be https")
+    package = _need(up, "package", str, "[upstream]")
+    version = _need(up, "version", str, "[upstream]")
+    if package.startswith("github.com/") and (
+            not GITHUB_RE.fullmatch(package) or url != f"https://{package}" or not TAG_RE.fullmatch(version)):
+        raise KitError("parity.toml [upstream] GitHub pin needs github.com/owner/repo, its https URL and a tag")
     porting = up.get("porting", "")
     if porting not in ("", "independent"):
         raise KitError('parity.toml [upstream] porting can only be "independent"')
@@ -183,7 +221,7 @@ def load(root: Path) -> Parity:
                                  core=core, tests=tests,
                                  reason=str(row.get("reason", ""))))
     return Parity(
-        path=path, package=_need(up, "package", str, "[upstream]"), version=_need(up, "version", str, "[upstream]"),
+        path=path, package=package, version=version,
         commit=commit, license=_need(up, "license", str, "[upstream]"), url=url, image=image,
         php=str(env.get("php", "")), packages={str(k): str(v) for k, v in env.get("packages", {}).items()},
         command=command, setup=str(regen.get("setup", "")), outputs=[str(o) for o in outputs],
@@ -294,6 +332,7 @@ def regenerate(p: Parity, local: bool = False) -> None:
     if p.fixture_source != "self":
         raise KitError("this package reads shared fixtures; refresh them with `kit parity sync`")
     script = " && ".join(s for s in (p.setup, p.command) if s)
+    env = {"KIT_UPSTREAM_REPOSITORY": p.package, "KIT_UPSTREAM_COMMIT": p.commit} if GITHUB_RE.fullmatch(p.package) else {}
     if p.image and not local:
         if not which("docker"):
             raise KitError("docker is needed to regenerate in the pinned image (or pass --local to use the "
@@ -303,9 +342,10 @@ def regenerate(p: Parity, local: bool = False) -> None:
         # the caller afterwards, whatever the command's result.
         inner = f"({script}); rc=$?; chown -R {uid}:{gid} /work; exit $rc"
         run(["docker", "run", "--rm", "-v", f"{p.root}:/work", "-w", "/work", "-e", "COMPOSER_ALLOW_SUPERUSER=1",
+             *(arg for key, value in env.items() for arg in ("-e", f"{key}={value}")),
              "--entrypoint", "sh", p.image, "-c", inner], cwd=p.root)
     else:
-        run(script, cwd=p.root)
+        run(script, cwd=p.root, env=env)
 
 
 DIFF_LINES = 200

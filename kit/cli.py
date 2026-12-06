@@ -1,6 +1,6 @@
 """The `kit` command line.
 
-    kit new <name> --lang rust|go --kind port|original [--upstream vendor/package@version] [--dir DIR]
+    kit new <name> --lang rust|go --kind port|app-port|original [--upstream vendor/package@version] [--dir DIR]
     kit ci [STEP ...] [--list]                 run the package's checks (what CI runs)
     kit oss-check [--network] [--range A..B]   the standards checks
     kit readme [--check]                       regenerate the README's generated sections
@@ -48,8 +48,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("new", help="generate a package repository")
     p.add_argument("name", help="laravel-rust-<thing>, laravel-go-<thing>, or an original package's name")
     p.add_argument("--lang", required=True, choices=["rust", "go"])
-    p.add_argument("--kind", required=True, choices=["port", "original"])
-    p.add_argument("--upstream", help="ports: vendor/package@version of the PHP package")
+    p.add_argument("--kind", required=True, choices=["port", "app-port", "original"])
+    p.add_argument("--upstream", help="ports: vendor/package@version or github.com/owner/repo@tag")
     p.add_argument("--fixtures-from", help="ports that share another port's fixtures: "
                    "github.com/bowerbird-si/<repo>@<40-hex sha>:<path>")
     p.add_argument("--slug", help="the docs site slug (default: laravel-rust-x gives x, laravel-go-x gives go-x, other names stay)")
