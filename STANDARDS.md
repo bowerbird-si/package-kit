@@ -33,14 +33,17 @@ rest is checked in review.
 ## 1. Naming
 
 - Rust crates are named `laravel-rust-<thing>`. A Laravel adapter and its framework-free core are
-  `laravel-rust-<thing>` and `laravel-rust-<thing>-core`. An application port uses its own name for the
-  repository and as its crates' prefix (`oxshelf`, `oxshelf-core`).
+  `laravel-rust-<thing>` and `laravel-rust-<thing>-core`.
+- Blade companion packages, built on the oxblade engine, are named `oxblade-<thing>` (`oxblade-icons`,
+  `oxblade-matice`).
+- Application ports are named `ox<name>`, and use that name for the repository and as their crates' prefix
+  (`oxshelf` and `oxshelf-core`, `oxdall`).
 - Go modules are `github.com/bowerbird-si/laravel-go-<thing>`.
 - The repository has the same name as the main crate or module.
 - The package's slug on the docs site (`[package] slug` in `kit.toml`, set by `kit new`) is the name without
   its framework prefix for Rust (`laravel-rust-format` is `format`), keeps a `go-` prefix for Go
   (`laravel-go-captcha` is `go-captcha`), and is the package's own name for original packages with their own
-  name (`oxblade`).
+  name (`oxblade`), Blade companion packages (`oxblade-icons`) and application ports (`oxshelf`).
 - Before a name is taken, check for collisions: the GitHub repository, the crate and its companion crates
   on crates.io, the Go module path, and the slug on the docs site.
 - Original packages may use another name when the package is not tied to Laravel. They still check for

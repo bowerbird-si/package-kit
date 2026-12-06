@@ -169,8 +169,11 @@ def context(args) -> dict:
     app_port = kind == "app-port"
     if app_port and lang != "rust":
         raise KitError("app-port requires Rust")
-    if laravel and not app_port and not name.startswith(prefix):
-        raise KitError(f"a Laravel {lang} package is named {prefix}<thing> (or pass --no-laravel)")
+    blade_companion = lang == "rust" and name.startswith("oxblade-")
+    if laravel and not app_port and not blade_companion and not name.startswith(prefix):
+        raise KitError(f"a Laravel {lang} package is named {prefix}<thing>"
+                       + (" or oxblade-<thing> for a Blade companion" if lang == "rust" else "")
+                       + " (or pass --no-laravel)")
     if not re.fullmatch(r"[a-z][a-z0-9-]*[a-z0-9]", name):
         raise KitError("the name is lowercase letters, digits and hyphens")
     if kind in {"port", "app-port"} and not args.upstream:

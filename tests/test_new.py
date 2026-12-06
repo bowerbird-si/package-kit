@@ -165,3 +165,15 @@ class SlugTests(PackageTestCase):
         _, rust = self.package("rust", "original")
         _, go = self.package("go", "original")
         self.assertEqual((rust.slug, go.slug), ("demo", "go-demo"))
+
+
+class BladeCompanionNameTests(PackageTestCase):
+    def test_oxblade_companion_is_a_laravel_package_with_its_own_slug(self):
+        root = self.scratch / "oxblade-demo"
+        code, _, error = self.cli("new", "oxblade-demo", "--lang", "rust", "--kind", "original", "--dir", str(root),
+                                  "--description", "Generate demo values")
+        self.assertEqual(code, 0, error)
+        cfg = config.load(root)
+        self.assertTrue(cfg.laravel)
+        self.assertEqual(cfg.slug, "oxblade-demo")
+        self.assertIn("Community package, not affiliated with Laravel.", (root / "README.md").read_text())

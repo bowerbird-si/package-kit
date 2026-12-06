@@ -5,6 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `STANDARDS.md` section 1 names Blade companion packages (`oxblade-<thing>`) and application ports
+  (`ox<name>`). `kit new` accepts an `oxblade-<thing>` name for a Laravel package without `--no-laravel`.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added
