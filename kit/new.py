@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import readme, skills
+from . import parity, readme, skills
 from .util import KIT_ROOT, KitError, git, kit_commit, kit_dirty, kit_version
 
 TEMPLATES = KIT_ROOT / "templates"
@@ -133,7 +133,7 @@ def findability(ctx: dict, thing: str) -> None:
     words.append(thing)
     lead = ""
     if ctx["port"]:
-        vendor, _, short = ctx["upstream_package"].removeprefix("github.com/").partition("/")
+        vendor, _, short = parity.upstream_name(ctx["upstream_package"]).partition("/")
         words += [short, vendor]
         lead = f"{ctx['lang_name']} port of {ctx['upstream_package']}"
     keywords = []
@@ -158,7 +158,7 @@ def findability(ctx: dict, thing: str) -> None:
                               f"is the {ctx['name']} module: {rest}")
     topics = ["laravel", f"laravel-{ctx['lang']}", ctx["lang"], thing] if ctx["laravel"] else [ctx["lang"], thing]
     if ctx["port"]:
-        topics.append(re.sub(r"[^a-z0-9-]", "-", ctx["upstream_package"].lower().replace("/", "-")))
+        topics.append(parity.upstream_topic(ctx["upstream_package"]))
     ctx["topics"] = " ".join(dict.fromkeys(topics))
 
 

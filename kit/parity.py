@@ -30,6 +30,15 @@ TAG_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
 TOP_KEYS = {"schema", "upstream", "environment", "regenerate", "fixtures", "parity", "ability"}
 
 
+def upstream_name(package: str) -> str:
+    """The lowercase vendor/package or owner/repository used for discovery, not for pins."""
+    return package.lower().removeprefix("github.com/")
+
+
+def upstream_topic(package: str) -> str:
+    return re.sub(r"[^a-z0-9-]", "-", upstream_name(package))
+
+
 @dataclass
 class Ability:
     id: str

@@ -534,7 +534,7 @@ def check_findability(root: Path, cfg: config.KitToml, r: Report) -> None:
     if cfg.language != "rust" or not (root / "Cargo.toml").is_file():
         return
     top, members = cargo_manifests(root)
-    vendor, _, short = upstream.lower().removeprefix("github.com/").partition("/")
+    vendor, _, short = parity.upstream_name(upstream).partition("/")
     for path, m in members:
         if not publishable(m):
             continue
@@ -969,7 +969,7 @@ def check_github(root: Path, cfg: config.KitToml, r: Report) -> None:
     wanted = set(REQUIRED_TOPICS[cfg.language]) if cfg.laravel else {cfg.language}
     upstream = _upstream(root)
     if upstream:
-        wanted.add(re.sub(r"[^a-z0-9-]", "-", upstream.lower().replace("/", "-")))
+        wanted.add(parity.upstream_topic(upstream))
     missing = wanted - set(data.get("topics", []))
     if missing:
         r.error("github", f"add the repository topics {', '.join(sorted(missing))} (and the package's domain)")

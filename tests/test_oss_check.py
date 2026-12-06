@@ -436,6 +436,33 @@ class ContributorCommitTests(PackageTestCase):
 
 
 class FindabilityTests(PackageTestCase):
+    def test_upstream_topics_use_only_vendor_and_package(self):
+        root, cfg = self.package()
+        for package, topic in (("mews/captcha", "mews-captcha"),
+                               ("github.com/LinuxServer/Heimdall", "linuxserver-heimdall")):
+            with self.subTest(package=package):
+                if package != "mews/captcha":
+                    replace(root, "parity.toml", 'package = "mews/captcha"', f'package = "{package}"')
+                    replace(root, "parity.toml", UPSTREAM["url"], f"https://{package}")
+                ctx = dict(laravel=True, port=True, lang="rust", lang_name="Rust", upstream_package=package,
+                           upstream_url=f"https://example.com/{package}", description="A port.")
+                new.findability(ctx, "demo")
+                self.assertEqual(ctx["topics"].split(), ["laravel", "laravel-rust", "rust", "demo", topic])
+
+                metadata = dict(description=cfg.description, homepage=f"https://oss.bowerbird.si/{cfg.slug}/",
+                                topics=ctx["topics"].split())
+                with patch.object(oss_check, "_github", side_effect=[metadata, {"enabled": True}]):
+                    report = oss_check.Report()
+                    oss_check.check_github(root, cfg, report)
+                    self.assertEqual(report.findings, [])
+
+                metadata["topics"] = [t for t in metadata["topics"] if t != topic]
+                with patch.object(oss_check, "_github", side_effect=[metadata, {"enabled": True}]):
+                    report = oss_check.Report()
+                    oss_check.check_github(root, cfg, report)
+                    self.assertEqual([f.message for f in report.errors],
+                                     [f"add the repository topics {topic} (and the package's domain)"])
+
     def test_github_upstream_keywords_ignore_case(self):
         root = self.scratch / "laravel-rust-demo"
         with patch.object(parity, "github_commit", return_value=UPSTREAM["commit"]), \
