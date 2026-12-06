@@ -5,6 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Decision 0005: application ports (`kind = "app-port"`), published to crates.io and as attested
+  release binaries and an OCI image. Not implemented yet.
+
 ### Changed
 
 - Expanded the `package-docs` skill and `STANDARDS.md` section 6 to define the standard for package
