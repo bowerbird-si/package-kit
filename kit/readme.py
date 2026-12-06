@@ -266,14 +266,21 @@ def add_app_install(root: Path, cfg: KitToml) -> bool:
     from .oss_check import _strip_code
 
     path = root / "README.md"
+    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+        raise KitError("README.md must be a regular file inside the package, not a symlink")
     if not path.is_file():
         return False
     text = path.read_text()
-    if "<!-- kit:install -->" in text or "<!-- /kit:install -->" in text:
+    start, end = "<!-- kit:install -->", "<!-- /kit:install -->"
+    if start in text or end in text:
+        if (text.count(start) != 1 or text.count(end) != 1
+                or not any(m["name"] == "install" for m in MARKER_RE.finditer(text))):
+            raise KitError(f"README.md has an invalid install marker pair. Repair it so {start} and {end} occur "
+                           "once in order, or remove the stray markers before upgrading.")
         return False
     lines = text.splitlines(keepends=True)
     headings = [(i, line) for i, line in enumerate(_strip_code(text).splitlines()) if line.startswith("## ")]
-    block = f"<!-- kit:install -->\n{install(root, cfg)}\n<!-- /kit:install -->"
+    block = f"{start}\n{install(root, cfg)}\n{end}"
     existing = next((i + 1 for i, line in headings if line.rstrip() == "## Install"), None)
     if existing is None:
         index = headings[0][0] if headings else len(lines)

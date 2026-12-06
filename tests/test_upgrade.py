@@ -2,6 +2,7 @@ import unittest
 import contextlib
 import io
 import os
+import shutil
 import subprocess
 from argparse import Namespace
 from unittest.mock import patch
@@ -13,14 +14,65 @@ from test_ci import GeneratedTestCase
 
 
 class UpgradeTests(GeneratedTestCase):
+    def kit_source(self):
+        checkout = self.scratch / "kit-source"
+        git(["clone", "-q", "--no-local", "--depth", "1", "--no-tags", str(KIT_ROOT), str(checkout)], self.scratch)
+        return checkout
+
+    def fixture_runner(self, checkout, root):
+        remote = self.scratch / "kit.git"
+        git(["clone", "-q", "--bare", str(checkout), str(remote)], self.scratch)
+        # Substitute the local transport at the Git executable boundary, after testing
+        # the URL and configuration the real Git would see. The wrapper has no test mode.
+        commands = self.scratch / "commands"
+        commands.mkdir()
+        block = self.scratch / "block-network"
+        tmp = self.scratch / "tmp"
+        tmp.mkdir()
+        shim = commands / "git"
+        shim.write_text(f"""#!/usr/bin/env python3
+import os, stat, subprocess, sys
+from pathlib import Path
+
+git = {shutil.which("git")!r}
+args = sys.argv[1:]
+if "fetch" in args:
+    config = ["protocol.allow=never", "protocol.https.allow=always", "http.followRedirects=false"]
+    assert all(value in args for value in config), args
+    assert os.environ["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert os.environ["GIT_CONFIG_GLOBAL"] == "/dev/null"
+    directory = Path(args[args.index("-C") + 1])
+    assert directory == directory.resolve()
+    assert directory.stat().st_uid == os.getuid()
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    url = args[-2]
+    assert url == {KIT_URL!r}
+    effective = subprocess.check_output([git, "-C", str(directory), "ls-remote", "--get-url", url], text=True)
+    assert effective.strip() == url, effective
+    if Path({str(block)!r}).exists():
+        sys.exit("fixture blocked fetch of " + url)
+    args[-2] = {remote.as_uri()!r}
+    args[0:0] = ["-c", "protocol.file.allow=always"]
+os.execv(git, [git, *args])
+""")
+        shim.chmod(0o755)
+        env = dict(os.environ, KIT_HOME="", KIT_ALLOW_DIRTY="", TMPDIR=str(tmp),
+                   XDG_CACHE_HOME=str(self.scratch / "cache"), PATH=f"{commands}:{os.environ['PATH']}")
+
+        def run(*args, **overrides):
+            result = subprocess.run([str(root / "scripts/kit"), *args], cwd=root,
+                                    env=dict(env, **overrides), capture_output=True, text=True)
+            self.assertEqual(list(tmp.iterdir()), [], "temporary checkout was not removed")
+            return result
+
+        return run, remote, block
+
     def test_wrapper_upgrades_from_official_tag_or_sha(self):
         root = self.generate()
         launcher = root / "scripts/kit"
         wrapper = launcher.read_bytes()
         original = (root / "kit.toml").read_bytes()
-        checkout = self.scratch / "kit-source"
-        remote = self.scratch / "kit.git"
-        git(["clone", "-q", "--no-local", "--depth", "1", "--no-tags", str(KIT_ROOT), str(checkout)], self.scratch)
+        checkout = self.kit_source()
         (checkout / "VERSION").write_text("1.2.3\n")
         self.commit(checkout, "chore: test kit upgrade")
         sha = git(["rev-parse", "HEAD"], checkout)
@@ -28,18 +80,17 @@ class UpgradeTests(GeneratedTestCase):
         git(["-c", "user.name=Bowerbird SI", "-c", "user.email=unused",
              "tag", "-am", "Kit release", tag], checkout)
         git(["update-ref", "refs/heads/kit-v9.9.9", sha], checkout)
-        git(["clone", "-q", "--bare", str(checkout), str(remote)], self.scratch)
-        env = dict(os.environ, KIT_HOME="", KIT_ALLOW_DIRTY="", GIT_ALLOW_PROTOCOL="file",
-                   GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{remote.as_uri()}.insteadOf",
-                   GIT_CONFIG_VALUE_0=KIT_URL)
+        run, remote, block = self.fixture_runner(checkout, root)
+        cache = self.scratch / "cache" / "bowerbird-kit" / f"kit-{sha}"
+        cache.parent.mkdir(parents=True)
 
-        def run(*args, **overrides):
-            return subprocess.run([str(launcher), *args], cwd=root,
-                                  env=dict(env, **overrides), capture_output=True, text=True)
-
-        for i, target in enumerate((tag, sha.upper())):
+        # Both entries have the expected HEAD. The first is a modified checkout and
+        # the second is a symlink to it. Neither must be executed by upgrade --to.
+        git(["clone", "-q", str(remote), str(cache)], self.scratch)
+        poisoned = 'raise SystemExit("executed cached working tree")\n'
+        (cache / "bin/kit").write_text(poisoned)
+        for target in (tag, sha.upper()):
             with self.subTest(target=target):
-                env["XDG_CACHE_HOME"] = str(self.scratch / f"cache-{i}")
                 launcher.write_bytes(wrapper)
                 (root / "kit.toml").write_bytes(original)
                 result = run("upgrade", "--to", target)
@@ -47,12 +98,28 @@ class UpgradeTests(GeneratedTestCase):
                 self.assertIn("to v1.2.3", result.stdout)
                 cfg = config.load(root)
                 self.assertEqual((cfg.kit_version, cfg.kit_commit), ("1.2.3", sha))
-                cache = self.scratch / f"cache-{i}" / "bowerbird-kit"
-                self.assertEqual(list(cache.iterdir()), [cache / f"kit-{sha}"])
-                launcher.write_bytes(wrapper)
-                result = run("--version", GIT_ALLOW_PROTOCOL="")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.strip(), "kit 1.2.3")
+                self.assertEqual((cache / "bin/kit").read_text(), poisoned)
+                if target == tag:
+                    moved = self.scratch / "poisoned-cache"
+                    cache.rename(moved)
+                    cache.symlink_to(moved, target_is_directory=True)
+
+        launcher.write_bytes(wrapper)
+        result = run("--version")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsafe cache directory", result.stderr)
+        cache.unlink()
+        result = run("--version")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        block.touch()
+        result = run("--version")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "kit 1.2.3")
+        cache.chmod(0o770)
+        result = run("--version")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsafe cache directory", result.stderr)
+        block.unlink()
 
         for args in (("--to",), ("--to", "main"), ("--to", "kit-v9.9.9"),
                      ("--to", sha[:12]), ("--to", "kit-v1.2.3\nextra")):
@@ -61,7 +128,19 @@ class UpgradeTests(GeneratedTestCase):
                 result = run("upgrade", *args)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual((root / "kit.toml").read_bytes(), original)
-        result = run("upgrade", KIT_HOME=str(checkout), GIT_ALLOW_PROTOCOL="")
+        # The fixture contains the tag, but isn't the official repository. With the
+        # official transport blocked, local, global and injected rewrites must not find it.
+        block.touch()
+        git(["config", f"url.{remote.as_uri()}.insteadOf", KIT_URL], root)
+        gitconfig = self.scratch / "gitconfig"
+        gitconfig.write_text(f'[url "{remote.as_uri()}"]\n\tinsteadOf = {KIT_URL}\n')
+        result = run("upgrade", "--to", tag, GIT_CONFIG_GLOBAL=str(gitconfig), GIT_ALLOW_PROTOCOL="file",
+                     GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{remote.as_uri()}.insteadOf",
+                     GIT_CONFIG_VALUE_0=KIT_URL)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"fixture blocked fetch of {KIT_URL}", result.stderr)
+        self.assertEqual((root / "kit.toml").read_bytes(), original)
+        result = run("upgrade", KIT_HOME=str(checkout))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(config.load(root).kit_commit, sha)
 
@@ -75,9 +154,7 @@ class UpgradeTests(GeneratedTestCase):
         custom.mkdir()
         (custom / "SKILL.md").write_text("Package-specific skill.\n")
 
-        fake_kit = self.scratch / "kit"
-        fake_kit.mkdir()
-        git(["init", "-q", "-b", "main"], fake_kit)
+        fake_kit = self.kit_source()
         old_skill = fake_kit / "skills/retired/SKILL.md"
         old_skill.parent.mkdir(parents=True)
         old_skill.write_text("Retired kit skill.\n")
@@ -89,18 +166,15 @@ class UpgradeTests(GeneratedTestCase):
         workflow = root / upgrade.WORKFLOW
         workflow.write_text(workflow.read_text().replace(old_cfg.kit_commit, old_sha))
         old_skill.unlink()
+        (fake_kit / "VERSION").write_text("0.2.0\n")
         (fake_kit / "CHANGELOG.md").write_text("# Changelog\n\n## [0.2.0]\n\n- Removed a skill.\n")
         self.commit(fake_kit, "chore: retire kit skill")
         sha = git(["rev-parse", "HEAD"], fake_kit)
         vendored = root / ".agents/skills" / skills.kit_skills()[0] / "SKILL.md"
         vendored.write_text("Stale content.\n")
-        (root / "scripts/kit").write_text("old launcher\n")
-
-        with patch.object(upgrade, "KIT_ROOT", fake_kit), \
-             patch.object(upgrade, "kit_commit", return_value=sha), \
-             patch.object(upgrade, "kit_version", return_value="0.2.0"), \
-             contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(upgrade.main(root, Namespace(adopt=False)), 0)
+        run, _, _ = self.fixture_runner(fake_kit, root)
+        result = run("upgrade", "--to", sha)
+        self.assertEqual(result.returncode, 0, result.stderr)
         cfg = config.load(root)
         self.assertEqual((cfg.kit_version, cfg.kit_commit), ("0.2.0", sha))
         self.assertIn(f"@{sha} # kit-v0.2.0", workflow.read_text())
@@ -110,8 +184,8 @@ class UpgradeTests(GeneratedTestCase):
         self.assertTrue(custom.is_dir())
         self.assertEqual(os.readlink(root / ".claude/skills"), "../.agents/skills")
         self.assertTrue(os.access(root / "scripts/kit", os.X_OK))
-        self.assertIn("Removed a skill.", output.getvalue())
-        self.assertIn("chore: upgrade the package kit to v0.2.0", output.getvalue())
+        self.assertIn("Removed a skill.", result.stdout)
+        self.assertIn("chore: upgrade the package kit to v0.2.0", result.stdout)
 
     def test_upgrade_refuses_dirty_kit_before_editing(self):
         root = self.generate()
@@ -138,13 +212,17 @@ class UpgradeTests(GeneratedTestCase):
 
 
 class AppUpgradeTests(PackageTestCase):
-    def test_upgrading_a_port_adds_install_section_and_dockerfile(self):
+    def app_package(self):
         root, cfg = self.package()
         replace(root, "kit.toml", 'kind = "port"', 'kind = "app-port"')
         with cfg.path.open("a") as out:
             out.write(f'\n[app]\nbin = "{cfg.name}"\n')
         put(root, f"crates/{cfg.name}/src/main.rs", "//! App entry point.\nfn main() {}\n")
         put(root, "Cargo.lock", f'version = 4\n\n[[package]]\nname = "{cfg.name}"\nversion = "0.1.0"\n')
+        return root, cfg
+
+    def test_upgrading_a_port_adds_install_section_and_dockerfile(self):
+        root, cfg = self.app_package()
         commit(root)
 
         with patch.dict(os.environ, KIT_ALLOW_DIRTY="1"):
@@ -172,6 +250,44 @@ class AppUpgradeTests(PackageTestCase):
         self.assertNotIn("Added:", out)
         self.assertEqual(dockerfile.read_text(), custom)
         self.assertEqual((root / "README.md").read_text(), readme)
+
+    def test_upgrade_refuses_app_readme_symlinks_without_changes(self):
+        root, _ = self.app_package()
+        readme = root / "README.md"
+        original = readme.read_bytes()
+        for target in (self.scratch / "outside.md", root / "inside.md", self.scratch / "missing.md"):
+            with self.subTest(target=target.name):
+                readme.unlink()
+                if target.name != "missing.md":
+                    target.write_bytes(original)
+                readme.symlink_to(target)
+                self.assert_app_upgrade_refused(root, "README.md must be a regular file inside the package")
+                if target.name == "missing.md":
+                    self.assertFalse(target.exists())
+                else:
+                    self.assertEqual(target.read_bytes(), original)
+                self.assertEqual(readme.readlink(), target)
+
+    def test_upgrade_reports_incomplete_app_install_markers_without_changes(self):
+        root, _ = self.app_package()
+        readme = root / "README.md"
+        original = readme.read_text()
+        for markers in ("<!-- kit:install -->", "<!-- /kit:install -->",
+                        "<!-- /kit:install -->\n<!-- kit:install -->"):
+            with self.subTest(markers=markers):
+                readme.write_text(f"{original}\n{markers}\n")
+                self.assert_app_upgrade_refused(root, "README.md has an invalid install marker pair. Repair it")
+
+    def assert_app_upgrade_refused(self, root, message):
+        # Pin to a different SHA so a premature pin write can't pass the clean-worktree check.
+        config.set_pin(root / "kit.toml", "0.0.1", "a" * 40)
+        # Ensure each subtest has a change to commit even when only a symlink target changed.
+        commit(root)
+        with patch.dict(os.environ, KIT_ALLOW_DIRTY="1"):
+            code, _, error = self.cli("--root", str(root), "upgrade")
+        self.assertNotEqual(code, 0)
+        self.assertIn(message, error)
+        self.assertEqual(git(["status", "--porcelain"], root), "")
 
 
 class DetectTests(unittest.TestCase):

@@ -165,6 +165,8 @@ def _upgrade(root: Path) -> int:
         raise KitError(f"move {SKILLS_LINK} before upgrading so the kit can install its symlink")
 
     removed = sorted(_old_skills(cfg.kit_commit) - set(skills.kit_skills()))
+    # Refuse an unsafe README or broken install markers before changing the kit pin or other files.
+    added_install = cfg.app and readme.add_app_install(root, cfg)
     config.set_pin(cfg.path, version, commit)
     workflow.write_text(wrapper)
     if release.is_symlink():
@@ -186,7 +188,7 @@ def _upgrade(root: Path) -> int:
             _write_template(root, rel, {})
             added.append(rel)
     if cfg.app:
-        if readme.add_app_install(root, cfg):
+        if added_install:
             added.append("README.md install section")
         if not _exists(root / "Dockerfile"):
             _write_template(root, "Dockerfile", {"app_bin": cfg.app.bin}, "app-port")
