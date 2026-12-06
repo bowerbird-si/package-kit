@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
 ### Added
 
 - Implemented application ports (`kind = "app-port"`), published to crates.io and as attested
@@ -20,11 +22,6 @@ All notable changes to the package kit. The format follows
 
 - `oss-check` pins the docs site's checker at `20b81c3`, which accepts application ports and rejects
   versioned GHCR install examples for an app that has not been released.
-
-### Fixed
-
-- When no local release tag is available, the app semver check counts a new publishable library crate
-  as an API addition if the workspace already has a published release.
 
 ## [0.2.9] - 2026-12-06
 
