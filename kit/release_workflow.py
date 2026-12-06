@@ -1354,12 +1354,13 @@ def main(root, args):
             if args.release_action or args.target or crate_name:
                 raise KitError("--setup can only be combined with --apply")
             cfg = config.load(root)
+            image = bool(cfg.app and cfg.app.image)
             if (root / oss_check.RELEASE_WORKFLOW).read_bytes() != oss_check.rendered_release(
                     cfg.language, cfg.kit_commit, cfg.kit_version, app_port=bool(cfg.app),
-                    app_image=bool(cfg.app and cfg.app.image)).encode():
+                    app_image=image).encode():
                 raise KitError("release workflow differs from the pinned kit template; run kit upgrade")
             names = crates(root)[0] if cfg.language == "rust" else []
-            return release_setup.setup(root, f"bowerbird-si/{cfg.name}", names, args.apply)
+            return release_setup.setup(root, f"bowerbird-si/{cfg.name}", names, args.apply, image=image)
         if args.apply or not args.target:
             raise KitError(f"kit release {args.release_action} requires --version")
         release._version(args.target)

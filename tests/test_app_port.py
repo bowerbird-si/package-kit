@@ -90,6 +90,20 @@ class AppPortTests(PackageTestCase):
         self.assertIn("create-storage-record: false", image)
         self.assertIn("cargo install --locked sample-app", (app / "README.md").read_text())
 
+    def test_release_setup_checks_only_enabled_image_channel(self):
+        root = self.generate()
+        cfg = config.load(root)
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                if not enabled:
+                    replace(root, "kit.toml", "image = true", "image = false")
+                    put(root, oss_check.RELEASE_WORKFLOW, oss_check.rendered_release(
+                        cfg.language, cfg.kit_commit, cfg.kit_version, app_port=True, app_image=False))
+                with patch.object(release_setup, "setup", return_value=0) as setup:
+                    code, _, error = self.cli("--root", str(root), "release", "--setup")
+                self.assertEqual(code, 0, error)
+                self.assertEqual(setup.call_args.kwargs, {"image": enabled})
+
     def test_release_smokes_platform_manifests_but_builds_from_the_index(self):
         root = self.generate()
         cfg = config.load(root)

@@ -115,6 +115,7 @@ publishing job uses checksum-pinned ORAS to copy the image and push its attestat
 refuses to overwrite a different version-tag digest.
 GHCR does not offer a conditional tag write. Do not write the same tag outside this workflow.
 Link the GHCR package to the repository and set its visibility to public after the first push.
+Run `scripts/kit release --setup` to check whether the image's tags can be listed anonymously.
 
 Recovery uses the original crate bundle, binary archives and OCI layout. It checks every enabled
 channel, including the image's GHCR attestation. It can finish a missing upload, image push or

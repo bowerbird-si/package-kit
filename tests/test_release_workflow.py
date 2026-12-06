@@ -14,6 +14,7 @@ import zipfile
 from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from kit import ci, cli, config, go_proxy, new, oss_check, release_setup, util, release_workflow as workflow
 from kit.util import KitError, git
@@ -103,6 +104,83 @@ class WorkflowTests(GeneratedTestCase):
         self.assertEqual(api.ruleset["bypass_actors"], [])
         self.assertEqual({rule["type"] for rule in api.ruleset["rules"]}, {"update", "deletion"})
         self.assertIn("refs/tags/**/v*", api.ruleset["conditions"]["ref_name"]["include"])
+
+    def image_setup(self, *replies):
+        api = FakeGitHub()
+        api.repo = "bowerbird-si/sample-app"
+        responses = iter(replies)
+        requests = []
+
+        def open_registry(request, *, timeout):
+            self.assertEqual(timeout, 30)
+            self.assertEqual(request.get_method(), "GET")
+            requests.append(request)
+            reply = next(responses)
+            if isinstance(reply, Exception):
+                raise reply
+            stream = io.BytesIO(json.dumps(reply).encode())
+            stream.length = None
+            return stream
+
+        with patch.object(release_setup, "GitHub", return_value=api), \
+             patch.dict(os.environ, {"GH_TOKEN": "unused-gh-token", "GITHUB_TOKEN": "unused-github-token"}), \
+             patch.object(release_setup.urllib.request, "build_opener") as opener, \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            opener.return_value.open.side_effect = open_registry
+            self.assertEqual(release_setup.setup(self.scratch, api.repo, [], True), 0)
+            api.writes.clear()
+            code = release_setup.setup(self.scratch, api.repo, [], False, image=True)
+            self.assertEqual(api.writes, [])
+        self.assertEqual(len(requests), len(replies))
+        return code, out.getvalue(), requests
+
+    def test_setup_lists_public_image_tags_anonymously(self):
+        code, output, requests = self.image_setup({"token": "anonymous-pull-token"}, {"tags": ["v0.1.0"]})
+        token, listing = requests
+        url = urlsplit(token.full_url)
+        self.assertEqual((url.scheme, url.netloc, url.path), ("https", "ghcr.io", "/token"))
+        self.assertEqual(parse_qs(url.query), {"scope": ["repository:bowerbird-si/sample-app:pull"],
+                                              "service": ["ghcr.io"]})
+        self.assertIsNone(token.get_header("Authorization"))
+        self.assertEqual(listing.full_url, "https://ghcr.io/v2/bowerbird-si/sample-app/tags/list")
+        self.assertEqual(listing.get_header("Authorization"), "Bearer anonymous-pull-token")
+        self.assertNotIn("Authorization", listing.headers)  # Not forwarded on redirect.
+        self.assertEqual(code, 0)
+        self.assertIn("ghcr.io/bowerbird-si/sample-app: public (tags listed)", output)
+        self.assertNotIn("anonymous-pull-token", output)
+
+    def test_setup_flags_private_or_missing_image_only_after_release(self):
+        for released in (False, True):
+            changelog = "## [Unreleased]\n"
+            if released:
+                changelog += "\n## [0.1.0] - 2026-12-06\n"
+            (self.scratch / "CHANGELOG.md").write_text(changelog)
+            for status in (401, 403, 404):
+                for replies in ((), ({"token": "anonymous-pull-token"},)):
+                    with self.subTest(released=released, status=status, at_listing=bool(replies)):
+                        error = urllib.error.HTTPError("https://ghcr.io", status, "", {}, None)
+                        code, output, _ = self.image_setup(*replies, error)
+                        self.assertEqual(code, int(released))
+                        self.assertEqual("Release setup incomplete." in output, released)
+                        self.assertIn("not public yet or not pushed yet", output)
+                        self.assertIn("After the first release, an organisation owner sets "
+                                      "ghcr.io/bowerbird-si/sample-app to public and links it "
+                                      "to the repository in the package settings.", output)
+
+    def test_setup_reports_unavailable_image_probe_without_failing(self):
+        (self.scratch / "CHANGELOG.md").write_text("## [0.1.0] - 2026-12-06\n")
+        for replies in (
+            (urllib.error.URLError("offline"),),
+            ({"token": "anonymous-pull-token"}, TimeoutError()),
+            (urllib.error.HTTPError("https://ghcr.io", 503, "", {}, None),),
+            ({},),
+            ({"token": "anonymous-pull-token"}, {"unexpected": True}),
+        ):
+            with self.subTest(replies=replies):
+                code, output, _ = self.image_setup(*replies)
+                self.assertEqual(code, 0)
+                self.assertIn("visibility check unavailable", output)
+                self.assertNotIn("not public yet", output)
 
     def test_environment_rejects_tag_and_wildcard_policy(self):
         api = FakeGitHub()

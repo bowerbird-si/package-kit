@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-import re
-
 import fnmatch
-
+import http.client
 import json
 import os
+import re
 import shlex
 import subprocess
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from .util import KitError, claim_read_token, run
 
@@ -385,6 +384,37 @@ def report_immutable_releases(api):
                                                else "disabled or unavailable."))
 
 
+def report_image_visibility(root, repo):
+    """Check anonymous tag listing without using any configured GitHub credential."""
+    from .app_release import _registry_request
+    from .stats import latest_release
+
+    image = f"ghcr.io/{repo}"
+    params = urlencode({"scope": f"repository:{repo}:pull", "service": "ghcr.io"})
+    try:
+        auth = json.loads(_registry_request(f"https://ghcr.io/token?{params}", None, accept="application/json"))
+        token = auth.get("token") if isinstance(auth, dict) else None
+        if not isinstance(token, str) or not token:
+            raise ValueError("missing anonymous pull token")
+        listing = json.loads(_registry_request(f"https://ghcr.io/v2/{repo}/tags/list",
+                                               f"Bearer {token}", accept="application/json"))
+        if not isinstance(listing, dict) or not isinstance(listing.get("tags"), list):
+            raise ValueError("missing tag list")
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code in (401, 403, 404):
+            print(f"GHCR image {image}: not public yet or not pushed yet.")
+            print(f"  After the first release, an organisation owner sets {image} to public "
+                  "and links it to the repository in the package settings.")
+            return latest_release(root) is None
+        print(f"GHCR image {image}: visibility check unavailable (HTTP {error.code}).")
+    except (OSError, http.client.HTTPException, ValueError):
+        print(f"GHCR image {image}: visibility check unavailable.")
+    else:
+        print(f"GHCR image {image}: public (tags listed).")
+    return True
+
+
 USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*['\"]?([^'\"\s#]+)", re.M)
 GITHUB_OWNED = ("actions/", "github/")
 
@@ -518,7 +548,7 @@ def after_bootstrap(repo, crates):
     print("  Enable Trusted Publishing Only, revoke the bootstrap token and re-run the failed upload job.")
 
 
-def setup(root, repo, crates, apply):
+def setup(root, repo, crates, apply, *, image=False):
     api = GitHub(repo, root)
     environment_ok = report_environment(api, apply)
     ruleset_ok = report_ruleset(api, apply)
@@ -538,7 +568,8 @@ def setup(root, repo, crates, apply):
                   "(the public crates.io API does not expose this configuration).")
     if missing:
         first_publish(missing)
-    complete = environment_ok and ruleset_ok and main_ok and actions_ok
+    image_ok = not image or report_image_visibility(root, repo)
+    complete = environment_ok and ruleset_ok and main_ok and actions_ok and image_ok
     if not complete:
         print("Release setup incomplete.")
     return int(not complete)
