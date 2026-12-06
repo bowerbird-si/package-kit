@@ -250,7 +250,8 @@ def _app_bump(root, tag, exclude_version):
     if not tag:
         targets = dict(current)
         bumps = []
-        for name, version in rust_registry_baselines(root, exclude_version=exclude_version).items():
+        baselines = rust_registry_baselines(root, exclude_version=exclude_version)
+        for name, version in baselines.items():
             baseline, target = _registry_library_target(name, version), targets.get(name)
             if baseline and baseline != target:
                 print(f"{name}: removed library target {baseline} since {version} (breaking change)")
@@ -259,6 +260,10 @@ def _app_bump(root, tag, exclude_version):
                 bumps.append(_rust_compare(root, version, ["-p", name, "--baseline-version", version]))
             elif target:
                 bumps.append("patch" if version.startswith("0.") else "minor")
+        if baselines and targets.keys() - baselines.keys():
+            # A new crate uses the workspace's latest published version for its addition policy.
+            stable_api = any(not version.startswith("0.") for version in baselines.values())
+            bumps.append("minor" if stable_api else "patch")
         return max(bumps, key=BUMP_ORDER.__getitem__, default=None)
 
     baseline = _tagged_library_targets(root, tag)

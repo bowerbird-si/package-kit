@@ -13,6 +13,18 @@ All notable changes to the package kit. The format follows
 - App releases use the existing `actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6` (v4.2.2)
   pin for binary and image attestations. No new action pins are required. The kit pins the ORAS 1.4.0
   download by SHA-256 and the BuildKit, Ubuntu and QEMU images by digest.
+- Ports can pin GitHub upstreams and preserve their literal tags. Packagist pins still omit the leading
+  `v`, and shared fixture checks and sync accept either form for Packagist.
+
+### Changed
+
+- `oss-check` pins the docs site's checker at `20b81c3`, which accepts application ports and rejects
+  versioned GHCR install examples for an app that has not been released.
+
+### Fixed
+
+- When no local release tag is available, the app semver check counts a new publishable library crate
+  as an API addition if the workspace already has a published release.
 
 ## [0.2.9] - 2026-12-06
 
@@ -33,9 +45,7 @@ All notable changes to the package kit. The format follows
 
 ### Fixed
 
-- `kit new --kind port` avoids duplicate description prefixes and writes Packagist versions without
-  a leading `v`. Shared fixture checks and sync accept either form for Packagist. GitHub upstream
-  tags stay literal.
+- `kit new --kind port` avoids duplicate description prefixes and writes upstream versions without a leading `v`. Shared fixture checks and sync accept either form.
 - `kit parity check` verifies a follower's fixtures against the pinned owner, just like `kit ci`.
 - Fleet Rust head checks pass the framework patch to nested Cargo invocations.
 - Fleet reports check kit lag with the report job’s token, keeping package checks token-free.
@@ -63,10 +73,9 @@ All notable changes to the package kit. The format follows
 
 ### Changed
 
-- `oss-check` pins the docs site's checker at `20b81c3`, which also accepts application ports. A package
-  with no released version now fails when its docs pages or `home.toml` show registry install lines for its
-  own artifacts (`cargo add name@version`, `go get module@v…`, `docker run ghcr.io/…:<tag>`). Use bare
-  names, `--git` or `--path`, `@latest` or a commit until the first release.
+- `oss-check` pins the docs site's checker at `fa83006`. A package with no released version now fails when its
+  docs pages or `home.toml` show registry install lines for its own artifacts (`cargo add name@version`,
+  `go get module@v…`). Use bare names, `--git` or `--path`, `@latest` or a commit until the first release.
 
 ## [0.2.6] - 2026-12-04
 

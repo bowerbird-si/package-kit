@@ -256,6 +256,20 @@ class AppPortTests(PackageTestCase):
             git(["tag", "v0.1.0"], root)
             self.assertEqual(ci.required_bump(root), "minor")
 
+    def test_registry_baseline_detects_a_new_library_crate_after_a_binary_release(self):
+        root = self.generate()
+        for version, bump in (("1.0.0", "minor"), ("0.1.0", "patch"), (None, None)):
+            with self.subTest(version=version), \
+                 patch.object(ci, "registry_version", side_effect=lambda name, **_: version if name == NAME else None), \
+                 patch.object(ci, "_registry_library_target", return_value=None) as binary, \
+                 patch.object(ci, "_rust_compare") as compare:
+                self.assertEqual(ci.required_bump(root), bump)
+                if version:
+                    binary.assert_called_once_with(NAME, version)
+                else:
+                    binary.assert_not_called()
+                compare.assert_not_called()
+
     def test_registry_baseline_detects_a_removed_library_in_the_binary_crate(self):
         root = self.generate()
         url_base = "https://static.crates.io/crates"
