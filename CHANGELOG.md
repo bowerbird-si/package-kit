@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-06
+
 ### Fixed
 
 - App release smoke tests pin Ubuntu manifests per architecture so Docker can run both targets without
