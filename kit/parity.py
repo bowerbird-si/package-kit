@@ -337,16 +337,16 @@ def table(p: Parity) -> str:
 
 
 def regenerate(p: Parity, local: bool = False) -> None:
-    """Run the regeneration command, in the pinned image unless `local`."""
+    """Run the regeneration command, applying setup only inside the pinned image."""
     if p.fixture_source != "self":
         raise KitError("this package reads shared fixtures; refresh them with `kit parity sync`")
-    script = " && ".join(s for s in (p.setup, p.command) if s)
     env = {"KIT_UPSTREAM_REPOSITORY": p.package, "KIT_UPSTREAM_COMMIT": p.commit} if GITHUB_RE.fullmatch(p.package) else {}
     if p.image and not local:
         if not which("docker"):
             raise KitError("docker is needed to regenerate in the pinned image (or pass --local to use the "
                            "PHP on PATH; such fixtures are not normative and must not be committed)")
         uid, gid = os.getuid(), os.getgid()
+        script = " && ".join(s for s in (p.setup, p.command) if s)
         # Runs as root so the setup step may install PHP extensions; the files it touches are handed back to
         # the caller afterwards, whatever the command's result.
         inner = f"({script}); rc=$?; chown -R {uid}:{gid} /work; exit $rc"
@@ -354,7 +354,7 @@ def regenerate(p: Parity, local: bool = False) -> None:
              *(arg for key, value in env.items() for arg in ("-e", f"{key}={value}")),
              "--entrypoint", "sh", p.image, "-c", inner], cwd=p.root)
     else:
-        run(script, cwd=p.root, env=env)
+        run(p.command, cwd=p.root, env=env)
 
 
 DIFF_LINES = 200

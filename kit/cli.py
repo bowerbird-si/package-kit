@@ -71,7 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("parity", help="the PHP parity contract (ports)")
     p.add_argument("action", choices=["regenerate", "check", "sync", "badge", "validate"])
-    p.add_argument("--local", action="store_true", help="use the PHP on PATH instead of the pinned image")
+    p.add_argument("--local", action="store_true", help="use the PHP on PATH and skip [regenerate] setup")
 
     p = sub.add_parser("upgrade", help="move the package to this kit's commit")
     p.add_argument("--adopt", action="store_true", help="bring an existing repository onto the kit")

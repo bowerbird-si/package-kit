@@ -9,6 +9,7 @@ All notable changes to the package kit. The format follows
 
 - `kit readme` reports the lowest supported and latest tested framework releases. For Rust it uses the
   Cargo requirement and `Cargo.lock`; for Go both values come from the requirement in `go.mod`.
+- `kit parity regenerate --local` and `kit parity check --local` skip the image-only `[regenerate] setup`.
 
 ## [0.3.4] - 2026-12-06
 
