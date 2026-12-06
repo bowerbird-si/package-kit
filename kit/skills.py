@@ -6,7 +6,7 @@ import re
 import shutil
 from pathlib import Path
 
-from .util import KIT_ROOT
+from .util import KIT_ROOT, KitError
 
 SKILLS = KIT_ROOT / "skills"
 INDEX = "README.md"
@@ -39,16 +39,45 @@ def vendor(dest: Path, remove: list[str] | None = None) -> list[str]:
         if (target / name).exists():
             shutil.rmtree(target / name)
         shutil.copytree(SKILLS / name, target / name)
-    write_index(target)
+    write_index(dest)
     return kit_skills()
 
 
-def write_index(target: Path) -> None:
+def index_sources(root: Path) -> list[Path]:
+    """Find index sources without following symlinked entries."""
+    target = root / ".agents" / "skills"
+    package = root.resolve()
+
+    def check(path: Path) -> None:
+        relative = path.relative_to(root)
+        if path.is_symlink():
+            raise KitError(f"unsafe skill path {relative}: symlinks are not allowed")
+        if not path.resolve().is_relative_to(package):
+            raise KitError(f"unsafe skill path {relative}: must stay inside the package")
+
+    check(target.parent)
+    check(target)
+    if not target.exists():
+        return []
+    sources = []
+    for directory in sorted(target.iterdir()):
+        check(directory)
+        if directory.is_dir():
+            skill_md = directory / "SKILL.md"
+            check(skill_md)
+            if skill_md.is_file():
+                sources.append(skill_md)
+    return sources
+
+
+def write_index(root: Path) -> None:
     rows = []
-    for d in sorted(p for p in target.iterdir() if (p / "SKILL.md").is_file()):
-        origin = "kit" if d.name in kit_skills() else "this package"
-        rows.append(f"| [`{d.name}`]({d.name}/SKILL.md) | {describe(d / 'SKILL.md')} | {origin} |")
-    (target / INDEX).write_text(
+    managed = set(kit_skills())
+    for source in index_sources(root):
+        name = source.parent.name
+        origin = "kit" if name in managed else "this package"
+        rows.append(f"| [`{name}`]({name}/SKILL.md) | {describe(source)} | {origin} |")
+    (root / ".agents" / "skills" / INDEX).write_text(
         "# Skills\n\n"
         "Agent skills for this repository. The kit's skills are vendored at the kit commit pinned in\n"
         "`kit.toml` and replaced by `kit upgrade`; never edit them here. Add package-specific skills under\n"

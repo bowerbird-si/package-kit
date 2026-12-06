@@ -38,22 +38,26 @@ sys.exit(not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not 
 ' "$1" || fail "unsafe cache directory $1 (must be owned by you, not symlinked or writable by others)"
 }
 
-private_run_base() {
+prepare_cache_base() {
   # Validate top-down before creating or trusting each child. A root-owned sticky
   # ancestor (such as /tmp) also protects the next checked entry from replacement.
   python3 -I -c '
 import os, stat, sys
 from pathlib import Path
 
-base = Path(sys.argv[1]) / "bowerbird-kit" / "runs"
+upgrade = sys.argv[2] == "upgrade"
+label = "upgrade cache directory" if upgrade else "cache directory"
+base = Path(sys.argv[1]) / "bowerbird-kit"
+if upgrade:
+    base /= "runs"
 if not base.is_absolute() or ".." in base.parts:
-    sys.exit(f"scripts/kit: unsafe upgrade cache directory {base} (expected an absolute path without ..)")
+    sys.exit(f"scripts/kit: unsafe {label} {base} (expected an absolute path without ..)")
 base = Path("/", *base.parts[1:])
 
 uid = os.geteuid()
 os.umask(0o077)
 for path in (*reversed(base.parents), base):
-    private = path == base or path == base.parent
+    private = path == base or (upgrade and path == base.parent)
     try:
         try:
             info = path.lstat()
@@ -61,14 +65,14 @@ for path in (*reversed(base.parents), base):
             path.mkdir(mode=0o700, exist_ok=True)
             info = path.lstat()
     except OSError as error:
-        sys.exit(f"scripts/kit: cannot prepare upgrade cache directory {path}: {error.strerror}")
+        sys.exit(f"scripts/kit: cannot prepare {label} {path}: {error.strerror}")
     sticky = not private and info.st_uid == 0 and info.st_mode & stat.S_ISVTX
     owners = (uid,) if private else (uid, 0)
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in owners
-            or (info.st_mode & 0o022 and not sticky) or (path == base and info.st_mode & 0o077)):
-        sys.exit(f"scripts/kit: unsafe upgrade cache directory {path} (check owner, permissions and symlinks)")
+            or (info.st_mode & 0o022 and not sticky) or (upgrade and path == base and info.st_mode & 0o077)):
+        sys.exit(f"scripts/kit: unsafe {label} {path} (check owner, permissions and symlinks)")
 print(base)
-' "${XDG_CACHE_HOME:-$HOME/.cache}"
+' "${XDG_CACHE_HOME:-$HOME/.cache}" "$1"
 }
 
 check_entrypoint() {
@@ -103,7 +107,7 @@ if [ "${1:-}" = upgrade ] && [ "${2:-}" = --to ]; then
   # A verified HEAD does not authenticate cached working-tree files. Always upgrade
   # with a fresh checkout, even if the resolved commit is already cached.
   old_commit=$(read_pin)
-  temp_base=$(private_run_base)
+  temp_base=$(prepare_cache_base upgrade)
   tmp=$(umask 077; mktemp -d "$temp_base/bowerbird-kit.XXXXXXXX")
   trap 'rm -rf "$tmp"' EXIT
   trap 'exit 1' HUP INT TERM
@@ -127,10 +131,8 @@ elif [ -n "${KIT_HOME:-}" ]; then
 fi
 
 commit=$(read_pin)
-cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/bowerbird-kit"
+cache_dir=$(prepare_cache_base ordinary)
 cache="$cache_dir/kit-$commit"
-mkdir -p "$cache_dir"
-check_cache_dir "$cache_dir"
 if [ ! -e "$cache" ] && [ ! -L "$cache" ]; then
   tmp=$(mktemp -d "$cache_dir/.fetch.XXXXXXXX")
   trap 'rm -rf "$tmp"' EXIT

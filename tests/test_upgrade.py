@@ -116,6 +116,38 @@ os.execv(git, [git, *args])
         self.assertNotIn("fixture blocked fetch", result.stderr)
         self.assertEqual((root / "kit.toml").read_bytes(), pin)
 
+    def test_wrapper_checks_cache_ancestors_before_creation_and_reuse(self):
+        root = self.generate()
+        run, _, block = self.fixture_runner(self.kit_source(), root)
+        ancestor = self.scratch / "ancestor"
+        ancestor.mkdir(mode=0o700)
+        cache_home = ancestor / "cache"
+        alias = self.scratch / "alias"
+        alias.symlink_to(ancestor, target_is_directory=True)
+
+        for warm in (False, True):
+            with self.subTest(warm=warm):
+                if warm:
+                    block.unlink()
+                    result = run("--version", XDG_CACHE_HOME=str(cache_home))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                block.touch()
+                ancestor.chmod(0o770)
+                try:
+                    result = run("--version", XDG_CACHE_HOME=str(cache_home))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"unsafe cache directory {ancestor}", result.stderr)
+                finally:
+                    ancestor.chmod(0o700)
+                result = run("--version", XDG_CACHE_HOME=str(alias / "cache"))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"unsafe cache directory {alias}", result.stderr)
+                self.assertEqual(cache_home.exists(), warm)
+
+        result = run("--version", XDG_CACHE_HOME=str(alias / "cache"), KIT_HOME=str(KIT_ROOT))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("kit "))
+
     def test_wrapper_upgrades_from_official_tag_or_sha(self):
         root = self.generate()
         launcher = root / "scripts/kit"
@@ -243,6 +275,34 @@ os.execv(git, [git, *args])
             with self.assertRaisesRegex(KitError, "uncommitted changes"):
                 upgrade.main(root, Namespace(adopt=False))
         self.assertEqual((root / "kit.toml").read_bytes(), initial)
+
+    def test_upgrade_refuses_symlinked_custom_skills_before_writing(self):
+        root = self.generate()
+        pin = root / "kit.toml"
+        config.set_pin(pin, "0.0.1", "a" * 40)
+        original_pin = pin.read_bytes()
+        custom = root / ".agents/skills/custom"
+        outside = self.scratch / "skill"
+        outside.mkdir()
+        outside_file = outside / "SKILL.md"
+        outside_file.write_text("description: Fixture skill.\n")
+        inside_file = root / "skill.md"
+        inside_file.write_text("description: Local fixture skill.\n")
+        cases = ((custom, outside), (custom / "SKILL.md", outside_file),
+                 (custom / "SKILL.md", inside_file), (custom / "SKILL.md", outside / "missing.md"))
+        for link, target in cases:
+            with self.subTest(link=link.relative_to(root), target=target):
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(target, target_is_directory=target.is_dir())
+                try:
+                    self.commit(root, "test: configure a symlinked skill")
+                    with patch.dict(os.environ, KIT_ALLOW_DIRTY="1"):
+                        with self.assertRaisesRegex(KitError, f"unsafe skill path {link.relative_to(root)}: symlinks"):
+                            upgrade.main(root, Namespace(adopt=False))
+                    self.assertEqual(pin.read_bytes(), original_pin)
+                    self.assertEqual(git(["status", "--porcelain"], root), "")
+                finally:
+                    link.unlink()
 
     def test_adopt_port_preserves_existing_files(self):
         root = self.scratch / "laravel-go-demo"

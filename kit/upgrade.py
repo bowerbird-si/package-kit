@@ -201,6 +201,7 @@ def _upgrade(root: Path) -> int:
         _check_vendored_skill(root, name)
     for name in removed:
         _check_destination(root, Path(".agents/skills") / name)
+    skills.index_sources(root)
     for path in _markdown_files(root):
         _check_destination(root, path.relative_to(root))
     # Refuse an unsafe README or broken install markers before changing the kit pin or other files.
@@ -329,6 +330,9 @@ def _adopt(root: Path, args) -> int:
             _check_destination(root, rel)
     _check_destination(root, ".agents/skills")
     _check_destination(root, ".claude/settings.json")
+    target = root / ".agents" / "skills"
+    if not _exists(target / skills.INDEX):
+        skills.index_sources(root)
 
     skipped = []
     for rel, layer in files:
@@ -337,7 +341,6 @@ def _adopt(root: Path, args) -> int:
         else:
             _write_template(root, rel, ctx, layer)
 
-    target = root / ".agents" / "skills"
     target.mkdir(parents=True, exist_ok=True)
     for name in skills.kit_skills():
         if _exists(target / name):
@@ -347,7 +350,7 @@ def _adopt(root: Path, args) -> int:
     if _exists(target / skills.INDEX):
         skipped.append(f".agents/skills/{skills.INDEX}")
     else:
-        skills.write_index(target)
+        skills.write_index(root)
     if _exists(root / SKILLS_LINK):
         skipped.append(SKILLS_LINK)
     else:

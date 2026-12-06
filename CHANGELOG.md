@@ -17,6 +17,8 @@ All notable changes to the package kit. The format follows
 
 ### Fixed
 
+- Ordinary `scripts/kit` commands validate cache ancestors before creating or using a cached checkout.
+- `kit upgrade` rejects symlinked or out-of-package skill paths before changing the pin.
 - Upgrading a port after changing its kind to `app-port` adds the missing README install section and starter Dockerfile.
 - `oss-check` compares upstream names against Cargo keywords case-insensitively and suggests lowercase keywords.
 - GitHub upstream topics use lowercase `owner-repository` in both `kit new` and `oss-check`, without the host prefix.
