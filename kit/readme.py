@@ -11,7 +11,7 @@ import tomllib
 from pathlib import Path
 from urllib.parse import quote
 
-from . import parity, related
+from . import licences, parity, related
 from .config import KitToml
 from .util import KitError, git
 
@@ -55,7 +55,7 @@ def _crate_framework(m: dict, top: dict) -> str:
 
 
 def _rust_info(root: Path, cfg: KitToml) -> dict:
-    from .oss_check import cargo_manifests, publishable, rust_version, rust_lib, _field
+    from .oss_check import cargo_manifests, publishable, rust_version, rust_lib
     top, members = cargo_manifests(root)
     crates, libraries, frameworks = [], [], {}
     for path, m in members:
@@ -69,8 +69,33 @@ def _rust_info(root: Path, cfg: KitToml) -> dict:
     main = cfg.name if cfg.name in crates else (crates[0] if crates else cfg.name)
     framework = frameworks.get(main) or next((v for v in frameworks.values() if v), "")
     return {"crates": crates, "libraries": libraries, "main": main, "framework": framework, "frameworks": frameworks,
-            "toolchain": rust_version(root),
-            "mit_only": all(_field(m, top, "license") == "MIT" for _, m in members if publishable(m))}
+            "toolchain": rust_version(root)}
+
+
+def _rust_licence(root: Path, cfg: KitToml) -> tuple[str | None, list[tuple[str, Path, tuple[str, ...]]]]:
+    """Summarise publishable crates without replacing the icon exception's hand-written notices."""
+    from .oss_check import _field, cargo_manifests, icon_licence_files, publishable
+
+    top, members = cargo_manifests(root)
+    crates = []
+    bundled = False
+    for path, manifest in members:
+        if not publishable(manifest):
+            continue
+        expression = _field(manifest, top, "license")
+        try:
+            if notices := icon_licence_files(manifest, top, cfg):
+                ids = tuple(Path(file).stem for file in notices[1:] if file != "LICENSES/MIT.txt")
+            else:
+                ids = licences.rust_licence_ids(expression)
+                bundled |= bool(ids)
+        except (KitError, ValueError):
+            return None, []
+        crates.append((manifest["package"]["name"], path.parent.relative_to(root), ids))
+    terms = tuple(dict.fromkeys(identifier for _, _, ids in crates for identifier in ids))
+    if terms and not bundled:
+        return None, []
+    return " AND ".join(("MIT", *terms)), crates
 
 
 def _go_info(root: Path) -> dict:
@@ -89,6 +114,7 @@ def _forbids_unsafe(root: Path, cfg: KitToml) -> bool:
 
 SHIELDS = "https://img.shields.io"
 BADGE_LIMIT = 7
+MIT_LICENCE_LINE = "Licence: [MIT](LICENSE)."
 STATUS_COLOURS = {"pre-release": "orange", "alpha": "orange", "beta": "yellowgreen", "stable": "brightgreen"}
 PARITY_COLOURS = {"full": "brightgreen", "core": "green", "partial": "yellow"}
 
@@ -164,18 +190,17 @@ def badge_list(root: Path, cfg: KitToml) -> list[tuple[str, str, str, str]]:
         row.append(("toolchain", f"MSRV {tool}", static_badge("MSRV", tool, "blue", "rust"), "#compatibility"))
     else:
         row.append(("toolchain", f"Go {tool}", static_badge("Go", tool, "blue", "go"), "#compatibility"))
-    if cfg.language == "go":
-        link = "LICENSE" if cfg.license == "MIT" else "#status-and-licence"
-        row.append(("licence", f"Licence: {cfg.license}", static_badge("licence", cfg.license, "blue"), link))
-    elif info["mit_only"]:
-        row.append(("licence", "Licence: MIT", static_badge("licence", "MIT", "blue"), "LICENSE"))
+    licence = cfg.license if cfg.language == "go" else _rust_licence(root, cfg)[0]
+    if licence:
+        link = "LICENSE" if licence == "MIT" else "#status-and-licence"
+        row.append(("licence", f"Licence: {licence}", static_badge("licence", licence, "blue"), link))
     if flags.get("scorecard_badge"):
         row.append(("safety", "OpenSSF Scorecard", f"https://api.securityscorecards.dev/projects/github.com/{repo}/badge",
                     f"https://scorecard.dev/viewer/?uri=github.com/{repo}"))
     elif cfg.language == "rust" and not cfg.security_sensitive and _forbids_unsafe(root, cfg):
         row.append(("safety", "unsafe forbidden", static_badge("unsafe", "forbidden", "brightgreen", "rust"),
                     "https://github.com/rust-secure-code/safety-dance/"))
-    if len(row) > BADGE_LIMIT:
+    if len(row) > BADGE_LIMIT and (cfg.language == "go" or licence == "MIT"):
         row = [b for b in row if b[0] != "licence"]  # Licence details are still in the README's last section.
     return row[:BADGE_LIMIT]
 
@@ -321,12 +346,25 @@ def with_related_markers(text: str) -> str:
 
 def generate(root: Path, cfg: KitToml) -> dict[str, str]:
     out = {"badges": badges(root, cfg), "counts": counts(root, cfg), "compatibility": compatibility(root, cfg)}
-    if cfg.language == "go":
-        out["licence"] = (
-            "Licence: [MIT](LICENSE)." if cfg.license == "MIT" else
-            f"Licence: `{cfg.license}`. The [MIT licence](LICENSE) covers the code. "
-            "See [NOTICE](NOTICE) and [LICENSES/](LICENSES/) for bundled data."
-        )
+    licence, crates = (cfg.license, []) if cfg.language == "go" else _rust_licence(root, cfg)
+    if licence == "MIT":
+        out["licence"] = MIT_LICENCE_LINE
+    elif licence:
+        out["licence"] = f"Licence: `{licence}`. The [MIT licence](LICENSE) covers the code."
+
+        def notices(path: Path) -> str:
+            notice = quote((path / "NOTICE").as_posix())
+            texts = quote((path / "LICENSES").as_posix())
+            return f"[NOTICE]({notice}) and [LICENSES/]({texts}/)"
+
+        if len(crates) <= 1:
+            out["licence"] += f" See {notices(crates[0][1] if crates else Path('.'))} for bundled data."
+        else:
+            out["licence"] += "\n\n" + "\n".join(
+                f"- `{name}`: `{' AND '.join(('MIT', *ids))}`"
+                + (f". See {notices(path)} for bundled data." if ids else ".")
+                for name, path, ids in crates
+            )
     if cfg.is_port and (root / "parity.toml").is_file():
         out["parity"] = parity.table(parity.load(root))
     if cfg.app:
@@ -334,9 +372,9 @@ def generate(root: Path, cfg: KitToml) -> dict[str, str]:
     return out
 
 
-def required(cfg: KitToml) -> set[str]:
+def required(cfg: KitToml, generated: dict[str, str]) -> set[str]:
     return {"badges", "compatibility", "related"} | ({"parity"} if cfg.is_port else set()) | (
-        {"licence"} if cfg.language == "go" and cfg.license != "MIT" else set()
+        {"licence"} if generated.get("licence") not in (None, MIT_LICENCE_LINE) else set()
     ) | ({"install"} if cfg.app else set())
 
 
@@ -392,14 +430,14 @@ def stale_sections(root: Path, cfg: KitToml, *, network: bool = False) -> list[s
         if network:
             raise
         # The offline check can compare this section only if the network data has been cached.
-    stale = [name for name in sorted(required(cfg)) if name not in present]
+    stale = [name for name in sorted(required(cfg, want)) if name not in present]
     stale += [name for name, body in present.items() if name in want and body.strip() != want[name].strip()]
     if text.count(RELATED_START) != 1 or text.count(RELATED_END) != 1:
         stale.append("related")
     return sorted(set(stale))
 
 
-def _add_go_licence(text: str, line: str) -> str:
+def _add_licence(text: str, line: str) -> str:
     block = f"<!-- kit:licence -->\n{line}\n<!-- /kit:licence -->"
     heading = "## Status and licence"
     status = re.search(rf"(?m)^{heading}[ \t]*$", text)
@@ -437,9 +475,9 @@ def write(root: Path, cfg: KitToml, *, network: bool = False) -> list[str]:
         return f"<!-- kit:{name} -->\n{body}<!-- /kit:{name} -->"
 
     text = MARKER_RE.sub(repl, marked)
-    missing = required(cfg) - {m["name"] for m in MARKER_RE.finditer(text)}
+    missing = required(cfg, want) - {m["name"] for m in MARKER_RE.finditer(text)}
     if "licence" in missing:
-        text = _add_go_licence(text, want["licence"])
+        text = _add_licence(text, want["licence"])
         changed.append("licence")
         missing.remove("licence")
     if missing:

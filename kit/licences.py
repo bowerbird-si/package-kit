@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import re
+from functools import cache
+from pathlib import Path
 
 # Zlib isn't here: it requires altered versions to be marked as such.
 NOTICE_ONLY = {
@@ -169,6 +171,29 @@ def go_licence(expression: str) -> tuple[str, tuple[str, ...]]:
     if not requires_mit(tree):
         raise ValueError("must require MIT for the code (for example, MIT AND ODbL-1.0)")
     return _text(tree), tuple(sorted(ids))
+
+
+@cache
+def _spdx_ids() -> frozenset[str]:
+    path = Path(__file__).with_name("spdx-ids.txt")
+    return frozenset(item for line in path.read_text().splitlines() if not line.startswith("#")
+                     for item in line.split())
+
+
+def rust_licence_ids(expression: object) -> tuple[str, ...]:
+    """Return the Cargo expression's additional bundled-data IDs in declaration order."""
+    if expression == "MIT":
+        return ()
+    terms = re.split(r"\s+AND\s+", expression.strip()) if isinstance(expression, str) else []
+    if len(terms) < 2 or terms[0] != "MIT":
+        raise ValueError('license = "MIT" is required for the code (add bundled-data IDs with AND)')
+    ids = terms[1:]
+    for identifier in ids:
+        if identifier not in _spdx_ids():
+            raise ValueError(f"unknown or unsupported SPDX licence ID: {identifier!r}")
+    if len(set(terms)) != len(terms):
+        raise ValueError("the licence expression must list each SPDX ID once")
+    return tuple(ids)
 
 
 # A phrase every copy of each notice-only licence contains, to check NOTICE holds each required text.

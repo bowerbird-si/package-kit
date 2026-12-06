@@ -277,19 +277,24 @@ def check_licence(root: Path, cfg: config.KitToml, r: Report, network: bool) -> 
             if not publishable(m):
                 continue
             rel = path.relative_to(root).as_posix()
+            notices = ()
             try:
-                notices = icon_licence_files(m, top, cfg)
-            except KitError as error:
+                icon_notices = icon_licence_files(m, top, cfg)
+                ids = () if icon_notices else licences.rust_licence_ids(_field(m, top, "license"))
+                if ids and _field(m, top, "license-file") is not None:
+                    raise KitError("bundled data uses an SPDX license expression, not license-file")
+            except (KitError, ValueError) as error:
                 r.error("licence", str(error), rel)
-                notices = ()
             else:
-                if not notices and _field(m, top, "license") != "MIT":
-                    r.error("licence", 'license = "MIT" is required', rel)
-            for needed in notices:
-                source = path.parent / needed
-                if (source.is_symlink() or source.parent.is_symlink() or not source.is_file()
-                        or not source.read_bytes().strip()):
-                    r.error("licence", f"the crate must contain a non-empty regular {needed}", rel)
+                notices = icon_notices
+                if ids:
+                    _check_bundled_licences(root, path.parent, ids, r)
+                    notices = ("NOTICE", *(f"LICENSES/{identifier}.txt" for identifier in ids))
+                for needed in icon_notices:
+                    source = path.parent / needed
+                    if (source.is_symlink() or source.parent.is_symlink() or not source.is_file()
+                            or not source.read_bytes().strip()):
+                        r.error("licence", f"the crate must contain a non-empty regular {needed}", rel)
             authors = _field(m, top, "authors") or []
             if authors and authors != ["Bowerbird SI"]:
                 r.error("licence", 'authors must be ["Bowerbird SI"] or left out', rel)
@@ -312,18 +317,23 @@ def check_licence(root: Path, cfg: config.KitToml, r: Report, network: bool) -> 
             r.error("licence", "go.mod is missing")
         # The module zip holds every file under the module root; LICENSE at the root is what pkg.go.dev reads.
         _, ids = licences.go_licence(cfg.license)
-        notice = root / "NOTICE"
-        notice_text = notice.read_text(errors="replace") if ids and notice.is_file() else ""
-        for identifier in ids:
-            source = root / "LICENSES" / f"{identifier}.txt"
-            if (source.is_symlink() or source.parent.is_symlink() or not source.is_file()
-                    or not source.read_bytes().strip()):
-                r.error("licence", f"bundled licence {identifier} needs its text in a non-empty regular file",
-                        source.relative_to(root).as_posix())
-            # Accept a standalone ID, including one in a LICENSES/<id>.txt reference.
-            mention = rf"(?<![\w.+-]){re.escape(identifier)}(?:\.txt)?(?![\w+-]|\.\w)"
-            if not re.search(mention, notice_text, re.I):
-                r.error("licence", f"NOTICE must mention the bundled licence {identifier}", "NOTICE")
+        _check_bundled_licences(root, root, ids, r)
+
+
+def _check_bundled_licences(root: Path, directory: Path, ids: tuple[str, ...], r: Report) -> None:
+    notice = directory / "NOTICE"
+    notice_text = notice.read_text(errors="replace") if ids and notice.is_file() else ""
+    for identifier in ids:
+        source = directory / "LICENSES" / f"{identifier}.txt"
+        if (source.is_symlink() or source.parent.is_symlink() or not source.is_file()
+                or not source.read_bytes().strip()):
+            r.error("licence", f"bundled licence {identifier} needs its text in a non-empty regular file",
+                    source.relative_to(root).as_posix())
+        # Accept a standalone ID, including one in a LICENSES/<id>.txt reference.
+        mention = rf"(?<![\w.+-]){re.escape(identifier)}(?:\.txt)?(?![\w+-]|\.\w)"
+        if not re.search(mention, notice_text, re.I):
+            r.error("licence", f"NOTICE must mention the bundled licence {identifier}",
+                    notice.relative_to(root).as_posix())
 
 
 

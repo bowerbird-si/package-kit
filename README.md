@@ -103,6 +103,12 @@ such as `MIT AND ODbL-1.0` (the default is `MIT`). Keep the MIT code licence in 
 licence text in `LICENSES/<SPDX ID>.txt`, and name those IDs in `NOTICE`. Run `scripts/kit readme` to
 refresh the badge and licence line.
 
+Rust crates declare bundled-data licences in Cargo.toml, not kit.toml. Start with `MIT` and join
+each additional SPDX ID with `AND`, for example `license = "MIT AND ODbL-1.0"`. Each publishable
+crate ships its own `LICENSES/<SPDX ID>.txt` files and a `NOTICE` that names the IDs. Include them
+in the files shown by `cargo package --list`. Run `scripts/kit readme` to refresh the badge and
+licence line for the workspace.
+
 For a Rust application port, use `kit new <name> --lang rust --kind app-port --upstream
 github.com/owner/repo@tag`. In `[app]`, set `bin` to the crate that provides the same-named
 executable. The `binaries` and `image` channels default to true. The default `targets` are

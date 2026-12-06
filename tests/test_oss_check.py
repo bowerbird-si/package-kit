@@ -751,3 +751,74 @@ class GoBundledLicenceTests(PackageTestCase):
         put(root, "LICENSES/ODbL-1.0.txt", "Example ODbL licence text")
         put(root, "NOTICE", "Boundaries: ODbL-1.0. Contents: DBCL-1.0.")
         self.assertEqual(findings(), [])
+
+
+class RustBundledLicenceTests(Checks):
+    def setUp(self):
+        super().setUp()
+        self.root, _ = self.package("rust", "original")
+        self.member = self.root / MANIFEST.rsplit("/", 1)[0]
+        self.expression = "MIT AND ODbL-1.0 AND CC0-1.0"
+        replace(self.root, "Cargo.toml", 'license = "MIT"', f'license = "{self.expression}"')
+        put(self.member, "NOTICE", "For the data see LICENSES/ODbL-1.0.txt and CC0-1.0.")
+        for identifier in ("ODbL-1.0", "CC0-1.0"):
+            put(self.member, f"LICENSES/{identifier}.txt", f"Example {identifier} licence text")
+
+    def test_accepts_inherited_licence_and_checks_each_crate(self):
+        self.assertEqual(self.check(oss_check.check_licence, False), [])
+        other = "crates/another/Cargo.toml"
+        put(self.root, other, '[package]\nname = "another"\nlicense = "MIT"\n')
+        self.assertEqual(self.check(oss_check.check_licence, False), [])
+        replace(self.root, other, 'license = "MIT"', 'license.workspace = true')
+        self.assertFinding(self.check(oss_check.check_licence, False), "licence", "non-empty regular file",
+                           "crates/another/LICENSES/ODbL-1.0.txt")
+
+    def test_requires_a_nonempty_regular_text_file(self):
+        text = self.member / "LICENSES/ODbL-1.0.txt"
+        text.unlink()
+        for state in ("missing", "empty", "symlink"):
+            with self.subTest(state=state):
+                if state == "empty":
+                    text.write_text(" \n")
+                if state == "symlink":
+                    text.unlink()
+                    text.symlink_to(self.member / "LICENSE")
+                self.assertFinding(self.check(oss_check.check_licence, False), "licence", "non-empty regular file",
+                                   text.relative_to(self.root).as_posix())
+
+    def test_requires_notice_to_name_every_id(self):
+        notice = self.member / "NOTICE"
+        notice.unlink()
+        where = notice.relative_to(self.root).as_posix()
+        self.assertFinding(self.check(oss_check.check_licence, False), "licence", "must mention.*ODbL-1.0", where)
+        notice.write_text("ODbL-1.0. CC0-1.0-example is not an exact ID.")
+        findings = self.check(oss_check.check_licence, False)
+        self.assertEqual(len(findings), 1)
+        self.assertFinding(findings, "licence", "must mention.*CC0-1.0", where)
+
+    def test_rejects_an_unknown_spdx_id_even_with_a_text_and_notice(self):
+        unknown = "Not-An-SPDX-Licence-1.0"
+        replace(self.root, "Cargo.toml", self.expression, f"MIT AND {unknown}")
+        put(self.member, f"LICENSES/{unknown}.txt", "Example text")
+        put(self.member, "NOTICE", f"Data: {unknown}.")
+        self.assertFinding(self.check(oss_check.check_licence, False), "licence", f"unknown.*{unknown}", MANIFEST)
+
+    @unittest.skipUnless(shutil.which("cargo"), "Cargo is needed to list the actual crate files")
+    def test_cargo_respects_include_and_exclude_without_building(self):
+        # A dependency-free member lets Cargo list the actual archive without a Rust build.
+        put(self.root, "Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n')
+        manifest = f'[package]\nname = "laravel-rust-demo"\nversion = "0.1.0"\nlicense = "{self.expression}"\n'
+        required = '"src/**", "README.md", "LICENSE", "NOTICE"'
+        for selection, missing in (
+            (f'include = [{required}, "LICENSES/**"]', None),
+            (f'include = [{required}, "LICENSES/CC0-1.0.txt"]', "LICENSES/ODbL-1.0.txt"),
+            ('exclude = ["NOTICE"]', "NOTICE"),
+        ):
+            with self.subTest(selection=selection):
+                put(self.root, MANIFEST, manifest + selection + "\n")
+                findings = self.check(oss_check.check_licence, True)
+                if missing:
+                    self.assertEqual(len(findings), 1, findings)
+                    self.assertFinding(findings, "archive", f"packaged crate lacks {re.escape(missing)}", MANIFEST)
+                else:
+                    self.assertEqual(findings, [])

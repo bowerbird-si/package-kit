@@ -14,7 +14,9 @@ class ReadmeTests(PackageTestCase):
             '[package]\nname = "extra-icons"\nrust-version.workspace = true\nlicense = "MIT AND ISC"\n'
             '[package.metadata.kit-icon-data]\nlicenses = ["ISC"]\n')
         self.assertNotIn("Licence: MIT", readme.badges(root, cfg))
+        self.assertNotIn("licence", readme.generate(root, cfg))
         replace(root, "crates/extra-icons/Cargo.toml", 'license = "MIT AND ISC"', 'license = "MIT"')
+        replace(root, "crates/extra-icons/Cargo.toml", 'licenses = ["ISC"]', 'licenses = ["MIT"]')
         self.assertIn("Licence: MIT", readme.badges(root, cfg))
 
     def test_go_bundled_licence_updates_badge_line_and_catalogue(self):
@@ -48,6 +50,46 @@ class ReadmeTests(PackageTestCase):
         self.assertNotIn("MIT licensed, see [LICENSE]", text)
         self.assertIn("Licence: `MIT AND ODbL-1.0`.", text)
         self.assertEqual(readme.write(root, cfg), [])
+
+    def test_rust_bundled_licence_updates_badge_and_migrates_scaffold(self):
+        root, cfg = self.package("rust", "original")
+        expression = "MIT AND ODbL-1.0"
+        replace(root, "Cargo.toml", 'license = "MIT"', f'license = "{expression}"')
+        self.assertCountEqual(readme.stale_sections(root, cfg), ["badges", "licence"])
+        self.assertCountEqual(readme.write(root, cfg), ["badges", "licence"])
+        text = (root / "README.md").read_text()
+        self.assertIn(f"[![Licence: {expression}]", text)
+        self.assertIn("licence-MIT%20AND%20ODbL--1.0-blue?style=flat)](#status-and-licence)", text)
+        self.assertIn(f"Licence: `{expression}`.", text)
+        self.assertIn("[NOTICE](crates/laravel-rust-demo/NOTICE)", text)
+        self.assertIn("Maintenance status: active.", text)
+        self.assertNotIn("MIT licensed, see [LICENSE]", text)
+        self.assertNotIn("[![Licence: MIT]", text)
+        self.assertEqual(readme.write(root, cfg), [])
+        replace(root, "Cargo.toml", f'license = "{expression}"', 'license = "MIT"')
+        self.assertCountEqual(readme.write(root, cfg), ["badges", "licence"])
+        self.assertIn("Licence: [MIT](LICENSE).", (root / "README.md").read_text())
+
+    def test_rust_workspace_reports_combined_terms_and_each_published_crate(self):
+        root, cfg = self.package()
+        put(root, "crates/another/Cargo.toml",
+            '[package]\nname = "another"\nlicense = "MIT AND ODbL-1.0 AND CC0-1.0"\n')
+        put(root, "crates/more/Cargo.toml",
+            '[package]\nname = "more"\nlicense = "MIT AND CC0-1.0"\n')
+        put(root, "crates/internal/Cargo.toml",
+            '[package]\nname = "internal"\npublish = false\nlicense = "MIT AND ISC"\n')
+        # A published port has eight badge candidates. Keep the combined licence visible.
+        put(root, "CHANGELOG.md", "## [1.0.0] - 2026-01-01\n")
+        row = readme.badge_list(root, cfg)
+        self.assertEqual(len(row), readme.BADGE_LIMIT)
+        self.assertIn(("Licence: MIT AND ODbL-1.0 AND CC0-1.0", "#status-and-licence"),
+                      [(alt, link) for kind, alt, _, link in row if kind == "licence"])
+        readme.write(root, cfg)
+        text = (root / "README.md").read_text()
+        self.assertIn("Licence: `MIT AND ODbL-1.0 AND CC0-1.0`.", text)
+        self.assertIn("- `laravel-rust-demo`: `MIT`.", text)
+        self.assertIn("- `more`: `MIT AND CC0-1.0`. See [NOTICE](crates/more/NOTICE)", text)
+        self.assertNotIn("`internal`", text)
 
     def test_disclaimer_edits_point_to_the_inherited_description(self):
         root, cfg = self.package("rust", "original")
