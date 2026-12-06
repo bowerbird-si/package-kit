@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-06
+
 ### Added
 
 - `scripts/kit upgrade --to` takes an official kit release tag or full commit SHA without a local kit checkout.
