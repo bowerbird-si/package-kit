@@ -105,11 +105,33 @@ def _go_info(root: Path) -> dict:
     return {"module": go_module(root), "framework": m.group(1) if m else "", "toolchain": go_version(root)}
 
 
-def _forbids_unsafe(root: Path, cfg: KitToml) -> bool:
-    from .oss_check import Report, check_rust_code
-    r = Report()
-    check_rust_code(root, cfg, r)
-    return not any("unsafe_code" in f.message for f in r.errors)
+def _unsafe_evidence(root: Path, cfg: KitToml, main: str) -> str | None:
+    """Find a published crate's source evidence first, then its Cargo lint declaration."""
+    from .oss_check import (Report, cargo_lints, cargo_manifests, check_rust_code,
+                            has_rust_lint_attribute, lint_level, publishable, rust_code_targets)
+
+    # Keep the workspace-wide badge requirement, even though its link shows only one crate.
+    report = Report()
+    check_rust_code(root, cfg, report)
+    if any("unsafe_code" in finding.message for finding in report.errors):
+        return None
+
+    top, members = cargo_manifests(root)
+    crates = [(path, manifest) for path, manifest in members if publishable(manifest)]
+    crates.sort(key=lambda member: member[1]["package"]["name"] != main)
+    fallback = None
+    for path, manifest in crates:
+        targets = rust_code_targets(path, manifest, cfg)
+        if not targets:
+            continue
+        for source, _ in targets:
+            if has_rust_lint_attribute(source.read_text(), "unsafe_code", ("forbid",)):
+                return source.relative_to(root).as_posix()
+        if fallback is None:
+            lint_path, lints = cargo_lints(root, path, manifest, top)
+            if lint_level(lints.get("rust", {}), "unsafe_code") == "forbid":
+                fallback = lint_path.relative_to(root).as_posix()
+    return fallback
 
 
 SHIELDS = "https://img.shields.io"
@@ -197,9 +219,10 @@ def badge_list(root: Path, cfg: KitToml) -> list[tuple[str, str, str, str]]:
     if flags.get("scorecard_badge"):
         row.append(("safety", "OpenSSF Scorecard", f"https://api.securityscorecards.dev/projects/github.com/{repo}/badge",
                     f"https://scorecard.dev/viewer/?uri=github.com/{repo}"))
-    elif cfg.language == "rust" and not cfg.security_sensitive and _forbids_unsafe(root, cfg):
+    elif (cfg.language == "rust" and not cfg.security_sensitive
+          and (evidence := _unsafe_evidence(root, cfg, info["main"]))):
         row.append(("safety", "unsafe forbidden", static_badge("unsafe", "forbidden", "brightgreen", "rust"),
-                    "https://github.com/rust-secure-code/safety-dance/"))
+                    quote(evidence, safe="/")))
     if len(row) > BADGE_LIMIT and (cfg.language == "go" or licence == "MIT"):
         row = [b for b in row if b[0] != "licence"]  # Licence details are still in the README's last section.
     return row[:BADGE_LIMIT]

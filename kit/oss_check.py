@@ -617,29 +617,44 @@ def check_manifest_metadata(root: Path, cfg: config.KitToml, r: Report) -> None:
             r.error("wording", f'the {source} description must end with "{DISCLAIMER}"', rel)
 
 
+def rust_code_targets(path: Path, manifest: dict, cfg: config.KitToml) -> list[tuple[Path, bool]]:
+    """Existing crate roots checked by the Rust code rules, with a flag for library targets."""
+    lib = rust_lib(path, manifest)
+    targets = [(lib, True)] if lib else []
+    if cfg.app:
+        targets += [(binary, False) for binary in rust_bins(path, manifest).values() if binary.is_file()]
+    return targets
+
+
+def cargo_lints(root: Path, path: Path, manifest: dict, top: dict) -> tuple[Path, dict]:
+    """The manifest path and lint tables that apply to this crate."""
+    lints = manifest.get("lints", {})
+    if lints.get("workspace") is True:
+        return root / "Cargo.toml", top.get("workspace", {}).get("lints", {})
+    return path, lints
+
+
+def lint_level(table: dict, name: str) -> str:
+    value = table.get(name)
+    return value.get("level", "") if isinstance(value, dict) else (value or "")
+
+
+def has_rust_lint_attribute(text: str, lint: str, levels: tuple[str, ...]) -> bool:
+    attr = rf"(?m)^[ \t]*#!\[\s*(?:{'|'.join(levels)})\s*\(\s*{lint}\s*\)\s*\]"
+    return re.search(attr, text) is not None
+
+
 def check_rust_code(root: Path, cfg: config.KitToml, r: Report) -> None:
     if cfg.language != "rust":
         return
     top, members = cargo_manifests(root)
-    workspace_lints = top.get("workspace", {}).get("lints", {})
-
-    def level(table: dict, name: str) -> str:
-        value = table.get(name)
-        return value.get("level", "") if isinstance(value, dict) else (value or "")
-
     checked_clippy = set()
     for path, manifest in members:
-        lib = rust_lib(path, manifest)
-        targets = [(lib, True)] if lib else []
-        if cfg.app:
-            targets += [(binary, False) for binary in rust_bins(path, manifest).values() if binary.is_file()]
+        targets = rust_code_targets(path, manifest, cfg)
         if not targets:
             continue
-        lint_path = path.relative_to(root).as_posix()
-        lints = manifest.get("lints", {})
-        if lints.get("workspace") is True:
-            lints = workspace_lints
-            lint_path = "Cargo.toml"
+        lint_file, lints = cargo_lints(root, path, manifest, top)
+        lint_path = lint_file.relative_to(root).as_posix()
         rust_lints = lints.get("rust", {})
         clippy = lints.get("clippy", {})
         for source, library in targets:
@@ -648,13 +663,12 @@ def check_rust_code(root: Path, cfg: config.KitToml, r: Report) -> None:
             if library:
                 required.append(("missing_docs", ("deny", "forbid")))
             for lint, levels in required:
-                attr = rf"(?m)^[ \t]*#!\[\s*(?:{'|'.join(levels)})\s*\(\s*{lint}\s*\)\s*\]"
-                if level(rust_lints, lint) not in levels and not re.search(attr, head):
+                if lint_level(rust_lints, lint) not in levels and not has_rust_lint_attribute(head, lint, levels):
                     rel = source.relative_to(root).as_posix()
                     r.error("code", f'#![{levels[0]}({lint})] or {lint} = "{levels[0]}" in the crate\'s Cargo lints', rel)
         if lint_path not in checked_clippy:
             for lint in ("unwrap_used", "expect_used"):
-                if level(clippy, lint) not in {"deny", "forbid"}:
+                if lint_level(clippy, lint) not in {"deny", "forbid"}:
                     r.error("code", f'{lint} = "deny" in the crate\'s Clippy lints (tests may unwrap; see clippy.toml)',
                             lint_path)
             checked_clippy.add(lint_path)

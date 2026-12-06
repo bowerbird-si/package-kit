@@ -6,6 +6,76 @@ from kit.util import KitError
 from helpers import PackageTestCase, put, replace
 
 
+RUST_MANIFEST = "crates/laravel-rust-demo/Cargo.toml"
+RUST_LIB = "crates/laravel-rust-demo/src/lib.rs"
+FORBID_UNSAFE = "#![forbid(unsafe_code)]"
+
+
+class UnsafeBadgeTests(PackageTestCase):
+    def unsafe_links(self, root, cfg):
+        return [link for _, alt, _, link in readme.badge_list(root, cfg) if alt == "unsafe forbidden"]
+
+    def test_scaffold_links_to_the_crate_root(self):
+        root, cfg = self.package("rust", "original")
+        self.assertEqual(self.unsafe_links(root, cfg), [RUST_LIB])
+        self.assertIn(f"]({RUST_LIB})", (root / "README.md").read_text())
+
+    def test_workspace_prefers_the_main_source_then_the_first_other_source(self):
+        root, cfg = self.package("rust", "original")
+        for crate in ("aaa-helper", "bbb-helper"):
+            put(root, f"crates/{crate}/Cargo.toml", f'[package]\nname = "{crate}"\n')
+            put(root, f"crates/{crate}/src/lib.rs", "#![ forbid ( unsafe_code ) ]\n")
+        self.assertEqual(self.unsafe_links(root, cfg), [RUST_LIB])
+        # The main crate still inherits the workspace lint, but source evidence comes first.
+        replace(root, RUST_LIB, FORBID_UNSAFE, f"// {FORBID_UNSAFE}")
+        self.assertEqual(self.unsafe_links(root, cfg), ["crates/aaa-helper/src/lib.rs"])
+        replace(root, "crates/aaa-helper/Cargo.toml", "[package]", "[package]\npublish = false")
+        self.assertEqual(self.unsafe_links(root, cfg), ["crates/bbb-helper/src/lib.rs"])
+
+    def test_workspace_lint_links_to_the_root_manifest(self):
+        root, cfg = self.package("rust", "original")
+        replace(root, RUST_LIB, FORBID_UNSAFE, "")
+        self.assertEqual(self.unsafe_links(root, cfg), ["Cargo.toml"])
+
+    def test_crate_lint_links_to_the_crate_manifest(self):
+        root, cfg = self.package("rust", "original")
+        replace(root, RUST_LIB, FORBID_UNSAFE, "")
+        replace(root, "Cargo.toml", 'unsafe_code = "forbid"', "")
+        replace(root, RUST_MANIFEST, "[lints]\nworkspace = true",
+                '[lints.rust]\nunsafe_code = { level = "forbid", priority = 1 }')
+        self.assertEqual(self.unsafe_links(root, cfg), [RUST_MANIFEST])
+
+    def test_security_sensitive_package_omits_the_badge(self):
+        root, _ = self.package("rust", "original")
+        replace(root, "kit.toml", "security_sensitive = false", "security_sensitive = true")
+        self.assertEqual(self.unsafe_links(root, config.load(root)), [])
+
+    def test_manifest_without_a_checked_target_omits_the_badge(self):
+        root, cfg = self.package("rust", "original")
+        (root / RUST_LIB).unlink()
+        self.assertEqual(self.unsafe_links(root, cfg), [])
+
+    def test_binary_root_is_evidence_only_for_an_app(self):
+        root, cfg = self.package("rust", "original")
+        main = "crates/laravel-rust-demo/src/main.rs"
+        (root / RUST_LIB).rename(root / main)
+        self.assertEqual(self.unsafe_links(root, cfg), [])
+        cfg.app = config.App(bin=cfg.name)
+        self.assertEqual(self.unsafe_links(root, cfg), [main])
+
+    def test_a_workspace_with_an_unprotected_target_omits_the_badge(self):
+        root, cfg = self.package("rust", "original")
+        put(root, "crates/helper/Cargo.toml", '[package]\nname = "helper"\n')
+        put(root, "crates/helper/src/lib.rs", "")
+        self.assertEqual(self.unsafe_links(root, cfg), [])
+
+    def test_custom_source_path_is_url_encoded(self):
+        root, cfg = self.package("rust", "original")
+        (root / RUST_LIB).rename(root / "crates/laravel-rust-demo/src/lib (custom).rs")
+        replace(root, RUST_MANIFEST, "[dependencies]", '[lib]\npath = "src/lib (custom).rs"\n\n[dependencies]')
+        self.assertEqual(self.unsafe_links(root, cfg), ["crates/laravel-rust-demo/src/lib%20%28custom%29.rs"])
+
+
 class ReadmeTests(PackageTestCase):
     def test_mixed_licence_member_removes_the_mit_badge(self):
         root, cfg = self.package("rust", "original")
