@@ -186,6 +186,51 @@ def _rust_bump(root: Path, tag: str | None, exclude_version: str | None) -> str 
                 for name, version in baselines.items()), key=BUMP_ORDER.__getitem__)
 
 
+def _library_targets(root, source_exists):
+    _, members = oss_check.cargo_manifests(root)
+    libraries = set()
+    for path, manifest in members:
+        source = oss_check.rust_lib_source(path, manifest)
+        if oss_check.publishable(manifest) and source and source_exists(source):
+            name = manifest["package"]["name"]
+            libraries.add((name, manifest.get("lib", {}).get("name", name.replace("-", "_"))))
+    return libraries
+
+
+def _tagged_library_targets(root, tag):
+    # Reuse workspace member discovery with baseline Cargo.toml files, then
+    # resolve library sources against the same immutable Git tree.
+    files = set(git(["ls-tree", "-r", "--name-only", "-z", tag], root).split("\0"))
+    with tempfile.TemporaryDirectory() as temp:
+        tree = Path(temp)
+        for file in sorted(files):
+            if file.rsplit("/", 1)[-1] != "Cargo.toml":
+                continue
+            path = tree / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(git(["show", f"{tag}:{file}"], root))
+        return _library_targets(tree, lambda path: os.path.relpath(path, tree) in files)
+
+
+def _app_bump(root, tag, exclude_version):
+    if not tag:
+        baselines = rust_registry_baselines(root, exclude_version=exclude_version, libraries_only=True)
+        return max((_rust_compare(root, version, ["-p", name, "--baseline-version", version])
+                    for name, version in baselines.items()), key=BUMP_ORDER.__getitem__, default=None)
+
+    current = _library_targets(root, Path.is_file)
+    baseline = _tagged_library_targets(root, tag)
+    bumps = []
+    for name, target in sorted(baseline - current):
+        print(f"{name}: removed library target {target} since {tag} (breaking change)")
+        bumps.append("minor" if tag.startswith("v0.") else "major")
+    for name, _ in sorted(current & baseline):
+        bumps.append(_rust_compare(root, tag[1:], ["-p", name, "--baseline-rev", tag]))
+    if current - baseline:
+        bumps.append("patch" if tag.startswith("v0.") else "minor")
+    return max(bumps, key=BUMP_ORDER.__getitem__, default=None)
+
+
 def _go_tool(tool: str, root: Path, *args: str, capture: bool = False):
     """Run a pinned Go tool, built with a toolchain at least as new as the package's `go` directive.
 
@@ -263,16 +308,7 @@ def required_bump(root: Path, *, exclude_version: str | None = None, crate_name:
                     bumps.append(_rust_compare(root, version, ["-p", name, "--baseline-version", version]))
             bump = max(bumps, key=BUMP_ORDER.__getitem__, default=None)
         elif cfg.app:
-            tag = latest_tag(root, exclude_version=exclude_version)
-            if tag:
-                _, members = oss_check.cargo_manifests(root)
-                comparisons = ((m["package"]["name"], tag[1:], "--baseline-rev", tag)
-                               for path, m in members if oss_check.publishable(m) and oss_check.rust_lib(path, m))
-            else:
-                baselines = rust_registry_baselines(root, exclude_version=exclude_version, libraries_only=True)
-                comparisons = ((name, version, "--baseline-version", version) for name, version in baselines.items())
-            bump = max((_rust_compare(root, version, ["-p", name, flag, value])
-                        for name, version, flag, value in comparisons), key=BUMP_ORDER.__getitem__, default=None)
+            bump = _app_bump(root, latest_tag(root, exclude_version=exclude_version), exclude_version)
         elif cfg.language == "rust":
             bump = _rust_bump(root, latest_tag(root, exclude_version=exclude_version), exclude_version)
         else:

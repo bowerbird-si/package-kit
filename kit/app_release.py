@@ -487,44 +487,57 @@ def _oras(directory):
     return binary
 
 
-def push_image(api, image, version, layout, docker_config, guard):
+def _oras_registry(api, name, oras, command, *args, timeout, cwd=KIT_ROOT):
+    authorization = _registry_token(api, name, writing=True)
+    if not authorization:
+        raise KitError("could not obtain a scoped GHCR push token")
+    # ORAS consumes a GHCR bearer token as a registrytoken, not a Docker
+    # identity token (which would be exchanged again as a refresh token).
+    # Pass a private anonymous file descriptor, never a secret on argv or disk.
+    with os.fdopen(os.memfd_create("kit-ghcr", os.MFD_CLOEXEC), "w+b") as credential:
+        credential.write(_json({"auths": {"ghcr.io": {"registrytoken": authorization.removeprefix("Bearer ")}}}))
+        credential.flush()
+        credential.seek(0)
+        flag = "--to-registry-config" if command == "cp" else "--registry-config"
+        fd = credential.fileno()
+        run([str(oras), command, flag, f"/proc/self/fd/{fd}", *args], cwd,
+            env={"PATH": os.defpath}, inherit_env=False, pass_fds=(fd,), timeout=timeout)
+
+
+def push_image(api, image, version, layout, guard):
     """Copy the exact OCI graph. Never build or start a container with publish credentials."""
     if not api.token or not os.environ.get("GITHUB_ACTOR"):
         raise KitError("GHCR publishing requires the workflow token and actor")
-    docker_config.mkdir(mode=0o700, exist_ok=True)
-    env = {"PATH": os.defpath + ":/usr/local/bin", "DOCKER_CONFIG": str(docker_config)}
-    # Both ORAS and actions/attest read Docker credentials. The pinned action reads
-    # the standard runner home path, regardless of DOCKER_CONFIG.
-    auth = base64.b64encode(f"{os.environ['GITHUB_ACTOR']}:{api.token}".encode()).decode()
-    credential = docker_config / "config.json"
-    backup = credential.with_suffix(".json.kit-backup")
-    if backup.exists() or backup.is_symlink():
-        raise KitError("another app credential backup already exists on the runner")
-    if credential.exists() or credential.is_symlink():
-        credential.rename(backup)
-    try:
-        descriptor = os.open(credential, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(descriptor, "wb") as file:
-            file.write(_json({"auths": {"ghcr.io": {"auth": auth}}}))
-        _push(api, image, version, layout, guard, env)
-    except BaseException:
-        credential.unlink(missing_ok=True)
-        if backup.exists() or backup.is_symlink():
-            backup.rename(credential)
-        raise
-
-
-def _push(api, image, version, layout, guard, env):
     name, digest = image["name"], image["digest"]
     if not image_present(api, image, version, writing=True):
         with tempfile.TemporaryDirectory() as temp:
             oras = _oras(Path(temp))
             # Upload by digest first, then recheck the version tag before pointing it at the exact index.
-            run([str(oras), "cp", "--from-oci-layout", f"{layout}@{digest}", f"{name}@{digest}"],
-                KIT_ROOT, env=env, inherit_env=False, timeout=600)
+            _oras_registry(api, name, oras, "cp", "--from-oci-layout", f"{layout}@{digest}",
+                           f"{name}@{digest}", timeout=600)
             guard()
             if not image_present(api, image, version, writing=True):
-                run([str(oras), "tag", f"{name}@{digest}", version], KIT_ROOT, env=env,
-                    inherit_env=False, timeout=120)
+                _oras_registry(api, name, oras, "tag", f"{name}@{digest}", version, timeout=120)
     if not image_present(api, image, version, writing=True):
         raise KitError("pushed GHCR index is missing")
+
+
+def push_attestation(api, image, version, bundle, guard):
+    if not image_present(api, image, version, writing=True):
+        raise KitError("verified image is missing from GHCR")
+    # The pinned action emits one Sigstore bundle for this one digest.
+    if not bundle.is_file() or bundle.stat().st_size > METADATA_LIMIT:
+        raise KitError("expected a bounded Sigstore bundle")
+    data = json.loads(bundle.read_bytes())
+    media = data.get("mediaType", "") if isinstance(data, dict) else ""
+    if not re.fullmatch(r"application/vnd\.dev\.sigstore\.bundle\.v[0-9.]+\+json", media):
+        raise KitError("unexpected Sigstore bundle media type")
+    name = image["name"]
+    with tempfile.TemporaryDirectory() as temp:
+        directory = Path(temp)
+        oras = _oras(directory)
+        path = directory / "bundle.json"
+        path.write_bytes(_json(data))
+        guard()
+        _oras_registry(api, name, oras, "attach", "--artifact-type", media, f"{name}@{image['digest']}",
+                       f"{path.name}:{media}", timeout=120, cwd=directory)

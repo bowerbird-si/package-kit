@@ -90,8 +90,12 @@ def load(root: Path) -> KitToml:
     if not path.is_file():
         raise KitError(f"{root}: no kit.toml. Generate a package with `kit new`, or adopt the kit with "
                        "`kit upgrade --adopt`.")
+    return parse(path, path.read_text())
+
+
+def parse(path: Path, text: str) -> KitToml:
     try:
-        data = tomllib.loads(path.read_text())
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         raise KitError(f"kit.toml: {error}") from error
     for section, value in data.items():

@@ -176,11 +176,15 @@ def publishable(manifest: dict) -> bool:
     return publish is not False and publish != []
 
 
-def rust_lib(path: Path, manifest: dict) -> Path | None:
+def rust_lib_source(path: Path, manifest: dict) -> Path | None:
     if "lib" not in manifest and not manifest["package"].get("autolib", True):
         return None
-    lib = path.parent / manifest.get("lib", {}).get("path", "src/lib.rs")
-    return lib if lib.is_file() else None
+    return path.parent / manifest.get("lib", {}).get("path", "src/lib.rs")
+
+
+def rust_lib(path: Path, manifest: dict) -> Path | None:
+    lib = rust_lib_source(path, manifest)
+    return lib if lib and lib.is_file() else None
 
 
 def rust_bins(path: Path, manifest: dict) -> dict[str, Path]:
@@ -679,7 +683,7 @@ def _workflow_events(lines: list[str]) -> set[str]:
 RELEASE_WORKFLOW = ".github/workflows/release.yml"
 
 
-def rendered_release(language, commit, version, *, pinned=False, app_port=False):
+def rendered_release(language, commit, version, *, pinned=False, app_port=False, app_image=False):
     from . import new
     template = new.TEMPLATES / language / (RELEASE_WORKFLOW + ".tmpl")
     if pinned and commit != kit_commit():
@@ -690,7 +694,7 @@ def rendered_release(language, commit, version, *, pinned=False, app_port=False)
         source = result.stdout.decode()
     else:
         source = template.read_text()
-    return new.render(source, {"kit_commit": commit, "kit_version": version, "app_port": app_port})
+    return new.render(source, {"kit_commit": commit, "kit_version": version, "app_port": app_port, "app_image": app_image})
 
 
 def check_workflows(root: Path, cfg: config.KitToml, r: Report) -> None:
@@ -714,7 +718,8 @@ def check_workflows(root: Path, cfg: config.KitToml, r: Report) -> None:
         events = _workflow_events(lines)
         if wf.name in {"release.yml", "release.yaml"}:
             try:
-                expected = rendered_release(cfg.language, cfg.kit_commit, cfg.kit_version, pinned=True, app_port=bool(cfg.app))
+                expected = rendered_release(cfg.language, cfg.kit_commit, cfg.kit_version, pinned=True,
+                                            app_port=bool(cfg.app), app_image=bool(cfg.app and cfg.app.image))
             except KitError as error:
                 r.error("pin", str(error), rel)
             else:

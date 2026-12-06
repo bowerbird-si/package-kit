@@ -191,7 +191,7 @@ def context(args) -> dict:
     ctx = {
         "name": name, "slug": slug, "lang": lang, "kind": kind, "description": description,
         "laravel": laravel, "security_sensitive": bool(args.security_sensitive),
-        "port": kind in {"port", "app-port"}, "app_port": app_port, "app_bin": name, "original": kind == "original", "rust": lang == "rust", "go": lang == "go",
+        "port": kind in {"port", "app-port"}, "app_port": app_port, "app_image": app_port, "app_bin": name, "original": kind == "original", "rust": lang == "rust", "go": lang == "go",
         "kit_commit": commit, "kit_version": kit_version(), "year": today.year, "today": today.isoformat(),
         "lang_name": lang_name, "framework_name": framework,
         "toolchain_name": "Rust (with rustup)" if lang == "rust" else f"Go {DEFAULT_GO} or newer",
@@ -225,7 +225,7 @@ def context(args) -> dict:
         upstream_version = info.get("version", version)
         ctx.update({
             "upstream_package": package, "upstream_version": upstream_version,
-            "parity_version": upstream_version.removeprefix("v"),
+            "parity_version": upstream_version if github else upstream_version.removeprefix("v"),
             "upstream_commit": info.get("commit") or "0" * 40,
             "upstream_license": info.get("license") or "NOASSERTION",
             "upstream_license_text": info.get("license_text") or "Copy the upstream LICENSE text here, unchanged.",

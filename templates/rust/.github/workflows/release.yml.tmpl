@@ -220,11 +220,14 @@ jobs:
       contents: read
       actions: read
       attestations: read
-{{#app_port}}
+{{#app_image}}
       packages: read
-{{/app_port}}
+{{/app_image}}
     outputs:
       finalize: ${{ steps.recover.outputs.finalize }}
+{{#app_image}}
+      image: ${{ steps.recover.outputs.image }}
+{{/app_image}}
       commit: ${{ steps.recover.outputs.commit }}
       run-id: ${{ steps.recover.outputs.run_id }}
       attempt: ${{ steps.recover.outputs.attempt }}
@@ -255,10 +258,100 @@ jobs:
           KIT_GITHUB_READ_TOKEN: ${{ github.token }}
         run: python3 -I kit/bin/kit --root package release recover --version "$VERSION" --crate "$RELEASE_CRATE"
 
-  finalize:
+{{#app_image}}
+  push-image:
     needs: [verify, tag, upload, recover]
     if: >-
       always() && !cancelled() &&
+      ((inputs.recover && needs.recover.result == 'success' && needs.recover.outputs.image == 'true') ||
+       (inputs.recover == false && needs.verify.result == 'success' && needs.tag.result == 'success' &&
+        needs.upload.result == 'success' && needs.verify.outputs.image-artifact != ''))
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      RECOVER: ${{ inputs.recover }}
+      VERIFIED_RUN_ID: ${{ needs.recover.outputs.run-id }}
+      RECEIPT_ARTIFACT: ${{ inputs.recover && needs.recover.outputs.receipt || needs.tag.outputs.receipt }}
+      RECEIPT_DIGEST: ${{ inputs.recover && needs.recover.outputs.receipt-digest || needs.tag.outputs.receipt-digest }}
+      VERIFIED_ARTIFACT: ${{ inputs.recover && needs.recover.outputs.artifact || needs.verify.outputs.artifact }}
+      VERIFIED_ZIP_DIGEST: ${{ inputs.recover && needs.recover.outputs.zip-digest || needs.verify.outputs.zip-digest }}
+      TAG_ATTEMPT: ${{ inputs.recover && needs.recover.outputs.attempt || needs.tag.outputs.attempt }}
+      VERIFIED_COMMIT: ${{ inputs.recover && needs.recover.outputs.commit || needs.verify.outputs.commit }}
+      VERIFIED_DIGEST: ${{ inputs.recover && needs.recover.outputs.digest || needs.verify.outputs.digest }}
+    steps:
+      - name: Check out the package
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.recover && needs.recover.outputs.commit || needs.verify.outputs.commit }}
+          path: package
+          fetch-depth: ${{ inputs.recover && '0' || '1' }}
+          persist-credentials: false
+      - name: Check out the pinned kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowerbird-si/package-kit
+          ref: ${{ env.KIT_SHA }}
+          path: kit
+          persist-credentials: false
+      - name: Publish the verified OCI image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mode=()
+          if [[ "$RECOVER" == true ]]; then mode+=(--recover); fi
+          python3 -I kit/bin/kit --root package release publish "${mode[@]}" --version "$VERSION" --stage image \
+            --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts"
+      - name: Sign the OCI image
+        id: sign
+        if: inputs.recover == false
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.image_name }}
+          subject-digest: ${{ steps.image.outputs.image_digest }}
+          create-storage-record: false
+      - name: Sign the recovered OCI image
+        id: sign-recovery
+        if: inputs.recover
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.image_name }}
+          subject-digest: ${{ steps.image.outputs.image_digest }}
+          create-storage-record: false
+          predicate-type: https://github.com/bowerbird-si/package-kit/attestations/release-recovery/v1
+          predicate-path: ${{ steps.image.outputs.predicate }}
+      - name: Push the image attestation to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.sign.outputs.bundle-path || steps.sign-recovery.outputs.bundle-path }}
+        run: |
+          mode=()
+          if [[ "$RECOVER" == true ]]; then mode+=(--recover); fi
+          python3 -I kit/bin/kit --root package release publish "${mode[@]}" --version "$VERSION" --stage image-attest \
+            --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts" \
+            --attestation "$BUNDLE"
+
+{{/app_image}}
+  finalize:
+{{#app_image}}
+    needs: [verify, tag, upload, recover, push-image]
+{{/app_image}}
+{{^app_image}}
+    needs: [verify, tag, upload, recover]
+{{/app_image}}
+    if: >-
+      always() && !cancelled() &&
+{{#app_image}}
+      ((!(inputs.recover && needs.recover.outputs.image == 'true') &&
+        !(!inputs.recover && needs.verify.outputs.image-artifact != '')) || needs.push-image.result == 'success') &&
+{{/app_image}}
       ((inputs.recover && needs.recover.result == 'success' && needs.recover.outputs.finalize == 'true') ||
        (inputs.recover == false && needs.verify.result == 'success' &&
         needs.tag.result == 'success' && needs.upload.result == 'success'))
@@ -269,9 +362,9 @@ jobs:
       actions: read
       contents: write
       attestations: write
-{{#app_port}}
-      packages: write
-{{/app_port}}
+{{#app_image}}
+      packages: read
+{{/app_image}}
       id-token: write
     env:
       RECOVER: ${{ inputs.recover }}
@@ -338,24 +431,6 @@ jobs:
           subject-checksums: ${{ steps.prepare.outputs.binary_checksums }}
           predicate-type: https://github.com/bowerbird-si/package-kit/attestations/release-recovery/v1
           predicate-path: ${{ steps.prepare.outputs.predicate }}
-      - name: Attest the OCI image
-        if: inputs.recover == false && steps.prepare.outputs.image_digest != ''
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-name: ${{ steps.prepare.outputs.image_name }}
-          subject-digest: ${{ steps.prepare.outputs.image_digest }}
-          push-to-registry: true
-          create-storage-record: false
-      - name: Attest the recovered OCI image
-        if: inputs.recover && steps.prepare.outputs.image_digest != ''
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-name: ${{ steps.prepare.outputs.image_name }}
-          subject-digest: ${{ steps.prepare.outputs.image_digest }}
-          push-to-registry: true
-          create-storage-record: false
-          predicate-type: https://github.com/bowerbird-si/package-kit/attestations/release-recovery/v1
-          predicate-path: ${{ steps.prepare.outputs.predicate }}
 {{/app_port}}
       - name: Publish the GitHub release
         if: inputs.recover == false || steps.prepare.outputs.finalize == 'true'
@@ -366,14 +441,3 @@ jobs:
           if [[ "$RECOVER" == true ]]; then mode+=(--recover); fi
           python3 -I kit/bin/kit --root package release publish "${mode[@]}" --version "$VERSION" --crate "$RELEASE_CRATE" \
             --commit "$VERIFIED_COMMIT" --digest "$VERIFIED_DIGEST" --artifacts "$RUNNER_TEMP/release-artifacts"
-{{#app_port}}
-      - name: Remove GHCR credentials
-        if: always() && steps.prepare.outputs.docker_config != ''
-        env:
-          DOCKER_CONFIG: ${{ steps.prepare.outputs.docker_config }}
-        run: |
-          rm -f -- "$DOCKER_CONFIG/config.json"
-          if [[ -e "$DOCKER_CONFIG/config.json.kit-backup" || -L "$DOCKER_CONFIG/config.json.kit-backup" ]]; then
-            mv -- "$DOCKER_CONFIG/config.json.kit-backup" "$DOCKER_CONFIG/config.json"
-          fi
-{{/app_port}}

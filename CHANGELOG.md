@@ -33,7 +33,8 @@ All notable changes to the package kit. The format follows
 
 ### Fixed
 
-- `kit new --kind port` avoids duplicate description prefixes and writes upstream versions without a leading `v`. Shared fixture checks and sync accept either form.
+- `kit new --kind port` avoids duplicate description prefixes and writes Packagist versions without
+  a leading `v`. GitHub upstream tags stay literal. Shared fixture checks and sync accept either form.
 - `kit parity check` verifies a follower's fixtures against the pinned owner, just like `kit ci`.
 - Fleet Rust head checks pass the framework patch to nested Cargo invocations.
 - Fleet reports check kit lag with the report job’s token, keeping package checks token-free.

@@ -32,24 +32,27 @@ A package can turn the binaries or the image off; the image still needs the exec
 them whenever either is on.
 
 **Everything is built in the read-only Verify job.** Verify builds the executables, smoke-tests each one on
-a matching runner or emulator, and assembles the image as an OCI layout from a base pinned by digest. The
-package's own Dockerfile and build scripts run only there. The verified manifest records every archive's
+a matching runner or emulator, and assembles the image as an OCI layout. The kit checks digest pins for
+literal Dockerfile frontends and external image sources in `FROM`, `COPY --from`, and `RUN --mount`.
+This does not pin downloads made by build commands. The package's Dockerfile and build scripts run only
+in Verify. The verified manifest records every archive's
 file name and digest, the image's index digest and its destination, and the enabled channels. The tag
 receipt binds that manifest, as it binds the crate archives today. Binary and image artifacts are uploaded
 separately from the crate bundle, with their own size limits, so the crates.io uploader and bootstrap keep
 their 60 MiB bound.
 
-**Finalize only copies verified bytes.** It downloads the archives and the OCI layout, checks their digests
-against the receipt, uploads the archives, pushes the layout to GHCR and checks that the pushed index
-digest equals the verified one, then attests every archive and the image by name and digest. It gains
-`packages: write`, used only for that push, and runs the image attestation with
-`create-storage-record: false`, so it needs no other new permission.
+**Publishing only copies verified bytes.** Finalize checks the archives against the receipt, attests
+them by name and digest, and uploads them. When images are enabled, a separate job checks the OCI layout
+against the receipt, pushes it to GHCR, checks the remote digest, and pushes the image attestation. Only
+this job gets `packages: write`. ORAS receives a GHCR bearer token scoped to the image repository through
+an anonymous file descriptor. The workflow token is not written to a Docker config. The job does not
+create a storage record.
 
 **Recovery** (decision 0004) checks every enabled channel against the original receipt before it reports
 success: crates.io checksums, the release archives and the image digest, each with a matching
 attestation. It may finish a missing upload or push from the original verified bytes, signing with the
 recovery predicate when it runs from a later `main`. It stops if the version tag on GHCR points at a
-different digest.
+different digest. Recover an image release from a release workflow with the image channel enabled.
 
 ### Checks
 
@@ -84,7 +87,7 @@ a section for applications.
 
 ## Consequences
 
-- Finalize gains `packages: write`, scoped to the image push. Nothing that runs package code holds a write
+- Only the image publishing job gains `packages: write`. Nothing that runs package code holds a write
   token.
 - Releases take longer: each target is built and smoke-tested in Verify.
 - The docs site lists applications separately from libraries.

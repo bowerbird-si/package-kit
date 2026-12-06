@@ -110,14 +110,9 @@ def _dispatch(repo, head):
         raise KitError("release workflow must run in the package repository")
 
 
-def _without_github_tokens():
-    return {key: value for key, value in os.environ.items()
-            if key not in {"GH_TOKEN", "GITHUB_TOKEN", "KIT_GITHUB_READ_TOKEN"}}
-
-
 def _candidate(root, expected=None, *, publish=False):
     cfg = config.load(root)
-    env = _without_github_tokens() if publish else None
+    env = _child_env() if publish else None
     head = git(["rev-parse", "HEAD"], root, env=env)
     actions = os.environ.get("GITHUB_ACTIONS") == "true"
     repo = f"bowerbird-si/{cfg.name}"
@@ -277,10 +272,10 @@ def _go_consumer(tags, version, *, local):
         print(f"Built a clean Go consumer for {', '.join(patterns)}.")
 
 
-def _source_archive(root, directory, head, version, *, recover=False):
+def _source_archive(root, directory, head, version):
     archive = directory / f"source-v{version}.tar.gz"
     run(["git", "archive", "--format=tar.gz", f"--prefix=source-v{version}/", f"--output={archive}", head], root,
-        env=_child_env() if recover else _without_github_tokens(), inherit_env=False)
+        env=_child_env(), inherit_env=False)
     return archive
 
 
@@ -434,9 +429,11 @@ def _match_app_artifacts(receipt, app):
     return records or {}
 
 
-def _download_app(api, receipt, app, directory, *, original=None):
+def _download_app(api, receipt, app, directory, *, original=None, channels=None):
     records = _match_app_artifacts(receipt, app)
     for channel, record in records.items():
+        if channels is not None and channel not in channels:
+            continue
         artifact, digest = record["artifact_id"], record["zip_digest"]
         if original is not None:
             _run_artifact_digest(original, _app_artifact_name(channel, receipt["run_attempt"], receipt["digest"]),
@@ -450,10 +447,10 @@ def _download_app(api, receipt, app, directory, *, original=None):
                         limit + 1024**2, expanded_limit=limit)
 
 
-def _app_assets(app, directory, *, extract=False):
+def _app_assets(app, directory, *, extract=False, check_image=True):
     archives = app_release.check_archives(app_release.artifact_dir(directory, "binaries"), app["archives"]) if app["archives"] else []
     index = None
-    if image := app["image"]:
+    if check_image and (image := app["image"]):
         image_dir = app_release.artifact_dir(directory, "image")
         layout = image_dir / "layout"
         if extract:
@@ -506,7 +503,10 @@ def _tag(api, tag, head, binding):
 
 
 def _find_github_release(api, tag):
-    return next((row for row in api.pages("releases") if row["tag_name"] == tag), None)
+    records = [row for row in api.pages("releases") if row["tag_name"] == tag]
+    if len(records) > 1:
+        raise KitError(f"multiple GitHub releases match {tag}; review them before resuming")
+    return records[0] if records else None
 
 
 def _release_assets(api, tag, record, notes, artifacts, *, allow_missing=False):
@@ -531,12 +531,12 @@ def _release_assets(api, tag, record, notes, artifacts, *, allow_missing=False):
 
 
 def _check_recovery_release(api, tag):
-    records = [row for row in api.pages("releases") if row["tag_name"] == tag]
-    if any(record["draft"] for record in records):
+    record = _find_github_release(api, tag)
+    if record and record.get("draft") is not False:
         raise KitError(f"GitHub release {tag} is a draft; review it before recovering")
-    if len(records) > 1:
-        raise KitError(f"multiple GitHub releases match {tag}; review them before recovering")
-    return records[0] if records else None
+    if record and record.get("prerelease") is not False:
+        raise KitError(f"GitHub release {tag} is not a stable release; review it before recovering")
+    return record
 
 
 SLSA_PROVENANCE = "https://slsa.dev/provenance/v1"
@@ -660,8 +660,9 @@ def _app_recovery_needed(api, root, tag, record, notes, assets, index, app, rece
                                                     subject=image["name"], bundles=app_release.image_bundles(api, image)))
 
 
-def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=None, receipt=None, app=False):
-    record = _check_recovery_release(api, tag) if binding and not app else _find_github_release(api, tag)
+def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=None, receipt=None, app=False, recovering=False):
+    record = (_check_recovery_release(api, tag) if recovering or (binding and not app)
+              else _find_github_release(api, tag))
     if not record:
         record = api("releases", method="POST", body={
             "tag_name": tag, "name": tag, "body": notes, "draft": True, "prerelease": False,
@@ -792,7 +793,7 @@ def package_stage(root, args):
             raise KitError("tag receipt differs from the recovered run and attempt")
     else:
         cfg, head, repo = _candidate(root, args.commit, publish=True)
-        api = release_setup.GitHub(repo, root, public=args.stage in {"archive", "consumer"})
+        api = release_setup.GitHub(repo, root, public=args.stage in {"archive", "consumer"}, child_env=_child_env())
     notes = changelog_notes(root, args.target, crate_name)
     tagging = args.stage in {"prepare-tag", "tag"}
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT" if tagging else "TAG_ATTEMPT", "")
@@ -828,7 +829,7 @@ def package_stage(root, args):
         if recovering and names != _validate_rust_receipt(
                 receipt, repo, head, args.target, receipt["run_id"], attempt, os.environ["VERIFIED_ARTIFACT"], args.digest):
             raise KitError("tag receipt differs from the checked-out Cargo manifests")
-        if args.stage in {"prepare-tag", "artifacts"}:
+        if args.stage in {"prepare-tag", "artifacts", "image"}:
             artifact = os.environ.get("VERIFIED_ARTIFACT", "")
             _download_verified_bundle(api, artifact, os.environ.get("VERIFIED_ZIP_DIGEST", ""),
                                       args.artifacts, names, args.target)
@@ -866,35 +867,52 @@ def package_stage(root, args):
         annotated = _require_tag(api, candidate, head)
         if recovering:
             _tag_receipt(candidate, annotated, binding)
+    if args.stage in {"image", "image-attest"}:
+        if not app or not (image := app["image"]):
+            raise KitError("the verified release has no image channel")
+        if recovering:
+            _check_recovery_release(api, tag)
+
+        def guard():
+            _require_current_main(api, dispatch or head)
+            _tag_receipt(tag, _require_tag(api, tag, head), binding)
+
+        guard()
+        if args.stage == "image-attest":
+            app_release.push_attestation(api, image, args.target, args.attestation, guard)
+            return
+        _require_published_crates(archives, recover=recovering)
+        _download_app(api, receipt, app, args.artifacts, channels={"image"})
+        image_dir = app_release.artifact_dir(args.artifacts, "image")
+        layout = image_dir / "layout"
+        app_release.unpack_layout(image_dir / app_release.LAYOUT, layout)
+        app_release.check_layout(layout, app["targets"], image["digest"])
+        app_release.push_image(api, image, args.target, layout, guard)
+        _output(image_name=image["name"], image_digest=image["digest"])
+        if recovering:
+            predicate = args.artifacts.with_name(args.artifacts.name + ".predicate.json")
+            _write_recovery_predicate(predicate, tag, receipt, binding, dispatch)
+            _output(predicate=predicate)
+        return
     if args.stage in {"archive", "artifacts"}:
         if args.stage == "archive":
             if cfg.language != "go":
                 raise KitError("only Go packages use a source archive")
             args.artifacts.mkdir(parents=True, exist_ok=True)
-            artifacts = [_source_archive(root, args.artifacts, head, args.target, recover=recovering)]
+            artifacts = [_source_archive(root, args.artifacts, head, args.target)]
             _output(digest=_sha(artifacts[0]))
         else:
             artifacts = _rust_artifacts(args.artifacts, names, args.target)
         if app:
             _require_published_crates(archives, recover=recovering)
-            _download_app(api, receipt, app, args.artifacts)
-            binaries, index = _app_assets(app, args.artifacts, extract=True)
+            _download_app(api, receipt, app, args.artifacts, channels=None if recovering else {"binaries"})
+            binaries, index = _app_assets(app, args.artifacts, extract=recovering, check_image=recovering)
             artifacts += binaries
             if recovering and not _app_recovery_needed(
-                    api, root, tag, _find_github_release(api, tag), notes, artifacts, index, app, receipt, binding):
+                    api, root, tag, _check_recovery_release(api, tag), notes, artifacts, index, app, receipt, binding):
                 _output(finalize="false")
                 print(f"All enabled channels for {tag} are already published and attested.")
                 return
-            if image := app["image"]:
-                image_dir = app_release.artifact_dir(args.artifacts, "image")
-                def guard():
-                    _require_current_main(api, dispatch or head)
-                    _tag_receipt(tag, _require_tag(api, tag, head), binding)
-
-                guard()
-                docker_config = Path.home() / ".docker"
-                app_release.push_image(api, image, args.target, image_dir / "layout", docker_config, guard)
-                _output(image_name=image["name"], image_digest=image["digest"], docker_config=docker_config)
             if binaries:
                 checksums = args.artifacts.with_name(args.artifacts.name + ".binaries.sha256")
                 checksums.write_text("".join(f"{app['archives'][path.name]}  {path.name}\n" for path in binaries))
@@ -916,9 +934,9 @@ def package_stage(root, args):
             _require_published_crates(archives, recover=recovering)
             artifacts = _rust_artifacts(args.artifacts, names, args.target)
             if app:
-                binaries, _ = _app_assets(app, args.artifacts)
+                binaries, _ = _app_assets(app, args.artifacts, check_image=False)
                 artifacts += binaries
-                if app["image"] and not app_release.image_present(api, app["image"], args.target, writing=True):
+                if app["image"] and not app_release.image_present(api, app["image"], args.target):
                     raise KitError("verified image is missing from GHCR")
         else:
             artifacts = [args.artifacts / f"source-{tag}.tar.gz"]
@@ -926,7 +944,7 @@ def package_stage(root, args):
                 raise KitError("source archive differs from the attested archive")
         _require_current_main(api, dispatch or head)
         _github_release(api, tag, notes, artifacts, head, dispatch=dispatch, binding=binding, receipt=receipt,
-                        **({"app": True} if app else {}))
+                        **({"app": True, "recovering": recovering} if app else {}))
 
 
 def _read_token(path):
@@ -957,8 +975,15 @@ def _release_run(api, repo, run_id, operation):
 
 def _bootstrap_run(api, repo, run_id, kit_pin):
     head, attempt = _release_run(api, repo, run_id, "bootstrap")
+    document = api(f"contents/kit.toml?ref={head}")
+    if not document or not isinstance(document.get("content"), str):
+        raise KitError("bootstrap requires kit.toml at the release commit")
+    cfg = config.parse(Path("kit.toml"), base64.b64decode(document["content"]).decode())
+    if cfg.language != "rust" or cfg.kit_commit != kit_pin or cfg.kit_version != kit_version():
+        raise KitError("use the pinned kit from the release run to bootstrap")
     workflow = api(f"contents/{oss_check.RELEASE_WORKFLOW}?ref={head}")
-    expected = oss_check.rendered_release("rust", kit_pin, kit_version())
+    expected = oss_check.rendered_release(cfg.language, kit_pin, cfg.kit_version, app_port=bool(cfg.app),
+                                          app_image=bool(cfg.app and cfg.app.image))
     if not workflow or base64.b64decode(workflow["content"]) != expected.encode():
         raise KitError("use the pinned kit from the release run to bootstrap")
     return head, attempt
@@ -1204,21 +1229,24 @@ def recover(root, version, crate_name=None):
         if app:
             notes = _changelog_notes(git(["show", f"{head}:{changelog}"], root, env=_child_env()), version)
             if not _app_recovery_needed(
-                    api, root, tag, _find_github_release(api, tag), notes, assets, index, app, receipt, binding):
+                    api, root, tag, _check_recovery_release(api, tag), notes, assets, index, app, receipt, binding):
                 _output(finalize="false")
                 print(f"All enabled channels for {tag} are already published and attested.")
                 return
         elif record := _check_recovery_release(api, tag):
             notes = _changelog_notes(git(["show", f"{head}:{changelog}"], root, env=_child_env()), version)
             if cfg.language == "go":
-                assets = [_source_archive(root, directory, head, version, recover=True)]
+                assets = [_source_archive(root, directory, head, version)]
                 _release_assets(api, tag, record, notes, assets)
             else:
                 _check_published_release(api, tag, record, notes, assets, receipt, binding)
                 return
 
+    if app and app["image"] and not (cfg.app and cfg.app.image):
+        raise KitError("recover this image release with an image-enabled release workflow on main")
     _output(finalize="true", commit=head, run_id=run_id, attempt=attempt, digest=digest,
-            artifact=artifact or "", zip_digest=zip_digest, receipt=binding[0], receipt_digest=binding[1])
+            artifact=artifact or "", zip_digest=zip_digest, receipt=binding[0], receipt_digest=binding[1],
+            **({"image": str(bool(app["image"])).lower()} if app else {}))
 
 
 def _bootstrap_context(root):
@@ -1317,14 +1345,15 @@ def main(root, args):
         crate_name = getattr(args, "crate_name", None) or None
         if getattr(args, "recover", False) and (
                 args.setup or args.release_action != "publish"
-                or args.stage not in {"artifacts", "consumer", "archive", "release"}):
-            raise KitError("--recover is only for consumer and finalize stages of release publish")
+                or args.stage not in {"artifacts", "consumer", "archive", "image", "image-attest", "release"}):
+            raise KitError("--recover is only for consumer and publishing stages of release publish")
         if args.setup:
             if args.release_action or args.target or crate_name:
                 raise KitError("--setup can only be combined with --apply")
             cfg = config.load(root)
             if (root / oss_check.RELEASE_WORKFLOW).read_bytes() != oss_check.rendered_release(
-                    cfg.language, cfg.kit_commit, cfg.kit_version, app_port=bool(cfg.app)).encode():
+                    cfg.language, cfg.kit_commit, cfg.kit_version, app_port=bool(cfg.app),
+                    app_image=bool(cfg.app and cfg.app.image)).encode():
                 raise KitError("release workflow differs from the pinned kit template; run kit upgrade")
             names = crates(root)[0] if cfg.language == "rust" else []
             return release_setup.setup(root, f"bowerbird-si/{cfg.name}", names, args.apply)
@@ -1354,9 +1383,13 @@ def main(root, args):
             cfg = config.load(root)
             if args.stage == "prepare-tag" and not (args.receipt and args.digest):
                 raise KitError("tag preparation requires a receipt path and the verified digest")
+            if args.stage in {"image", "image-attest"} and not (cfg.app and cfg.app.image):
+                raise KitError("only image-enabled application ports publish images")
+            if args.stage == "image-attest" and not args.attestation:
+                raise KitError("image attestation publish requires a Sigstore bundle")
             if args.stage == "artifacts" and cfg.language != "rust":
                 raise KitError("only Rust packs verifier artifacts")
-            needs_bundle = args.stage in {"prepare-tag", "artifacts"} and cfg.language == "rust"
+            needs_bundle = args.stage in {"prepare-tag", "artifacts", "image", "image-attest"} and cfg.language == "rust"
             if (needs_bundle or args.stage == "release") and not (args.artifacts and args.digest):
                 raise KitError("publish requires the verified artifacts and digest from the release run")
             if args.stage == "archive" and not args.artifacts:

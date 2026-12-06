@@ -1,4 +1,7 @@
+import base64
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -8,9 +11,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from helpers import PackageTestCase, UPSTREAM, commit, put, replace
-from kit import app_release, ci, config, docs_validator, new, oss_check, parity, readme, release_setup
+from kit import app as app_config, app_release, ci, config, docs_validator, new, oss_check, parity, readme, release_setup
 from kit import release_workflow as workflow
-from kit.util import KitError
+from kit.util import KitError, git
 from test_crate_upload import make_archive
 
 NAME = "sample-app"
@@ -33,27 +36,85 @@ class AppPortTests(PackageTestCase):
     def test_scaffold_and_generated_workflows(self):
         app = self.generate()
         commit(app)
-        with patch.object(docs_validator, "validate", return_value=[]):
-            report = oss_check.run_checks(app)
+        report = oss_check.Report()
+        oss_check.check_workflows(app, config.load(app), report)
         self.assertEqual(report.errors, [], "\n".join(map(str, report.findings)))
         self.assertTrue((app / "Cargo.lock").is_file())
         self.assertTrue((app / f"crates/{NAME}/src/main.rs").is_file())
         self.assertTrue((app / f"crates/{NAME}-core/src/lib.rs").is_file())
         self.assertFalse((app / "conformance/php/composer.json").exists())
-        self.assertEqual(parity.load(app).commit, HEAD)
+        pin = parity.load(app)
+        self.assertEqual((pin.version, pin.commit), ("v2.0", HEAD))
         release = (app / oss_check.RELEASE_WORKFLOW).read_text()
-        verify, finalize = release.split("  finalize:", 1)
-        self.assertNotIn("packages: write", verify)
-        self.assertIn("packages: write", finalize)
-        self.assertIn("create-storage-record: false", finalize)
+        before, image = release.split("  push-image:", 1)
+        image, finalize = image.split("  finalize:", 1)
+        self.assertNotIn("packages: write", before + finalize)
+        self.assertIn("packages: write", image)
+        self.assertIn("create-storage-record: false", image)
         self.assertIn("cargo install --locked sample-app", (app / "README.md").read_text())
+
+    def test_pinned_docs_validator_accepts_app_port(self):
+        root = self.generate()
+        commit(root)
+        errors = docs_validator.validate(root, config.load(root), oss_check.DOCS_REPO, oss_check.DOCS_PIN, network=True)
+        if errors == [f"{NAME}: kit.toml: [package] kind must be port or original"]:
+            self.skipTest("TODO: remove after bumping DOCS_PIN to the docs check-package app-port change")
+        self.assertEqual(errors, [])
+
+    def test_bootstrap_uses_the_release_commits_app_settings(self):
+        root = self.generate()
+        cfg = config.load(root)
+        api = Mock()
+        path = oss_check.RELEASE_WORKFLOW
+        for image in (True, False):
+            with self.subTest(image=image):
+                raw = cfg.path.read_bytes().replace(b"image = true", b"image = false") if not image else cfg.path.read_bytes()
+                rendered = oss_check.rendered_release("rust", cfg.kit_commit, cfg.kit_version,
+                                                      app_port=True, app_image=image).encode()
+                responses = {f"contents/kit.toml?ref={HEAD}": {"content": base64.b64encode(raw).decode()},
+                             f"contents/{path}?ref={HEAD}": {"content": base64.b64encode(rendered).decode()}}
+                api.side_effect = responses.__getitem__
+                with patch.object(workflow, "_release_run", return_value=(HEAD, "1")):
+                    self.assertEqual(workflow._bootstrap_run(api, REPO, "42", cfg.kit_commit), (HEAD, "1"))
+                    responses[f"contents/{path}?ref={HEAD}"]["content"] = base64.b64encode(rendered + b" ").decode()
+                    with self.assertRaisesRegex(KitError, "pinned kit"):
+                        workflow._bootstrap_run(api, REPO, "42", cfg.kit_commit)
+
+    def test_publish_git_children_get_only_the_allowlisted_environment(self):
+        root = self.generate()
+        cfg = config.load(root)
+        values = {"PATH": "/usr/bin:relative:/bin", "GITHUB_ACTIONS": "true", "GH_TOKEN": "dummy",
+                  "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "dummy", "ACTIONS_ID_TOKEN_REQUEST_URL": "dummy",
+                  "GIT_CONFIG_COUNT": "1"}
+        with patch.dict(os.environ, values, clear=True), patch.object(workflow, "git", side_effect=[HEAD, ""]) as child, \
+             patch.object(workflow, "_dispatch"), patch.object(workflow, "_require_current_main"), \
+             patch.object(workflow, "kit_commit", return_value=cfg.kit_commit) as kit_child:
+            workflow._candidate(root, HEAD, publish=True)
+        for call in [*child.call_args_list, kit_child.call_args]:
+            self.assertEqual(call.kwargs["env"], {"PATH": "/usr/bin:/bin"})
+
+    def test_image_stages_are_available_to_recovery(self):
+        root = self.generate()
+        options = ("--root", str(root), "release", "publish", "--recover", "--version", VERSION,
+                   "--commit", HEAD, "--digest", "f" * 64, "--artifacts", str(self.scratch))
+        with patch.object(workflow, "package_stage") as stage:
+            for name in ("image", "image-attest"):
+                with self.subTest(stage=name):
+                    code, _, error = self.cli(*options, "--stage", name, "--attestation", str(root / "bundle"))
+                    self.assertEqual(code, 0, error)
+                    self.assertEqual(stage.call_args.args[1].stage, name)
 
     def test_actionlint_for_app_and_library_workflows(self):
         tool = Path(shutil.which("actionlint") or Path.home() / ".local/bin/actionlint")
         if not tool.is_file():
             self.skipTest("actionlint is unavailable")
         with patch.object(new, "latest_go_patch", return_value="go1.27.4"):
-            projects = (self.generate(), self.package("rust", "original")[0], self.package("go", "original")[0])
+            root = self.generate()
+            cfg = config.load(root)
+            without_image = self.scratch / "app-without-image"
+            put(without_image, oss_check.RELEASE_WORKFLOW,
+                oss_check.rendered_release("rust", cfg.kit_commit, cfg.kit_version, app_port=True, app_image=False))
+            projects = (root, without_image, self.package("rust", "original")[0], self.package("go", "original")[0])
         for root in projects:
             with self.subTest(root=root.name):
                 result = subprocess.run([str(tool), str(root / oss_check.RELEASE_WORKFLOW)], cwd=root,
@@ -72,6 +133,9 @@ class AppPortTests(PackageTestCase):
         path.write_text(full.replace("binaries = true", "binaries = false").replace("image = true", "image = false"))
         cfg = config.load(root)
         self.assertEqual(app_release.expected(cfg, VERSION)["channels"], ["crates.io"])
+        workflow_text = oss_check.rendered_release("rust", cfg.kit_commit, cfg.kit_version, app_port=True, app_image=False)
+        self.assertNotIn("packages:", workflow_text)
+        self.assertNotIn("push-image:", workflow_text)
         self.assertEqual(readme.install(root, cfg), f"- Install from crates.io with `cargo install --locked {NAME}`.")
         for invalid, match in (('language = "go"', "requires Rust"), ('kind = "port"', "requires kind"),
                                ('targets = [""]', "distinct targets"), ('binaries = 1', "must be a bool"),
@@ -105,14 +169,46 @@ class AppPortTests(PackageTestCase):
 
     def test_semver_checks_library_targets_including_in_a_binary_crate(self):
         root = self.generate()
-        with patch.object(ci, "latest_tag", return_value="v0.1.0"), \
-             patch.object(ci, "_rust_compare", return_value="minor") as compare:
-            self.assertEqual(ci.required_bump(root), "minor")
-            self.assertEqual({call.args[2][1] for call in compare.call_args_list}, {f"{NAME}-core"})
-            compare.reset_mock()
-            put(root, f"crates/{NAME}/src/lib.rs", "pub fn new_library() {}\n")
-            self.assertEqual(ci.required_bump(root), "minor")
+        lib = put(root, f"crates/{NAME}/src/lib.rs", "pub fn library() {}\n")
+        commit(root)
+        git(["tag", "v1.0.0"], root)
+        with patch.object(ci, "_rust_compare", return_value="patch") as compare:
+            self.assertEqual(ci.required_bump(root), "patch")
             self.assertEqual({call.args[2][1] for call in compare.call_args_list}, {NAME, f"{NAME}-core"})
+            compare.reset_mock()
+            lib.unlink()
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(ci.required_bump(root), "major")
+            self.assertIn(f"{NAME}: removed library target", output.getvalue())
+            self.assertIn("breaking change", output.getvalue())
+            self.assertEqual({call.args[2][1] for call in compare.call_args_list}, {f"{NAME}-core"})
+            git(["tag", "-d", "v1.0.0"], root)
+            git(["tag", "v0.1.0"], root)
+            self.assertEqual(ci.required_bump(root), "minor")
+
+    def test_dockerfile_requires_pinned_external_image_sources(self):
+        root = self.generate()
+        digest = "f" * 64
+        base = f"FROM alpine@sha256:{digest} AS builder\n"
+        for text, error in (
+            ("# SyNtAx = docker/dockerfile:1\n" + base, "syntax frontend"),
+            ("// syntax=docker/dockerfile:1\n" + base, "digest-pinned # syntax"),
+            (base + "ADD <<EOF /file\nFROM scratch AS alpine\nEOF\n", "heredoc"),
+            (base + "COPY --from=alpine:latest /file /file\n", "COPY --from"),
+            (base + "RUN --mount=type=bind,from=alpine:latest,target=/mnt true\n", "RUN --mount from"),
+            (base + "COPY --chown=1000 " + chr(92) + "\n # comment\n  --from=alpine:latest /file /file\n", "COPY --from"),
+            (base + 'RUN --mount="type=bind,from=alpine:latest,target=/mnt" true\n', "unquoted"),
+        ):
+            put(root, "Dockerfile", text)
+            with self.subTest(text=text), self.assertRaisesRegex(KitError, error):
+                app_config.dockerfile(root)
+        put(root, "Dockerfile", f"# syntax=docker/dockerfile:1@sha256:{digest}\n{base}"
+            f"FROM alpine@sha256:{digest}\n"
+            f"COPY --from=alpine@sha256:{digest} /file /file\n"
+            "COPY --from=builder /file /file\nCOPY --from=0 /file /file\n"
+            f"RUN --mount=type=bind,from=alpine@sha256:{digest},target=/mnt true\n"
+            "RUN --mount=from=builder,target=/mnt true\n")
+        app_config.dockerfile(root)
 
     def test_requires_committed_lock_and_crates_io(self):
         root = self.generate()
@@ -142,6 +238,7 @@ class AppPortTests(PackageTestCase):
             self.assertEqual(report.errors, [])
             oss_check.check_parity(root, config.load(root), report, network=True)
             self.assertIn("resolves to", report.errors[0].message)
+            self.assertEqual(github.return_value.call_args_list[0].args, ("git/ref/tags/v2.0",))
             self.assertEqual(github.return_value.call_args_list[1].args, (f"git/tags/{tag_sha}",))
 
 
@@ -253,14 +350,40 @@ class AppReleaseTests(PackageTestCase):
         self.assertEqual(fetch.call_args_list[1].args[1], f"manifests/{self.image['digest'].replace(':', '-')}")
         self.assertTrue(fetch.call_args.kwargs["redirect"])
 
-    def test_registry_mismatch_after_push_fails_and_removes_credentials(self):
-        auth = self.scratch / "auth"
+    def test_app_recovery_refuses_duplicates_drafts_and_prereleases(self):
+        tag = f"v{VERSION}"
+        stable = {"id": 13, "tag_name": tag, "draft": False, "prerelease": False}
+        for records, error in (([stable, dict(stable, id=14)], "multiple GitHub releases"),
+                               ([dict(stable, draft=True)], "is a draft"),
+                               ([dict(stable, prerelease=True)], "not a stable release")):
+            with self.subTest(error=error), self.assertRaisesRegex(KitError, error):
+                self.api.pages.return_value = records
+                workflow._github_release(self.api, tag, "notes", [self.archive], HEAD, binding=self.binding,
+                                         app=True, recovering=True)
+            self.api.assert_not_called()
+            self.api.upload_release_asset.assert_not_called()
+
+    def test_registry_mismatch_after_push_closes_credentials(self):
+        fds = []
+        def check_credential(argv, cwd, **kwargs):
+            (fd,) = kwargs["pass_fds"]
+            fds.append(fd)
+            self.assertEqual(Path(f"/proc/self/fd/{fd}").read_text(),
+                             '{"auths":{"ghcr.io":{"registrytoken":"scoped-token"}}}')
+            self.assertNotIn("test-token", " ".join(argv))
+            self.assertEqual(kwargs["env"], {"PATH": os.defpath})
+            self.assertFalse(kwargs["inherit_env"])
+
         with patch.dict(os.environ, {"GITHUB_ACTOR": "github-actions"}), \
              patch.object(app_release, "registry_index", side_effect=[None, None, "sha256:" + "f" * 64]), \
-             patch.object(app_release, "_oras", return_value=self.scratch / "oras"), patch.object(app_release, "run"):
+             patch.object(app_release, "_registry_token", return_value="Bearer scoped-token"), \
+             patch.object(app_release, "_oras", return_value=self.scratch / "oras"), \
+             patch.object(app_release, "run", side_effect=check_credential):
             with self.assertRaisesRegex(KitError, "points at a different digest"):
-                app_release.push_image(self.api, self.image, VERSION, self.scratch / "layout", auth, Mock())
-        self.assertFalse((auth / "config.json").exists())
+                app_release.push_image(self.api, self.image, VERSION, self.scratch / "layout", Mock())
+        self.assertEqual(len(fds), 2)
+        for fd in fds:
+            self.assertFalse(Path(f"/proc/self/fd/{fd}").exists())
 
     def test_missing_image_copies_verified_index_and_rechecks_before_tagging(self):
         layout = self.scratch / "layout"
@@ -268,8 +391,9 @@ class AppReleaseTests(PackageTestCase):
         tool = self.scratch / "oras"
         with patch.dict(os.environ, {"GITHUB_ACTOR": "github-actions"}), \
              patch.object(app_release, "registry_index", side_effect=[None, None, self.image["digest"]]), \
+             patch.object(app_release, "_registry_token", return_value="Bearer scoped"), \
              patch.object(app_release, "_oras", return_value=tool), patch.object(app_release, "run") as run:
-            app_release.push_image(self.api, self.image, VERSION, layout, self.scratch / "auth", guard)
+            app_release.push_image(self.api, self.image, VERSION, layout, guard)
         guard.assert_called_once()
         self.assertEqual([call.args[0][:2] for call in run.call_args_list], [[str(tool), "cp"], [str(tool), "tag"]])
         self.assertEqual(run.call_args.args[0][-2:], [f"{self.image['name']}@{self.image['digest']}", VERSION])

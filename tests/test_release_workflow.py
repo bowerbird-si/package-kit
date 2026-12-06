@@ -318,7 +318,9 @@ class WorkflowTests(GeneratedTestCase):
                "head_repository": {"full_name": api.repo}}
         pin = config.load(root).kit_commit
         template = oss_check.rendered_release("rust", pin, workflow.kit_version())
-        responses = {"actions/runs/123": run, f"contents/{path}?ref={api.head}":
+        responses = {"actions/runs/123": run,
+                     f"contents/kit.toml?ref={api.head}": {"content": base64.b64encode((root / "kit.toml").read_bytes()).decode()},
+                     f"contents/{path}?ref={api.head}":
                      {"content": base64.b64encode(template.encode()).decode()},
                      "git/ref/heads/main": {"object": {"sha": api.head}}}
         jobs = [dict(name=name, run_id=123, head_sha=api.head, status="completed", conclusion="success")

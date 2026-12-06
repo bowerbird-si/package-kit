@@ -67,24 +67,88 @@ def settings(root, cfg):
     return Settings(cfg.app.bin, path.parent, msrv, assets, licences, tuple(smoke))
 
 
+def _instructions(text):
+    pending = ""
+    for line in text.splitlines():
+        if directive := re.fullmatch(r"\s*#\s*(syntax|escape)\s*=\s*(.*?)\s*", line, re.I):
+            key, value = directive.groups()
+            if key.lower() == "syntax" and not RECIPE_BASE.fullmatch(value):
+                raise KitError("Dockerfile: pin the syntax frontend by SHA-256 digest")
+            if key.lower() == "escape" and value != chr(92):
+                raise KitError("Dockerfile: use the default backslash line continuation")
+        if re.match(r"\s*//\s*syntax\s*=", line, re.I):
+            raise KitError("Dockerfile: use a digest-pinned # syntax directive")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if continuation := re.search(r"(?<!\\)\\[ \t]*$", line):
+            pending += line[:continuation.start()]
+            continue
+        yield (pending + line).strip()
+        pending = ""
+    if pending:
+        raise KitError("Dockerfile: incomplete line continuation")
+
+
+def _image_flags(instruction):
+    # BuildKit reads flags at the beginning of the instruction, before shell
+    # or JSON arguments. Require literal, unquoted flag values for inspection.
+    while instruction.startswith("--"):
+        flag = instruction.split(maxsplit=1)[0]
+        if flag == "--":
+            break
+        if any(c in flag for c in ("'", '"', chr(92))):
+            raise KitError("Dockerfile: use literal, unquoted instruction flags")
+        key, _, value = flag.partition("=")
+        yield key, value
+        instruction = instruction[len(flag):].lstrip()
+
+
+
 def dockerfile(root):
     path = root / "Dockerfile"
     if not path.is_file() or path.is_symlink():
         raise KitError("image releases require a Dockerfile")
-    bases, stages = [], set()
-    for line in path.read_text().splitlines():
-        if not re.match(r"^\s*FROM\s", line, re.I):
+    bases, stages, sources = [], set(), []
+    for line in _instructions(path.read_text(encoding="utf-8-sig")):
+        words = line.split(maxsplit=1)
+        if len(words) != 2:
             continue
-        match = re.fullmatch(r"\s*FROM\s+(?:--platform=[^\s]+\s+)?(\S+)(?:\s+AS\s+(\w[\w-]*))?\s*", line, re.I)
-        if not match:
-            raise KitError("Dockerfile: use a literal digest-pinned FROM on one line")
-        base, stage = match.groups()
-        if base not in stages and base != "scratch":
-            if not RECIPE_BASE.fullmatch(base):
-                raise KitError("Dockerfile: pin every external FROM by SHA-256 digest")
-            bases.append(base)
-        if stage:
-            stages.add(stage)
+        operation, args = words[0].upper(), words[1]
+        if operation == "ONBUILD":
+            words = args.split(maxsplit=1)
+            if len(words) != 2:
+                continue
+            operation, args = words[0].upper(), words[1]
+        # Do not let a heredoc body supply a fake instruction or stage name.
+        if operation in {"ADD", "COPY", "RUN"} and "<<" in args:
+            raise KitError("Dockerfile: use a script file instead of a heredoc")
+        if operation == "FROM":
+            match = re.fullmatch(r"(?:--platform=[^\s]+\s+)?(\S+)(?:\s+AS\s+([\w-]+))?", args, re.I)
+            if not match:
+                raise KitError("Dockerfile: use a literal digest-pinned FROM")
+            base, stage = match.groups()
+            if base.lower() not in stages and base != "scratch":
+                if not RECIPE_BASE.fullmatch(base):
+                    raise KitError("Dockerfile: pin every external FROM by SHA-256 digest")
+                bases.append(base)
+            if stage:
+                stages.add(stage.lower())
+        elif operation in {"COPY", "RUN"}:
+            for flag, value in _image_flags(args):
+                if operation == "COPY" and flag.lower() == "--from":
+                    sources.append(("COPY --from", value))
+                if operation == "RUN" and flag.lower() == "--mount":
+                    for field in value.split(","):
+                        key, _, source = field.partition("=")
+                        if key.lower() == "from":
+                            sources.append(("RUN --mount from", source))
+    for label, source in sources:
+        if source.lower() not in stages and not RECIPE_BASE.fullmatch(source):
+            # COPY may name a numeric stage. It never uses a bare integer as a
+            # registry source, but RUN --mount from can.
+            if label == "COPY --from" and source.isascii() and source.isdigit():
+                continue
+            raise KitError(f"Dockerfile: pin every external {label} by SHA-256 digest")
     if not bases:
         raise KitError("Dockerfile: use at least one base pinned by digest")
     return path

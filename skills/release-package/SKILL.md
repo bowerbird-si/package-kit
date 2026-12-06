@@ -107,16 +107,19 @@ the verified sibling archives as a local Cargo source before they exist on crate
 Set `smoke-args` there and document the command if `--version` does not apply.
 Verify tests the shipped GNU Linux binaries against Ubuntu 24.04, using pinned QEMU for arm64.
 
-For an image, pin the Dockerfile bases by digest. Verify adds the executable and all bundled files
-to `/opt/app` and exports an OCI index without pushing it. Finalize uses checksum-pinned ORAS
-to copy the exact image graph to GHCR. It refuses to overwrite a different version-tag digest.
+For an image, pin the Dockerfile frontend and external image sources by digest. Write image flags
+as literal, unquoted values. Use script files for multiline commands instead of heredocs.
+Verify adds the executable and bundled files to `/opt/app` and exports the OCI index. The image
+publishing job uses checksum-pinned ORAS to copy the image and push its attestation to GHCR. It
+refuses to overwrite a different version-tag digest.
 GHCR does not offer a conditional tag write. Do not write the same tag outside this workflow.
 Link the GHCR package to the repository and set its visibility to public after the first push.
 
 Recovery uses the original crate bundle, binary archives and OCI layout. It checks every enabled
 channel, including the image's GHCR attestation. It can finish a missing upload, image push or
 attestation. It will not replace conflicting bytes. Recovery still requires every crate to be
-published. Keep the original artifacts until the release is complete.
+published. To recover an image release, keep the image channel enabled on the dispatch branch.
+Keep the original artifacts until the release is complete.
 
 ## 4. Bootstrap a new Rust crate
 
