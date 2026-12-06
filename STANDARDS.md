@@ -143,9 +143,10 @@ order:
 4. **(ports only)** Differences from PHP: honest and specific.
 5. Installation and configuration.
 6. Compatibility: the framework range and the MSRV or Go version.
-7. Contributing: a short welcome, AI-assisted contributions included, and `scripts/kit ci`.
-8. Credits.
-9. Maintenance status and the licence.
+7. Related packages, when there are any.
+8. Contributing: a short welcome, AI-assisted contributions included, and `scripts/kit ci`.
+9. Credits.
+10. Maintenance status and the licence.
 
 Generated sections sit between `<!-- kit:<name> -->` and `<!-- /kit:<name> -->` markers.
 `kit readme` rewrites them; never edit them by hand.
@@ -460,6 +461,11 @@ Not breaking:
 A developer who opens a package should see within seconds that it is engineered, tested and maintained.
 **Every signal must be true and backed by a check.** A badge that lies does more harm than no badge. The
 `readme` skill teaches this section.
+
+### Related packages
+
+`kit readme` links the public Rust or Go twin and any related public Bowerbird packages named in `kit.toml`.
+It links to their docs only when they are in the pinned catalogue.
 
 ### The badge row
 

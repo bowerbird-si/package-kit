@@ -891,10 +891,10 @@ def _readme_flag(root: Path, key: str) -> bool:
     return bool(tomllib.loads((root / "kit.toml").read_text()).get("readme", {}).get(key))
 
 
-def check_generated(root: Path, cfg: config.KitToml, r: Report) -> None:
+def check_generated(root: Path, cfg: config.KitToml, r: Report, network: bool = False) -> None:
     from . import readme as readme_mod
     try:
-        stale = readme_mod.stale_sections(root, cfg)
+        stale = readme_mod.stale_sections(root, cfg, network=network)
     except KitError as error:
         r.error("readme", str(error), "README.md")
         return
@@ -1000,7 +1000,7 @@ def run_checks(root: Path, network: bool = False, rev_range: str | None = None) 
     check_agents(root, cfg, r)
     check_vendored(root, cfg, r)
     check_parity(root, cfg, r, network)
-    check_generated(root, cfg, r)
+    check_generated(root, cfg, r, network)
     check_docs(root, cfg, r, network)
     if rev_range:
         check_commits(root, r, rev_range)

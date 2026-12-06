@@ -13,9 +13,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
-from .config import KitToml
+from .config import SLUG_RE, KitToml
 from .util import KIT_ROOT, KitError, git
 
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "bowerbird-kit"
@@ -43,6 +44,18 @@ def fetch_docs(repo: str, sha: str, network: bool) -> Path:
         if not (target / "scripts" / "sync.py").is_file():
             raise KitError(f"could not fetch the docs site's validator into {target}") from None
     return target
+
+
+def catalogue_slugs(repo: str, sha: str, network: bool) -> dict[str, str]:
+    """The pinned catalogue's repository-to-slug mapping."""
+    try:
+        docs = fetch_docs(repo, sha, network)
+        catalogue = tomllib.loads((docs / "packages.toml").read_text())
+    except (OSError, ValueError) as error:
+        raise KitError(f"could not read the pinned docs catalogue: {error}") from error
+    return {entry["repo"]: entry["slug"] for entry in catalogue.get("package", [])
+            if isinstance(entry, dict) and isinstance(entry.get("repo"), str)
+            and isinstance(entry.get("slug"), str) and SLUG_RE.fullmatch(entry["slug"])}
 
 
 def _mkcache() -> Path:

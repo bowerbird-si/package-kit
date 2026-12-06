@@ -5,6 +5,10 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `kit readme` generates links to a public Rust or Go twin and related packages from `kit.toml`.
+
 ### Changed
 
 - `oss-check` pins the docs site's checker at `5b5284b`. Docs code fences must use a language the docs site

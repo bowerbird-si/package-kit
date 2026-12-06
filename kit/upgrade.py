@@ -204,8 +204,14 @@ def _upgrade(root: Path) -> int:
     skills.index_sources(root)
     for path in _markdown_files(root):
         _check_destination(root, path.relative_to(root))
-    # Refuse an unsafe README or broken install markers before changing the kit pin or other files.
+    # Validate both marker pairs before changing the kit pin or other files.
+    path = readme.package_readme(root)
+    original_readme = path.read_text() if path.is_file() else None
+    related_readme = readme.with_related_markers(original_readme) if original_readme is not None else None
+    added_related = related_readme is not None and original_readme != related_readme
     added_install = cfg.app and readme.add_app_install(root, cfg)
+    if added_related:
+        path.write_text(readme.with_related_markers(path.read_text()) if added_install else related_readme)
     config.set_pin(cfg.path, version, commit)
     workflow.write_text(wrapper)
     release.write_text(release_wrapper)
@@ -219,7 +225,7 @@ def _upgrade(root: Path) -> int:
     repinned = repin_links(root, commit)
     if repinned:
         print("Re-pinned kit links in: " + ", ".join(repinned))
-    added = []
+    added = ["README.md related package markers"] if added_related else []
     for rel in UPGRADE_ADDS:  # kit-owned files a newer kit introduced: added when missing, never overwritten
         if not _exists(root / rel):
             _write_template(root, rel, {})

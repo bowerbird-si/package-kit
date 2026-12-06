@@ -29,6 +29,11 @@ targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 [readme]
 listed = false                  # true once the package's listing on oss.bowerbird.si is approved; the site lists only packages with true
 scorecard_badge = false         # true once an OpenSSF Scorecard report is published
+# twin = "goblade"       # optional, for Rust and Go packages with different names
+
+# [[readme.related]]
+# package = "oxblade-icons"
+# why = "Icon components for oxblade templates"
 
 [ci]
 services = []                   # postgres, redis, mysql: started by `kit ci` in CI

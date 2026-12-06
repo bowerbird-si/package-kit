@@ -70,6 +70,11 @@ used_in_bowerbird = false
 [readme]
 listed = false           # true once the listing on oss.bowerbird.si is approved; the site lists only those
 scorecard_badge = false  # once an OpenSSF Scorecard report is published
+# twin = "goblade"       # optional, for Rust and Go packages with different names
+
+# [[readme.related]]
+# package = "oxblade-icons"
+# why = "Icon components for oxblade templates"
 
 [ci]
 services = []            # postgres, redis, mysql: started by kit ci in CI
@@ -86,6 +91,11 @@ allow_emails = []
 command = "cargo bench -p laravel-rust-thing"
 baseline = "php conformance/bench/run.php"
 ```
+
+`scripts/kit readme` links the public Rust or Go twin automatically for paired names. Set `[readme] twin`
+for a twin with a different name. Add up to six `[[readme.related]]` entries for other public
+`bowerbird-si` repositories. Each `why` is one line, up to 80 characters, without links or a final
+period. Docs links use the pinned catalogue.
 
 Go packages with bundled data under different terms can set `[package] license` to an SPDX expression
 such as `MIT AND ODbL-1.0` (the default is `MIT`). Keep the MIT code licence in `LICENSE`, put each other

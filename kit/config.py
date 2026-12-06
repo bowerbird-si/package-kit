@@ -20,6 +20,7 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]*[a-z0-9]$")
+MARKDOWN_LINK_RE = re.compile(r"(?<!\\)\[[^\]\n]*\]|<[^<>\s]+[:@][^<>\s]+>|(?:https?://|www\.)\S+", re.I)
 
 KNOWN = {
     "kit": {"version", "commit"},
@@ -28,7 +29,7 @@ KNOWN = {
     "app": {"bin", "binaries", "image", "targets"},
     "ci": {"services", "env", "skip", "run_examples"},
     "oss_check": {"third_party", "allow_emails"},
-    "readme": {"listed", "parity_badge", "scorecard_badge"},
+    "readme": {"listed", "parity_badge", "scorecard_badge", "twin", "related"},
     "lifecycle": {"last_supported_framework", "successor", "security_reports"},
     "bench": {"command", "baseline", "notes"},
 }
@@ -40,6 +41,12 @@ class App:
     binaries: bool = True
     image: bool = True
     targets: tuple[str, ...] = APP_TARGETS
+
+
+@dataclass(frozen=True)
+class RelatedPackage:
+    package: str
+    why: str
 
 
 @dataclass
@@ -69,6 +76,16 @@ class KitToml:
     lifecycle: dict[str, str] = field(default_factory=dict)
 
     app: App | None = None
+    readme_twin: str | None = None
+    related: tuple[RelatedPackage, ...] = ()
+
+    @property
+    def twin_language(self) -> str:
+        return "go" if self.language == "rust" else "rust"
+
+    @property
+    def twin(self) -> str | None:
+        return self.readme_twin or _automatic_twin(self.name, self.language)
 
     @property
     def root(self) -> Path:
@@ -83,6 +100,53 @@ def _type(value, kind, where: str):
     if not isinstance(value, kind):
         raise KitError(f"{where} must be a {kind.__name__ if isinstance(kind, type) else kind}")
     return value
+
+
+def _automatic_twin(name: str, language: str) -> str | None:
+    prefix = f"laravel-{language}-"
+    if name.startswith(prefix):
+        other = "go" if language == "rust" else "rust"
+        return f"laravel-{other}-{name.removeprefix(prefix)}"
+    return None
+
+
+def _repo_name(value, where: str, own_name: str) -> str:
+    name = _type(value, str, where)
+    if not NAME_RE.fullmatch(name):
+        raise KitError(f"{where} {name!r}: use a repository name with lowercase letters, digits and hyphens")
+    if name == own_name:
+        raise KitError(f"{where} must not name this package ({own_name})")
+    return name
+
+
+def _related(settings: dict, own_name: str, twin: str | None) -> tuple[RelatedPackage, ...]:
+    entries = _type(settings.get("related", []), list, "kit.toml [readme] related")
+    if len(entries) > 6:
+        raise KitError("kit.toml [readme] related allows at most 6 entries")
+    seen = set()
+    related = []
+    for i, entry in enumerate(entries, 1):
+        where = f"kit.toml [[readme.related]] entry {i}"
+        _type(entry, dict, where)
+        unknown = set(entry) - {"package", "why"}
+        if unknown:
+            raise KitError(f"{where}: unknown keys: {', '.join(sorted(unknown))}")
+        name = _repo_name(entry.get("package"), f"{where} package", own_name)
+        if name == twin:
+            raise KitError(f"{where}: {name} is the twin; do not list it again")
+        if name in seen:
+            raise KitError(f"{where}: duplicate package {name}")
+        seen.add(name)
+        why = _type(entry.get("why"), str, f"{where} why")
+        if not why.strip() or len(why) > 80 or why.splitlines() != [why]:
+            raise KitError(f"{where} why must be one non-empty line of at most 80 characters")
+        why = why.strip()
+        if why.endswith("."):
+            raise KitError(f"{where} why must not end with a period")
+        if MARKDOWN_LINK_RE.search(why):
+            raise KitError(f"{where} why must not contain a Markdown link")
+        related.append(RelatedPackage(name, why))
+    return tuple(related)
 
 
 def load(root: Path) -> KitToml:
@@ -118,7 +182,7 @@ def parse(path: Path, text: str) -> KitToml:
         raise KitError("kit.toml [kit] commit must be a full 40-character commit SHA")
 
     name = _type(pkg.get("name"), str, "kit.toml [package] name")
-    if not NAME_RE.match(name):
+    if not NAME_RE.fullmatch(name):
         raise KitError(f"kit.toml [package] name {name!r}: lowercase letters, digits and hyphens")
     slug = _type(pkg.get("slug"), str, "kit.toml [package] slug")
     if not SLUG_RE.match(slug):
@@ -187,10 +251,14 @@ def parse(path: Path, text: str) -> KitToml:
         if not isinstance(reason, str) or len(reason.strip()) < 10:
             raise KitError(f"kit.toml [ci.skip] {step}: give the reason as a sentence")
 
+    readme = data.get("readme", {})
+    twin = _repo_name(readme["twin"], "kit.toml [readme] twin", name) if "twin" in readme else None
+
     return KitToml(
         path=path, kit_version=version, kit_commit=commit, name=name, slug=slug, language=language, kind=kind,
         description=_type(pkg.get("description", ""), str, "kit.toml [package] description"),
         license=license_, status=status, maintenance=maintenance, app=app, **flags,
+        readme_twin=twin, related=_related(readme, name, twin or _automatic_twin(name, language)),
         services=services, env={str(k): str(v) for k, v in env.items()}, skip=skip,
         run_examples=_type(ci.get("run_examples", []), list, "kit.toml [ci] run_examples"),
         third_party=_type(oss.get("third_party", []), list, "kit.toml [oss_check] third_party"),

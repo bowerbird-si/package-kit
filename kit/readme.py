@@ -1,7 +1,6 @@
 """`kit readme`: the README's generated sections, between `<!-- kit:<name> -->` and `<!-- /kit:<name> -->`.
 
-Sections: `badges` (the fixed badge row), `parity` (ports), `counts` and `compatibility`. Each is built
-from files in the repository, so the README never claims more than the repository shows.
+Most sections are built from the repository. Related packages use GitHub and the pinned docs catalogue.
 """
 
 from __future__ import annotations
@@ -12,11 +11,13 @@ import tomllib
 from pathlib import Path
 from urllib.parse import quote
 
-from . import parity
+from . import parity, related
 from .config import KitToml
 from .util import KitError, git
 
 MARKER_RE = re.compile(r"<!-- kit:(?P<name>[a-z-]+) -->\n(?P<body>.*?)<!-- /kit:(?P=name) -->", re.S)
+RELATED_START = "<!-- kit:related -->"
+RELATED_END = "<!-- /kit:related -->"
 RUST_TEST_RE = re.compile(r"#\[(?:[A-Za-z_][\w]*::)*test(?:\([^)]*\))?\]")
 GO_TEST_RE = re.compile(r"(?m)^func (Test|Example)\w*\(")
 GO_FUZZ_RE = re.compile(r"(?m)^func Fuzz\w*\(")
@@ -261,13 +262,18 @@ def install(root: Path, cfg: KitToml) -> str:
     return "\n".join(lines)
 
 
+def package_readme(root: Path) -> Path:
+    path = root / "README.md"
+    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+        raise KitError("README.md must be a regular file inside the package, not a symlink")
+    return path
+
+
 def add_app_install(root: Path, cfg: KitToml) -> bool:
     """Insert the app install block without replacing the existing README or its examples."""
     from .oss_check import _strip_code
 
-    path = root / "README.md"
-    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
-        raise KitError("README.md must be a regular file inside the package, not a symlink")
+    path = package_readme(root)
     if not path.is_file():
         return False
     text = path.read_text()
@@ -293,6 +299,26 @@ def add_app_install(root: Path, cfg: KitToml) -> bool:
     return True
 
 
+def with_related_markers(text: str) -> str:
+    """Insert an empty generated section before Contributing without rewriting existing content."""
+    from .oss_check import _strip_code
+
+    if RELATED_START in text or RELATED_END in text:
+        if (text.count(RELATED_START) != 1 or text.count(RELATED_END) != 1
+                or not any(m["name"] == "related" for m in MARKER_RE.finditer(text))):
+            raise KitError("README.md has an invalid related marker pair. Repair it so "
+                           f"{RELATED_START} and {RELATED_END} occur once in order.")
+        return text
+    lines = text.splitlines(keepends=True)
+    index = next((i for i, line in enumerate(_strip_code(text).splitlines())
+                  if line.rstrip() == "## Contributing"), len(lines))
+    before = "".join(lines[:index])
+    if before and not before.endswith("\n\n"):
+        before += "\n" if before.endswith("\n") else "\n\n"
+    return before + f"{RELATED_START}\n{RELATED_END}\n" + (
+        "\n" + "".join(lines[index:]) if index < len(lines) else "")
+
+
 def generate(root: Path, cfg: KitToml) -> dict[str, str]:
     out = {"badges": badges(root, cfg), "counts": counts(root, cfg), "compatibility": compatibility(root, cfg)}
     if cfg.language == "go":
@@ -309,7 +335,7 @@ def generate(root: Path, cfg: KitToml) -> dict[str, str]:
 
 
 def required(cfg: KitToml) -> set[str]:
-    return {"badges", "compatibility"} | ({"parity"} if cfg.is_port else set()) | (
+    return {"badges", "compatibility", "related"} | ({"parity"} if cfg.is_port else set()) | (
         {"licence"} if cfg.language == "go" and cfg.license != "MIT" else set()
     ) | ({"install"} if cfg.app else set())
 
@@ -355,12 +381,20 @@ def crate_disclaimer_edits(root: Path, cfg: KitToml) -> list[str]:
     return sorted(edits)
 
 
-def stale_sections(root: Path, cfg: KitToml) -> list[str]:
+def stale_sections(root: Path, cfg: KitToml, *, network: bool = False) -> list[str]:
     text = (root / "README.md").read_text() if (root / "README.md").is_file() else ""
     present = {m["name"]: m["body"] for m in MARKER_RE.finditer(text)}
     want = generate(root, cfg)
+    try:
+        want["related"] = related.body(root, cfg, network=network)
+    except related.Unavailable:
+        if network:
+            raise
+        # The offline check can compare this section only if the network data has been cached.
     stale = [name for name in sorted(required(cfg)) if name not in present]
     stale += [name for name, body in present.items() if name in want and body.strip() != want[name].strip()]
+    if text.count(RELATED_START) != 1 or text.count(RELATED_END) != 1:
+        stale.append("related")
     return sorted(set(stale))
 
 
@@ -380,20 +414,28 @@ def _add_go_licence(text: str, line: str) -> str:
     return text[:start] + f"\n\n{block}\n\n" + following
 
 
-def write(root: Path, cfg: KitToml) -> list[str]:
-    path = root / "README.md"
+def write(root: Path, cfg: KitToml, *, network: bool = False) -> list[str]:
+    path = package_readme(root)
     text = path.read_text()
+    marked = with_related_markers(text)
+    changed = ["related"] if marked != text else []
     want = generate(root, cfg)
-    changed = []
+    if network:
+        try:
+            want["related"] = related.body(root, cfg, network=True)
+        except related.Unavailable as error:
+            print(f"! Related packages left unchanged: {error}")
 
     def repl(m: re.Match) -> str:
         name = m["name"]
         if name not in want or m["body"].strip() == want[name].strip():
             return m.group(0)
-        changed.append(name)
-        return f"<!-- kit:{name} -->\n{want[name]}\n<!-- /kit:{name} -->"
+        if name not in changed:
+            changed.append(name)
+        body = want[name] + "\n" if want[name] else ""
+        return f"<!-- kit:{name} -->\n{body}<!-- /kit:{name} -->"
 
-    text = MARKER_RE.sub(repl, text)
+    text = MARKER_RE.sub(repl, marked)
     missing = required(cfg) - {m["name"] for m in MARKER_RE.finditer(text)}
     if "licence" in missing:
         text = _add_go_licence(text, want["licence"])

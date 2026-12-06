@@ -160,14 +160,18 @@ def dispatch(args) -> int:
         from . import ci
         return ci.main(root, args.steps, list_only=args.list)
     if cmd == "readme":
-        from . import config, readme
+        from . import config, readme, related
         cfg = config.load(root)
         if args.check:
-            stale = readme.stale_sections(root, cfg)
+            try:
+                stale = readme.stale_sections(root, cfg, network=True)
+            except related.Unavailable as error:
+                print(f"! Could not refresh Related packages: {error}")
+                stale = readme.stale_sections(root, cfg)
             for name in stale:
                 print(f"✗ the `{name}` section is stale or missing; run `scripts/kit readme`")
             return 1 if stale else 0
-        changed = readme.write(root, cfg)
+        changed = readme.write(root, cfg, network=True)
         print("updated: " + ", ".join(changed) if changed else "README.md is up to date")
         for edit in readme.crate_disclaimer_edits(root, cfg):
             print(f"! {edit}")
