@@ -558,6 +558,18 @@ class FollowerUpstream(unittest.TestCase):
             parity._same_upstream(follower, owner)
         parity._same_upstream(owner, owner)
 
+    def test_fixture_versions_normalize_only_packagist_pins(self):
+        from types import SimpleNamespace
+        from kit import parity
+        from kit.util import KitError
+        owner = SimpleNamespace(package="vendor/demo", version="2.0", commit="a" * 40, license="MIT")
+        follower = SimpleNamespace(**dict(vars(owner), version="v2.0"))
+        parity._same_upstream(follower, owner)
+
+        owner.package = follower.package = "github.com/example/wiki"
+        with self.assertRaisesRegex(KitError, "fixture owner's"):
+            parity._same_upstream(follower, owner)
+
 
 class NoticeTexts(unittest.TestCase):
     def test_every_required_licence_text_is_kept(self):

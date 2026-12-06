@@ -52,9 +52,9 @@ def _workspace_match(directory: Path, pattern: str) -> bool:
         for name, spec in zip(target, parts, strict=True))
 
 
-def historical_changelog(root: Path, commit: str, crate_name: str | None) -> str:
+def historical_changelog(root: Path, commit: str, crate_name: str | None, *, env: dict[str, str] | None = None) -> str:
     """Resolve the selected changelog in the validated tag's tree, not current main."""
-    meta = tomllib.loads(git(["show", f"{commit}:kit.toml"], root))["package"]
+    meta = tomllib.loads(git(["show", f"{commit}:kit.toml"], root, env=env))["package"]
     independent = meta.get("independent_crates", False)
     if not independent:
         if crate_name:
@@ -63,8 +63,8 @@ def historical_changelog(root: Path, commit: str, crate_name: str | None) -> str
     if not crate_name:
         raise KitError("the tagged independent release requires --crate")
     tag("0.0.0", crate_name)
-    manifests = git(["ls-tree", "-r", "--name-only", commit], root).splitlines()
-    top = tomllib.loads(git(["show", f"{commit}:Cargo.toml"], root))
+    manifests = git(["ls-tree", "-r", "--name-only", commit], root, env=env).splitlines()
+    top = tomllib.loads(git(["show", f"{commit}:Cargo.toml"], root, env=env))
     patterns = top.get("workspace", {}).get("members", [])
     matches = []
     for manifest in manifests:
@@ -73,7 +73,7 @@ def historical_changelog(root: Path, commit: str, crate_name: str | None) -> str
             continue
         if path.parent != Path(".") and not any(_workspace_match(path.parent, pattern) for pattern in patterns):
             continue
-        data = top if manifest == "Cargo.toml" else tomllib.loads(git(["show", f"{commit}:{manifest}"], root))
+        data = top if manifest == "Cargo.toml" else tomllib.loads(git(["show", f"{commit}:{manifest}"], root, env=env))
         if data.get("package", {}).get("name") == crate_name and oss_check.publishable(data):
             matches.append(path.with_name("CHANGELOG.md").as_posix())
     if len(matches) != 1:

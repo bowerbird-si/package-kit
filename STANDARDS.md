@@ -207,8 +207,8 @@ Files in `docs/` whose name starts with `_` or `.` are drafts and are never publ
 ## 8. Quality
 
 - Every public item has a doc comment. Ports name the PHP equivalent where one exists (`Str::limit` in
-  PHP). In an application port, a binary target is exempt; every library target is not, even one in
-  the same crate.
+  PHP). In an application port, only binary targets are exempt from this rule; every library target
+  keeps it, even one in the same crate.
 - **Rust:** `#![forbid(unsafe_code)]` and `#![deny(missing_docs)]` in every library crate (or the same
   levels in `[workspace.lints]`), unless a document in `design/` justifies an exception. No `unwrap` or
   `expect` in library code: `clippy::unwrap_used` and `clippy::expect_used` are denied, and

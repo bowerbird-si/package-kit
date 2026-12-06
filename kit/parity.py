@@ -475,9 +475,11 @@ def _sync_abilities(p: Parity, owner: Parity) -> tuple[list[str], list[str]]:
 
 def _same_upstream(p: Parity, owner: Parity) -> None:
     """A follower ports the same upstream release, under the same licence, as the fixture owner."""
-    mine = (p.package, p.version.removeprefix("v"), p.commit, p.license)
-    theirs = (owner.package, owner.version.removeprefix("v"), owner.commit, owner.license)
-    if mine != theirs:
+    def pin(parity):
+        version = parity.version if parity.package.startswith("github.com/") else parity.version.removeprefix("v")
+        return parity.package, version, parity.commit, parity.license
+
+    if pin(p) != pin(owner):
         raise KitError(f"[upstream] is {p.package} {p.version} ({p.license}) but the fixture owner's is "
                        f"{owner.package} {owner.version} ({owner.license}); copy the owner's [upstream] "
                        "package, version, commit and license, and re-check the licence rules (STANDARDS.md section 2)")

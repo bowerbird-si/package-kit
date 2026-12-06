@@ -95,7 +95,8 @@ def _install(root, settings, version, archives, scratch):
          "--config", f"source.verified.directory={json.dumps(str(vendor))}", "install", "--locked", "--offline",
          "--path", str(binary), "--bin", settings.binary, "--root", str(scratch / "install")], scratch,
         env={"CARGO_HOME": str(scratch / "cargo-home"), "CARGO_TARGET_DIR": str(scratch / "install-target")})
-    run([str(scratch / "install" / "bin" / settings.binary), *settings.smoke], binary)
+    with tempfile.TemporaryDirectory(dir=scratch) as empty:
+        run([str(scratch / "install" / "bin" / settings.binary), *settings.smoke], Path(empty))
 
 
 def artifact_dir(directory, channel):

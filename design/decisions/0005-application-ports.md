@@ -50,9 +50,13 @@ create a storage record.
 
 **Recovery** (decision 0004) checks every enabled channel against the original receipt before it reports
 success: crates.io checksums, the release archives and the image digest, each with a matching
-attestation. It may finish a missing upload or push from the original verified bytes, signing with the
-recovery predicate when it runs from a later `main`. It stops if the version tag on GHCR points at a
-different digest. Recover an image release from a release workflow with the image channel enabled.
+attestation. Before allowing an image push or reporting completion, the Recover job uses
+`contents: write` to detect matching drafts and ambiguous releases, which a read-only token may
+not see. It runs no package code. Finalize checks again, since another writer can still change
+the release between jobs. Recovery may finish a missing upload or push from the original verified
+bytes, signing with the recovery predicate when it runs from a later `main`. It stops if the version
+tag on GHCR points at a different digest. Recover an image release from a release workflow with the
+image channel enabled.
 
 ### Checks
 

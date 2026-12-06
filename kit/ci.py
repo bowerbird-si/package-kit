@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import io
 import json
 import os
 import platform
@@ -19,7 +21,7 @@ from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from . import config, go_proxy, oss_check, parity, readme
+from . import config, crate_upload, go_proxy, oss_check, parity, readme, release_setup
 from .util import KitError, end_heading, git, heading, in_ci, run
 
 STATICCHECK = "honnef.co/go/tools/cmd/staticcheck@v0.8.2"
@@ -162,11 +164,11 @@ def _rust_compare(root: Path, version: str, baseline: list[str]) -> str:
     return max(bumps, key=BUMP_ORDER.__getitem__)
 
 
-def rust_registry_baselines(root: Path, *, exclude_version: str | None = None, crate_name: str | None = None, libraries_only=False) -> dict[str, str]:
+def rust_registry_baselines(root: Path, *, exclude_version: str | None = None, crate_name: str | None = None) -> dict[str, str]:
     _, members = oss_check.cargo_manifests(root)
     baselines = {}
-    for path, manifest in members:
-        if oss_check.publishable(manifest) and (not libraries_only or oss_check.rust_lib(path, manifest)):
+    for _, manifest in members:
+        if oss_check.publishable(manifest):
             name = manifest["package"]["name"]
             if crate_name and name != crate_name:
                 continue
@@ -212,13 +214,53 @@ def _tagged_library_targets(root, tag):
         return _library_targets(tree, lambda path: os.path.relpath(path, tree) in files)
 
 
-def _app_bump(root, tag, exclude_version):
-    if not tag:
-        baselines = rust_registry_baselines(root, exclude_version=exclude_version, libraries_only=True)
-        return max((_rust_compare(root, version, ["-p", name, "--baseline-version", version])
-                    for name, version in baselines.items()), key=BUMP_ORDER.__getitem__, default=None)
+def _registry_library_target(name, version):
+    # Cargo's normalized manifest and the shipped source are the baseline, not
+    # the current checkout. Inspect the archive without unpacking it to disk.
+    if not crate_upload.NAME.fullmatch(name) or not STABLE_VERSION.fullmatch(version):
+        raise KitError("invalid registry baseline crate name or version")
+    stem = f"{name}-{version}"
+    path = Path(stem) / "Cargo.toml"
+    request = urllib.request.Request(f"https://static.crates.io/crates/{name}/{stem}.crate",
+                                     headers={"User-Agent": release_setup.USER_AGENT})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        data = crate_upload._response_bytes(response, crate_upload.MAX_CRATE)
+    with gzip.GzipFile(fileobj=io.BytesIO(data)) as compressed:
+        raw = compressed.read(crate_upload.MAX_TAR + 1)
+    if len(raw) > crate_upload.MAX_TAR:
+        raise KitError(f"{stem}: decompressed registry baseline exceeds the size limit")
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:", tarinfo=crate_upload._BoundedTarInfo) as archive:
+        members = {member.name: member for member in archive}
+        member = members.get(path.as_posix())
+        if not member or not member.isfile() or not 0 < member.size <= crate_upload.MAX_MANIFEST:
+            raise KitError(f"{stem}: invalid Cargo.toml in registry baseline")
+        with archive.extractfile(member) as file:
+            manifest = tomllib.loads(file.read().decode("utf-8"))
+        package = manifest["package"]
+        if (package["name"], package["version"]) != (name, version):
+            raise KitError(f"{stem}: registry baseline has a different name or version")
+        source = oss_check.rust_lib_source(path, manifest)
+        if source and (entry := members.get(source.as_posix())) and entry.isfile():
+            return manifest.get("lib", {}).get("name", name.replace("-", "_"))
+        return None
 
+
+def _app_bump(root, tag, exclude_version):
     current = _library_targets(root, Path.is_file)
+    if not tag:
+        targets = dict(current)
+        bumps = []
+        for name, version in rust_registry_baselines(root, exclude_version=exclude_version).items():
+            baseline, target = _registry_library_target(name, version), targets.get(name)
+            if baseline and baseline != target:
+                print(f"{name}: removed library target {baseline} since {version} (breaking change)")
+                bumps.append("minor" if version.startswith("0.") else "major")
+            elif baseline:
+                bumps.append(_rust_compare(root, version, ["-p", name, "--baseline-version", version]))
+            elif target:
+                bumps.append("patch" if version.startswith("0.") else "minor")
+        return max(bumps, key=BUMP_ORDER.__getitem__, default=None)
+
     baseline = _tagged_library_targets(root, tag)
     bumps = []
     for name, target in sorted(baseline - current):

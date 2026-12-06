@@ -7,11 +7,12 @@ import os
 import shutil
 import subprocess
 import tarfile
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from helpers import PackageTestCase, UPSTREAM, commit, put, replace
-from kit import app as app_config, app_release, ci, config, docs_validator, new, oss_check, parity, readme, release_setup
+from kit import app as app_config, app_release, ci, config, docs_validator, new, oss_check, parity, readme, release_setup, release_target
 from kit import release_workflow as workflow
 from kit.util import KitError, git
 from test_crate_upload import make_archive
@@ -52,6 +53,77 @@ class AppPortTests(PackageTestCase):
         self.assertIn("packages: write", image)
         self.assertIn("create-storage-record: false", image)
         self.assertIn("cargo install --locked sample-app", (app / "README.md").read_text())
+
+    def test_recover_refuses_drafts_hidden_from_the_image_job(self):
+        root = self.generate()
+        cfg = config.load(root)
+        tag = f"v{VERSION}"
+        stable = {"id": 13, "tag_name": tag, "draft": False, "prerelease": False}
+        draft = dict(stable, id=14, draft=True)
+        app = app_release.expected(cfg, VERSION)
+        receipt = {"run_id": "42", "run_attempt": "1", "artifact_id": "99", "digest": "f" * 64, "version": VERSION}
+        crate = Path(f"{NAME}-{VERSION}.crate")
+        binary = Path(next(iter(app["archives"])))
+        annotated = {"object": {"sha": HEAD}}
+        release = (root / oss_check.RELEASE_WORKFLOW).read_text()
+        recovery_job = release.split("\n  recover:\n", 1)[1].split("  push-image:", 1)[0]
+        push_job = release.split("  push-image:", 1)[1].split("  finalize:", 1)[0]
+        self.assertIn("needs.recover.result == 'success'", push_job)
+        self.assertIn("needs.recover.outputs.finalize == 'true'", push_job)
+        self.assertIn("contents: read", push_job)
+        self.assertIn("persist-credentials: false", recovery_job)
+        self.assertNotIn("packages: write", recovery_job)
+
+        def download(_api, _id, _digest, directory, _names, _version):
+            put(directory, workflow.MANIFEST, json.dumps({"app": app}))
+
+        for public, expected, message in (
+            ([], {"finalize": "true", "image": "true"}, "is a draft"),
+            ([stable], {"finalize": "false"}, "multiple GitHub releases"),
+        ):
+            with self.subTest(public=bool(public)), ExitStack() as stack:
+                api = Mock()
+                github = stack.enter_context(patch.object(release_setup, "GitHub", return_value=api))
+
+                def visible_releases(endpoint):
+                    self.assertEqual(endpoint, "releases")
+                    write = not github.call_args.kwargs.get("public") and "contents: write" in recovery_job
+                    return public + (drafts if write else [])
+
+                api.pages.side_effect = visible_releases
+                for name, result in {
+                    "_recovery_dispatch": (cfg, HEAD, REPO), "_require_tag": annotated,
+                    "_tag_receipt": ("12", "d" * 64), "_recovery_receipt": receipt,
+                    "_release_run": (HEAD, "1"), "_validate_rust_receipt": [NAME],
+                    "_rust_artifacts": [crate], "_app_assets": ([binary], Path("index.json")),
+                    "_release_assets": {crate.name, binary.name},
+                    "_matching_attestation": True,
+                }.items():
+                    stack.enter_context(patch.object(workflow, name, return_value=result))
+                for name in ("_require_current_main", "_require_ancestor", "_require_verified_attempt",
+                             "_original_artifacts", "_run_artifact_digest", "_bundle", "_require_published_crates",
+                             "_download_app", "_changelog_notes", "git"):
+                    stack.enter_context(patch.object(workflow, name))
+                stack.enter_context(patch.object(workflow, "_download_verified_bundle", side_effect=download))
+                stack.enter_context(patch.dict(os.environ, {"GH_TOKEN": "dummy", "PATH": "/usr/bin:relative:/bin"},
+                                               clear=True))
+                changelog_git = stack.enter_context(
+                    patch.object(release_target, "git", return_value='[package]\nkind = "app-port"\n'))
+                image_present = stack.enter_context(patch.object(app_release, "image_present", return_value=bool(public)))
+                stack.enter_context(patch.object(app_release, "image_bundles", return_value=[]))
+                output = stack.enter_context(patch.object(workflow, "_output"))
+                drafts = []
+                workflow.recover(root, VERSION)
+                self.assertEqual({key: output.call_args.kwargs[key] for key in expected}, expected)
+                changelog_git.assert_called_once_with(["show", f"{HEAD}:kit.toml"], root, env={"PATH": "/usr/bin:/bin"})
+                output.reset_mock()
+                image_present.reset_mock()
+
+                drafts.append(draft)
+                with self.assertRaisesRegex(KitError, message):
+                    workflow.recover(root, VERSION)
+                output.assert_not_called()
+                image_present.assert_not_called()
 
     def test_pinned_docs_validator_accepts_app_port(self):
         root = self.generate()
@@ -184,6 +256,32 @@ class AppPortTests(PackageTestCase):
             git(["tag", "v0.1.0"], root)
             self.assertEqual(ci.required_bump(root), "minor")
 
+    def test_registry_baseline_detects_a_removed_library_in_the_binary_crate(self):
+        root = self.generate()
+        url_base = "https://static.crates.io/crates"
+        for version, bump in (("1.0.0", "major"), ("0.1.0", "minor")):
+            stem = f"{NAME}-{version}"
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w:gz") as archive:
+                files = {"Cargo.toml": f'[package]\nname = "{NAME}"\nversion = "{version}"\n',
+                         "src/main.rs": "fn main() {}", "src/lib.rs": "pub fn library() {}"}
+                for path, content in files.items():
+                    raw = content.encode()
+                    entry = tarfile.TarInfo(f"{stem}/{path}")
+                    entry.size = len(raw)
+                    archive.addfile(entry, io.BytesIO(raw))
+            reply = io.BytesIO(data.getvalue())
+            reply.length = None
+            with self.subTest(version=version), \
+                 patch.object(ci, "registry_version", side_effect=lambda name, **_: version if name == NAME else None), \
+                 patch.object(ci.urllib.request, "urlopen", return_value=reply) as fetch, \
+                 patch.object(ci, "_rust_compare") as compare, contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(ci.required_bump(root), bump)
+                self.assertIn(f"{NAME}: removed library target", output.getvalue())
+                fetch.assert_called_once()
+                self.assertEqual(fetch.call_args.args[0].full_url, f"{url_base}/{NAME}/{stem}.crate")
+                compare.assert_not_called()
+
     def test_dockerfile_requires_pinned_external_image_sources(self):
         root = self.generate()
         digest = "f" * 64
@@ -193,6 +291,9 @@ class AppPortTests(PackageTestCase):
             ("// syntax=docker/dockerfile:1\n" + base, "digest-pinned # syntax"),
             (base + "ADD <<EOF /file\nFROM scratch AS alpine\nEOF\n", "heredoc"),
             (base + "COPY --from=alpine:latest /file /file\n", "COPY --from"),
+            (base + "COPY --from=0 /file /file\nFROM scratch\n", "earlier stage"),
+            (base + "FROM scratch\nCOPY --from=5 /file /file\n", "earlier stage"),
+            (base + f"COPY --from={'9' * 5000} /file /file\n", "earlier stage"),
             (base + "RUN --mount=type=bind,from=alpine:latest,target=/mnt true\n", "RUN --mount from"),
             (base + "COPY --chown=1000 " + chr(92) + "\n # comment\n  --from=alpine:latest /file /file\n", "COPY --from"),
             (base + 'RUN --mount="type=bind,from=alpine:latest,target=/mnt" true\n', "unquoted"),
@@ -252,6 +353,31 @@ class AppReleaseTests(PackageTestCase):
         self.api = Mock(repo=REPO, token="test-token")
         self.receipt = {"repo": REPO, "commit": HEAD, "version": VERSION, "run_id": "42", "run_attempt": "1"}
         self.binding = ("12", "d" * 64)
+
+    def test_installed_smoke_test_cannot_use_relative_packaged_assets(self):
+        source = self.scratch / "source"
+        scratch = self.scratch / "build"
+        scratch.mkdir()
+        put(source, "asset.txt", "bundled bytes")
+        put(source, "ASSET-LICENCE", "MIT")
+        settings = app_config.Settings(NAME, source, "1.99.0", ("asset.txt",), ("ASSET-LICENCE",), ())
+        stem = f"{NAME}-{VERSION}"
+        crate = self.scratch / f"{stem}.crate"
+        with tarfile.open(crate, "w:gz") as archive:
+            for path in (put(source, "Cargo.lock", "version = 4"), source / "asset.txt", source / "ASSET-LICENCE"):
+                archive.add(path, arcname=f"{stem}/{path.name}")
+        real_run = app_release.run
+
+        def run(command, cwd, **kwargs):
+            if command[:2] == ["cargo", "+1.99.0"]:
+                binary = put(scratch, f"install/bin/{NAME}", "#!/bin/sh\ntest -f asset.txt\n")
+                binary.chmod(0o755)
+            elif command[0] not in {"cargo", "rustup"}:
+                self.assertEqual(list(cwd.iterdir()), [])
+                real_run(command, cwd, **kwargs)
+
+        with patch.object(app_release, "run", side_effect=run), self.assertRaisesRegex(KitError, "command failed"):
+            app_release._install(source, settings, VERSION, [crate], scratch)
 
     def test_manifest_digest_in_receipt_binds_archive_index_and_destination(self):
         path = make_archive(self.scratch, NAME).path

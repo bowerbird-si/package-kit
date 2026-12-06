@@ -216,8 +216,17 @@ jobs:
     if: inputs.recover && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+{{#app_port}}
+    environment: release
+{{/app_port}}
     permissions:
+{{#app_port}}
+      # The releases API hides drafts from read-only tokens.
+      contents: write
+{{/app_port}}
+{{^app_port}}
       contents: read
+{{/app_port}}
       actions: read
       attestations: read
 {{#app_image}}
@@ -263,7 +272,8 @@ jobs:
     needs: [verify, tag, upload, recover]
     if: >-
       always() && !cancelled() &&
-      ((inputs.recover && needs.recover.result == 'success' && needs.recover.outputs.image == 'true') ||
+      ((inputs.recover && needs.recover.result == 'success' &&
+        needs.recover.outputs.finalize == 'true' && needs.recover.outputs.image == 'true') ||
        (inputs.recover == false && needs.verify.result == 'success' && needs.tag.result == 'success' &&
         needs.upload.result == 'success' && needs.verify.outputs.image-artifact != ''))
     environment: release

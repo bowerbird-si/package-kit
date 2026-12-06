@@ -109,6 +109,7 @@ def dockerfile(root):
     if not path.is_file() or path.is_symlink():
         raise KitError("image releases require a Dockerfile")
     bases, stages, sources = [], set(), []
+    stage_count = 0
     for line in _instructions(path.read_text(encoding="utf-8-sig")):
         words = line.split(maxsplit=1)
         if len(words) != 2:
@@ -127,6 +128,7 @@ def dockerfile(root):
             if not match:
                 raise KitError("Dockerfile: use a literal digest-pinned FROM")
             base, stage = match.groups()
+            stage_count += 1
             if base.lower() not in stages and base != "scratch":
                 if not RECIPE_BASE.fullmatch(base):
                     raise KitError("Dockerfile: pin every external FROM by SHA-256 digest")
@@ -136,7 +138,14 @@ def dockerfile(root):
         elif operation in {"COPY", "RUN"}:
             for flag, value in _image_flags(args):
                 if operation == "COPY" and flag.lower() == "--from":
-                    sources.append(("COPY --from", value))
+                    if value.isascii() and value.isdigit():
+                        # Numeric COPY sources must name an earlier stage, not the current
+                        # stage or a future one. Bound the conversion even for huge inputs.
+                        index = value.lstrip("0") or "0"
+                        if len(index) > len(str(stage_count)) or int(index) >= stage_count - 1:
+                            raise KitError("Dockerfile: numeric COPY --from must name an earlier stage")
+                    else:
+                        sources.append(("COPY --from", value))
                 if operation == "RUN" and flag.lower() == "--mount":
                     for field in value.split(","):
                         key, _, source = field.partition("=")
@@ -144,10 +153,6 @@ def dockerfile(root):
                             sources.append(("RUN --mount from", source))
     for label, source in sources:
         if source.lower() not in stages and not RECIPE_BASE.fullmatch(source):
-            # COPY may name a numeric stage. It never uses a bare integer as a
-            # registry source, but RUN --mount from can.
-            if label == "COPY --from" and source.isascii() and source.isdigit():
-                continue
             raise KitError(f"Dockerfile: pin every external {label} by SHA-256 digest")
     if not bases:
         raise KitError("Dockerfile: use at least one base pinned by digest")

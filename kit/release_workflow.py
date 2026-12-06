@@ -1180,7 +1180,7 @@ def recover(root, version, crate_name=None):
     binding = _tag_receipt(tag, annotated)
     head = annotated["object"]["sha"]
     _require_ancestor(root, head, dispatch)
-    changelog = release_target.historical_changelog(root, head, crate_name)
+    changelog = release_target.historical_changelog(root, head, crate_name, env=_child_env())
 
     api = release_setup.GitHub(repo, root)
     receipt = _recovery_receipt(api, tag, head, version, binding)
@@ -1211,6 +1211,11 @@ def recover(root, version, crate_name=None):
             if "app" in manifest:
                 # The tagged release, not today's channel settings, decides what recovery must check.
                 app = manifest["app"]
+                if not cfg.app or (app["image"] and not cfg.app.image):
+                    channel = "image-enabled " if app["image"] else ""
+                    raise KitError(f"recover this app release with an {channel}app-port release workflow on main")
+                # The app Recover job uses contents: write so this lists drafts, unlike Push image.
+                record = _check_recovery_release(api, tag)
                 _download_app(api, receipt, app, directory, original=original)
                 binaries, index = _app_assets(app, directory, extract=True)
                 assets += binaries
@@ -1229,7 +1234,7 @@ def recover(root, version, crate_name=None):
         if app:
             notes = _changelog_notes(git(["show", f"{head}:{changelog}"], root, env=_child_env()), version)
             if not _app_recovery_needed(
-                    api, root, tag, _check_recovery_release(api, tag), notes, assets, index, app, receipt, binding):
+                    api, root, tag, record, notes, assets, index, app, receipt, binding):
                 _output(finalize="false")
                 print(f"All enabled channels for {tag} are already published and attested.")
                 return
@@ -1242,8 +1247,6 @@ def recover(root, version, crate_name=None):
                 _check_published_release(api, tag, record, notes, assets, receipt, binding)
                 return
 
-    if app and app["image"] and not (cfg.app and cfg.app.image):
-        raise KitError("recover this image release with an image-enabled release workflow on main")
     _output(finalize="true", commit=head, run_id=run_id, attempt=attempt, digest=digest,
             artifact=artifact or "", zip_digest=zip_digest, receipt=binding[0], receipt_digest=binding[1],
             **({"image": str(bool(app["image"])).lower()} if app else {}))
