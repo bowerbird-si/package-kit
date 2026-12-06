@@ -5,8 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-06
+
 ### Fixed
 
+- `kit readme` links the `unsafe forbidden` badge to the crate root that forbids unsafe code.
 - `kit readme` reports the lowest supported and latest tested framework releases. For Rust it uses the
   Cargo requirement and `Cargo.lock`; for Go both values come from the requirement in `go.mod`.
 - `kit parity regenerate --local` and `kit parity check --local` skip the image-only `[regenerate] setup`.
