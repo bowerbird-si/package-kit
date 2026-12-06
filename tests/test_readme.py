@@ -221,18 +221,101 @@ class ReadmeTests(PackageTestCase):
 
 
 class CompatibilityTests(PackageTestCase):
+    def rust_framework(self, root, requirement):
+        replace(root, RUST_MANIFEST, "[dependencies]\n",
+                f'[dependencies]\nlaravel-rust = "{requirement}"\n')
+
+    def lock_framework(self, root, *versions):
+        put(root, "Cargo.lock", "version = 4\n" + "".join(
+            f'\n[[package]]\nname = "laravel-rust"\nversion = "{v}"\n' for v in versions))
+
     def test_framework_per_crate(self):
         root, cfg = self.package("rust", "original")
         put(root, "crates/laravel-rust-demo-core/Cargo.toml",
             '[package]\nname = "laravel-rust-demo-core"\nversion.workspace = true\nrust-version.workspace = true\n')
         put(root, "crates/laravel-rust-demo-core/src/lib.rs", "")
-        with open(root / "Cargo.toml", "a") as f:
-            f.write("")
-        text = (root / "Cargo.toml").read_text().replace(
-            "# laravel-rust = { version", "laravel-rust = { version")
-        (root / "Cargo.toml").write_text(text)
-        crate = root / "crates/laravel-rust-demo/Cargo.toml"
-        crate.write_text(crate.read_text().replace("[dependencies]\n", "[dependencies]\nlaravel-rust.workspace = true\n"))
-        table = readme.compatibility(root, cfg)
-        self.assertIn("| `laravel-rust-demo` | `laravel-rust` 0.2 |", table)
-        self.assertIn("| `laravel-rust-demo-core` | none |", table)
+        replace(root, "Cargo.toml", "# laravel-rust = { version", "laravel-rust = { version")
+        replace(root, RUST_MANIFEST, "[dependencies]\n", "[dependencies]\nlaravel-rust.workspace = true\n")
+        self.lock_framework(root, "0.2.3")
+        self.assertEqual(readme.compatibility(root, cfg).splitlines(), [
+            "| Crate | Framework | Lowest supported | Latest tested | MSRV |",
+            "| --- | --- | --- | --- | --- |",
+            "| `laravel-rust-demo` | `laravel-rust` 0.2 | 0.2.0 | 0.2.3 | 1.99 |",
+            "| `laravel-rust-demo-core` | none | — | — | 1.99 |",
+        ])
+        self.assertEqual(readme.compatibility_values(root, cfg), {
+            "framework": "laravel-rust 0.2",
+            "frameworks": {"laravel-rust-demo": "laravel-rust 0.2", "laravel-rust-demo-core": None},
+            "toolchain": {"rust": "1.99"},
+            "artifacts": ["laravel-rust-demo", "laravel-rust-demo-core"],
+        })
+
+    def test_requirements_supply_the_lowest_release_without_a_lockfile(self):
+        root, cfg = self.package("rust", "original")
+        manifest = (root / RUST_MANIFEST).read_text()
+        for requirement, lowest in [
+            ("0.2", "0.2.0"), ("^0.2", "0.2.0"), ("~0.2", "0.2.0"),
+            ("0.2.1", "0.2.1"), ("^0.2.1", "0.2.1"), ("=0.2.0", "0.2.0"),
+            (">=0.2.2, <0.3", "0.2.2"), (">=0.2.2, >=0.2.10, <0.3", "0.2.10"),
+            ("~0.2.3", "0.2.3"), ("1", "1.0.0"), ("^1", "1.0.0"),
+            (">0.2.3, <0.3", "0.2.4"), (">0.2", "0.3.0"),
+            (">=0.2.0-beta.2, >=0.2.0-beta.10", "0.2.0-beta.10"),
+            (">0.2.0-beta.2", "0.2.0-beta.2.0"),
+            ("0.2.*", "0.2.0"), ("*", "—"), ("<0.3", "—"),
+        ]:
+            with self.subTest(requirement=requirement):
+                put(root, RUST_MANIFEST, manifest)
+                self.rust_framework(root, requirement)
+                self.assertIn(f"| `laravel-rust` {requirement} | {lowest} | — |",
+                              readme.compatibility(root, cfg))
+
+    def test_chooses_highest_matching_locked_release_before_falling_back(self):
+        root, cfg = self.package("rust", "original")
+        self.rust_framework(root, ">=0.2.2, <0.3")
+        self.lock_framework(root, "0.3.0", "0.2.9", "0.2.10", "0.2.11-rc.2")
+        self.assertIn("| 0.2.2 | 0.2.10 |", readme.compatibility(root, cfg))
+        self.lock_framework(root, "0.2.1", "0.3.0-rc.10", "0.3.0-rc.2")
+        self.assertIn("| 0.2.2 | 0.3.0-rc.10 |", readme.compatibility(root, cfg))
+        put(root, "Cargo.lock", 'version = 4\n\n[[package]]\nname = "other"\nversion = "1.0.0"\n')
+        self.assertIn("| 0.2.2 | — |", readme.compatibility(root, cfg))
+
+    def test_go_requirement_supplies_both_releases(self):
+        root, cfg = self.package("go", "original")
+        path = root / "go.mod"
+        manifest = path.read_text()
+        info = readme.compatibility_values(root, cfg)
+        module, go = info["artifacts"][0], info["toolchain"]["go"]
+        for directives, expected in [
+            ("", "none | — | —"),
+            ("exclude (\n\tgo.laravel.com v0.2.0\n)\n", "none | — | —"),
+            ("require go.laravel.com v0.2.0\n", "`go.laravel.com` v0.2.0 | v0.2.0 | v0.2.0"),
+            ("require (\n\tgo.laravel.com v0.2.0 // indirect\n)\n", "`go.laravel.com` v0.2.0 | v0.2.0 | v0.2.0"),
+        ]:
+            with self.subTest(directives=directives):
+                path.write_text(manifest + "\n" + directives)
+                self.assertEqual(readme.compatibility(root, cfg).splitlines(), [
+                    "| Module | Framework | Lowest supported | Latest tested | Go |",
+                    "| --- | --- | --- | --- | --- |",
+                    f"| `{module}` | {expected} | {go} |",
+                ])
+        self.assertEqual(readme.compatibility_values(root, cfg), {**info, "framework": "go.laravel.com v0.2.0"})
+
+    def test_check_and_write_after_lockfile_update(self):
+        root, cfg = self.package("rust", "original")
+        self.rust_framework(root, "0.2")
+        self.lock_framework(root, "0.2.3")
+        self.assertEqual(readme.write(root, cfg), ["compatibility"])
+        self.lock_framework(root, "0.2.4")
+        check = ("--root", str(root), "readme", "--check")
+        path = root / "README.md"
+        before = path.read_text()
+        code, out, error = self.cli(*check)
+        self.assertNotEqual(code, 0)
+        self.assertIn("compatibility", out + error)
+        self.assertEqual(path.read_text(), before)
+        self.assertEqual(readme.write(root, cfg), ["compatibility"])
+        after = path.read_text()
+        self.assertIn("| 0.2.0 | 0.2.4 |", after)
+        self.assertEqual(self.cli(*check)[0], 0)
+        self.assertEqual(readme.write(root, cfg), [])
+        self.assertEqual(path.read_text(), after)

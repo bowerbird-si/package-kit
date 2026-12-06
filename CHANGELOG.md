@@ -5,6 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `kit readme` reports the lowest supported and latest tested framework releases. For Rust it uses the
+  Cargo requirement and `Cargo.lock`; for Go both values come from the requirement in `go.mod`.
+
 ## [0.3.4] - 2026-12-06
 
 ### Added

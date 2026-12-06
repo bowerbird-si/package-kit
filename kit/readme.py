@@ -21,6 +21,10 @@ RELATED_END = "<!-- /kit:related -->"
 RUST_TEST_RE = re.compile(r"#\[(?:[A-Za-z_][\w]*::)*test(?:\([^)]*\))?\]")
 GO_TEST_RE = re.compile(r"(?m)^func (Test|Example)\w*\(")
 GO_FUZZ_RE = re.compile(r"(?m)^func Fuzz\w*\(")
+CARGO_COMPARATOR = re.compile(
+    r"(?P<op>\^|~|>=|<=|>|<|=)?\s*(?P<core>[0-9]+(?:\.[0-9]+){0,2})"
+    r"(?:\.[*xX]|-(?P<pre>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?"
+)
 
 
 def _released(root: Path) -> bool:
@@ -99,10 +103,9 @@ def _rust_licence(root: Path, cfg: KitToml) -> tuple[str | None, list[tuple[str,
 
 
 def _go_info(root: Path) -> dict:
+    from .fleet import go_requirement
     from .oss_check import go_module, go_version
-    text = (root / "go.mod").read_text()
-    m = re.search(r"(?m)^\s*(?:require\s+)?go\.laravel\.com\s+(v\S+)", text)
-    return {"module": go_module(root), "framework": m.group(1) if m else "", "toolchain": go_version(root)}
+    return {"module": go_module(root), "framework": go_requirement(root), "toolchain": go_version(root)}
 
 
 def _unsafe_evidence(root: Path, cfg: KitToml, main: str) -> str | None:
@@ -281,19 +284,83 @@ def compatibility_values(root: Path, cfg: KitToml) -> dict:
             "toolchain": {"go": info["toolchain"]}, "artifacts": [info["module"]]}
 
 
+def _semver_key(version: str) -> tuple:
+    bare, _, _ = version.partition("+")
+    core, _, pre = bare.partition("-")
+    identifiers = tuple((0, int(part)) if part.isdigit() else (1, part) for part in pre.split(".")) if pre else ()
+    return tuple(map(int, core.split("."))), not pre, identifiers
+
+
+def _lowest_supported(requirement: str) -> str | None:
+    """Derive the lower bound without querying which framework versions were published."""
+    bounds = []
+    for part in requirement.split(","):
+        part = part.strip()
+        if part in {"*", "x", "X"}:
+            continue
+        match = CARGO_COMPARATOR.fullmatch(part)
+        if not match:
+            return None
+        if match["op"] in {"<", "<="}:
+            continue
+        core = list(map(int, match["core"].split(".")))
+        pre = match["pre"]
+        if match["op"] == ">":
+            if pre:
+                pre += ".0"
+            else:
+                # Cargo compares only the specified components (e.g. >0.2 starts at 0.3.0).
+                core[-1] += 1
+        core += [0] * (3 - len(core))
+        bounds.append(".".join(map(str, core)) + (f"-{pre}" if pre else ""))
+    return max(bounds, key=_semver_key, default=None)
+
+
+def _locked_framework_versions(root: Path) -> list[str]:
+    try:
+        with (root / "Cargo.lock").open("rb") as lockfile:
+            packages = tomllib.load(lockfile).get("package", [])
+    except FileNotFoundError:
+        return []
+    return sorted({p["version"] for p in packages if p["name"] == "laravel-rust"},
+                  key=lambda version: (_semver_key(version), version), reverse=True)
+
+
+def _latest_tested(requirement: str, locked: list[str]) -> str | None:
+    from .fleet import requirement_matches
+
+    try:
+        for version in locked:
+            core, stable, _ = _semver_key(version)
+            if stable and requirement_matches(requirement, ".".join(map(str, core))):
+                return version
+    except KitError:
+        # The fleet matcher handles stable requirements only.
+        pass
+    return locked[0] if locked else None
+
+
 def compatibility(root: Path, cfg: KitToml) -> str:
+    columns = "| Framework | Lowest supported | Latest tested |"
+    separator = "| --- | --- | --- | --- | --- |"
     if cfg.language == "rust":
         info = _rust_info(root, cfg)
-
-        def cell(crate: str) -> str:
-            version = info["frameworks"].get(crate, "")
-            return f"`laravel-rust` {version}" if version else "none"
-
-        return ("| Crate | Framework | MSRV |\n| --- | --- | --- |\n" +
-                "\n".join(f"| `{c}` | {cell(c)} | {info['toolchain']} |" for c in info["crates"]))
+        rows = [f"| Crate {columns} MSRV |", separator]
+        locked = _locked_framework_versions(root) if info["framework"] else []
+        for crate, requirement in info["frameworks"].items():
+            framework, lowest, latest = "none", None, None
+            if requirement:
+                framework = f"`laravel-rust` {requirement}"
+                lowest = _lowest_supported(requirement)
+                latest = _latest_tested(requirement, locked)
+            rows.append(f"| `{crate}` | {framework} | {lowest or '—'} | {latest or '—'} | {info['toolchain']} |")
+        return "\n".join(rows)
     info = _go_info(root)
-    framework = f"`go.laravel.com` {info['framework']}" if info["framework"] else "none"
-    return f"| Module | Framework | Go |\n| --- | --- | --- |\n| `{info['module']}` | {framework} | {info['toolchain']} |"
+    version = info["framework"]
+    framework = f"`go.laravel.com` {version}" if version else "none"
+    version = version or "—"
+    return (f"| Module {columns} Go |\n{separator}\n"
+            f"| `{info['module']}` | {framework} | {version} | {version} | {info['toolchain']} |")
 
 
 def install(root: Path, cfg: KitToml) -> str:
