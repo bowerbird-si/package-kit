@@ -5,10 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-06
+
 ### Added
 
 - Rust crates can declare bundled-data licences alongside MIT and generate a matching README badge and licence line.
-
 - `kit release --setup` checks whether an app port's GHCR image is public without using GitHub credentials.
 
 ## [0.3.3] - 2026-12-06
