@@ -6,6 +6,7 @@ from files in the repository, so the README never claims more than the repositor
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -250,6 +251,47 @@ def required(cfg: KitToml) -> set[str]:
     return {"badges", "compatibility"} | ({"parity"} if cfg.is_port else set())
 
 
+def _with_disclaimer(text: str, *, readme: bool = False) -> str:
+    from .oss_check import DISCLAIMER, _strip_code
+
+    if DISCLAIMER in _strip_code(text):
+        return text
+    # Keep badges directly under the README title. Insert after the first prose
+    # paragraph, before the next section, table or other block.
+    badge = next((m for m in MARKER_RE.finditer(text) if m["name"] == "badges"), None) if readme else None
+    start = badge.end() if badge else 0
+    if not badge:
+        for index, line in enumerate(_strip_code(text).splitlines()):
+            if line.startswith("# "):
+                start = len("".join(text.splitlines(keepends=True)[:index + 1]))
+                break
+    rest = text[start:].lstrip("\n")
+    intro_end = 0
+    for line in rest.splitlines(keepends=True):
+        if not line.strip() or line.lstrip().startswith(("#", "|", "```", "~~~", "<!--", ">", "- ", "* ")):
+            break
+        intro_end += len(line)
+    if intro_end:
+        start = len(text) - len(rest) + intro_end
+    before, after = text[:start].rstrip(), text[start:].lstrip("\n")
+    return (before + "\n\n" if before else "") + DISCLAIMER + ("\n\n" + after if after else "\n")
+
+
+def crate_disclaimer_edits(root: Path, cfg: KitToml) -> list[str]:
+    from .oss_check import cargo_manifests, crate_disclaimer_edit, publishable
+
+    if not cfg.laravel or cfg.language != "rust":
+        return []
+    top, members = cargo_manifests(root)
+    edits = set()
+    for path, manifest in members:
+        if publishable(manifest) and (edit := crate_disclaimer_edit(manifest, top)):
+            table, desc = edit
+            target = "Cargo.toml" if table == "workspace.package" else path.relative_to(root).as_posix()
+            edits.add(f'{target} [{table}]: set description = {json.dumps(desc, ensure_ascii=False)}')
+    return sorted(edits)
+
+
 def stale_sections(root: Path, cfg: KitToml) -> list[str]:
     text = (root / "README.md").read_text() if (root / "README.md").is_file() else ""
     present = {m["name"]: m["body"] for m in MARKER_RE.finditer(text)}
@@ -277,5 +319,17 @@ def write(root: Path, cfg: KitToml) -> list[str]:
     if missing:
         raise KitError("README.md lacks the markers for " + ", ".join(sorted(missing)) +
                        ": add `<!-- kit:<name> -->` and `<!-- /kit:<name> -->` where each section goes")
+    if cfg.laravel:
+        synced = _with_disclaimer(text, readme=True)
+        if synced != text:
+            changed.append("README.md Laravel disclaimer")
+            text = synced
+        index = root / "docs/index.md"
+        if index.is_file():
+            index_text = index.read_text()
+            synced = _with_disclaimer(index_text)
+            if synced != index_text:
+                index.write_text(synced)
+                changed.append("docs/index.md Laravel disclaimer")
     path.write_text(text)
     return changed

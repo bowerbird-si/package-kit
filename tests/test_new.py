@@ -3,10 +3,10 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from kit import docs_validator, names, new, oss_check, parity
+from kit import config, docs_validator, names, new, oss_check, parity
 from kit.util import KitError, git
 
-from helpers import UPSTREAM, PackageTestCase, commit, put
+from helpers import UPSTREAM, PackageTestCase, commit, put, replace
 
 
 class RenderTests(unittest.TestCase):
@@ -81,6 +81,37 @@ class GenerateTests(PackageTestCase):
         self.assertIn("is not empty", error)
         self.assertEqual(list(dest.iterdir()), [file])
         self.assertEqual(file.read_text(), "Keep this.\n")
+
+    def test_enabling_laravel_checks_and_syncs_disclaimers(self):
+        root, cfg = self.package("rust", "original", "--no-laravel")
+        manifest = "crates/laravel-rust-demo/Cargo.toml"
+        disclaimer = oss_check.DISCLAIMER
+        paths = {"README.md", "docs/index.md", manifest}
+
+        def missing():
+            with patch.object(docs_validator, "validate", return_value=[]):
+                findings = oss_check.run_checks(root).errors
+            return {f.where for f in findings if f.rule == "wording" and disclaimer in f.message}
+
+        self.assertFalse(cfg.laravel)
+        self.assertEqual(missing(), set())
+        replace(root, "kit.toml", "laravel = false", "laravel = true")
+        self.assertTrue(config.load(root).laravel)
+        self.assertEqual(missing(), paths)
+
+        original = (root / manifest).read_text()
+        code, out, error = self.cli("--root", str(root), "readme")
+        self.assertEqual(code, 0, error)
+        self.assertIn(f'{manifest} [package]: set description = "Generate demo values. {disclaimer}"', out)
+        self.assertEqual((root / manifest).read_text(), original)
+        self.assertIn(f"Generate demo values.\n\n{disclaimer}", (root / "README.md").read_text())
+        self.assertIn(f"Generate demo values.\n\n{disclaimer}", (root / "docs/index.md").read_text())
+        self.assertEqual(missing(), {manifest})
+        self.assertIn("README.md is up to date", self.cli("--root", str(root), "readme")[1])
+        for rel in ("README.md", "docs/index.md"):
+            self.assertEqual((root / rel).read_text().count(disclaimer), 1)
+        replace(root, manifest, "Generate demo values.", f"Generate demo values. {disclaimer}")
+        self.assertEqual(missing(), set())
 
     def test_scaffolds_pass_offline_checks_after_initial_commit(self):
         for lang, kind in (("rust", "port"), ("go", "original")):

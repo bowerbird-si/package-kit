@@ -373,21 +373,25 @@ def check_wording(root: Path, cfg: config.KitToml, r: Report) -> None:
     readme = root / "README.md"
     if not readme.is_file():
         r.error("readme", "README.md is missing")
-        return
-    text = readme.read_text()
-    if (TRUST_LINE in text) != cfg.trust_line:
-        if cfg.trust_line:
-            r.error("wording", "trust_line = true in kit.toml, but the README lacks the trust line", "README.md")
-        else:
-            r.error("wording", "the README shows the trust line, but trust_line is false in kit.toml",
-                    "README.md")
-    md_files = ["README.md"] + sorted(p.relative_to(root).as_posix() for p in (root / "docs").glob("*.md")
-                                      if not p.name.startswith(("_", ".")))
-    for rel in md_files:
-        body = _strip_code(text if rel == "README.md" else (root / rel).read_text())
+    else:
+        text = readme.read_text()
+        if (TRUST_LINE in text) != cfg.trust_line:
+            if cfg.trust_line:
+                r.error("wording", "trust_line = true in kit.toml, but the README lacks the trust line", "README.md")
+            else:
+                r.error("wording", "the README shows the trust line, but trust_line is false in kit.toml",
+                        "README.md")
+    if cfg.laravel and not (root / "docs/index.md").is_file():
+        r.error("wording", f'the docs index is missing and must say "{DISCLAIMER}"', "docs/index.md")
+    md_files = ([readme] if readme.is_file() else []) + sorted(
+        p for p in (root / "docs").glob("*.md") if p.is_file() and not p.name.startswith(("_", "."))
+    )
+    for path in md_files:
+        rel = path.relative_to(root).as_posix()
+        body = _strip_code(path.read_text())
         if rel in {"README.md", "docs/index.md"} and cfg.laravel and DISCLAIMER not in body:
             label = "README" if rel == "README.md" else "docs index"
-            r.error("wording", f'the {label} must say "{DISCLAIMER}"', rel)
+            r.error("wording", f'the {label} must say "{DISCLAIMER}"; run `scripts/kit readme`', rel)
         for number, line in enumerate(body.splitlines(), 1):
             if line.lstrip().startswith(">"):
                 continue
@@ -504,6 +508,17 @@ def check_findability(root: Path, cfg: config.KitToml, r: Report) -> None:
             r.warn("findability", f'start the description with "{lang} port of {upstream}: "', rel)
 
 
+def crate_disclaimer_edit(manifest: dict, top: dict) -> tuple[str, str] | None:
+    """Return the Cargo table and replacement description when a published crate needs the disclaimer."""
+    desc = _field(manifest, top, "description")
+    desc = desc.rstrip() if isinstance(desc, str) else ""
+    if desc.endswith(DISCLAIMER):
+        return None
+    local = manifest["package"].get("description")
+    table = "workspace.package" if isinstance(local, dict) and local.get("workspace") else "package"
+    return table, f"{desc} {DISCLAIMER}".lstrip()
+
+
 def check_manifest_metadata(root: Path, cfg: config.KitToml, r: Report) -> None:
     if cfg.language != "rust":
         return
@@ -524,10 +539,11 @@ def check_manifest_metadata(root: Path, cfg: config.KitToml, r: Report) -> None:
         for key in ("description", "readme", "keywords", "categories", "rust-version"):
             if not _field(m, top, key):
                 r.error("metadata", f"`{key}` is required for a published crate", rel)
-        desc = _field(m, top, "description") or ""
-        if cfg.laravel and not desc.endswith(DISCLAIMER):
-            r.error("wording", 'the description must end with "Community package, not affiliated with Laravel."',
-                    rel)
+        edit = crate_disclaimer_edit(m, top) if cfg.laravel else None
+        if edit is not None:
+            table, _ = edit
+            source = "Cargo.toml [workspace.package]" if table == "workspace.package" else "[package]"
+            r.error("wording", f'the {source} description must end with "{DISCLAIMER}"', rel)
 
 
 def check_rust_code(root: Path, cfg: config.KitToml, r: Report) -> None:

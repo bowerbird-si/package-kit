@@ -1,4 +1,4 @@
-from kit import readme
+from kit import oss_check, readme
 from kit.util import KitError
 
 from helpers import PackageTestCase, put, replace
@@ -14,6 +14,24 @@ class ReadmeTests(PackageTestCase):
         self.assertNotIn("Licence: MIT", readme.badges(root, cfg))
         replace(root, "crates/extra-icons/Cargo.toml", 'license = "MIT AND ISC"', 'license = "MIT"')
         self.assertIn("Licence: MIT", readme.badges(root, cfg))
+
+    def test_disclaimer_edits_point_to_the_inherited_description(self):
+        root, cfg = self.package("rust", "original")
+        for crate in ("laravel-rust-demo", "demo-helper"):
+            put(root, f"crates/{crate}/Cargo.toml",
+                f'[package]\nname = "{crate}"\ndescription.workspace = true\nrust-version.workspace = true\n')
+        replace(root, "Cargo.toml", "[workspace.package]", '[workspace.package]\ndescription = "Shared intro."')
+        self.assertEqual(readme.crate_disclaimer_edits(root, cfg), [
+            f'Cargo.toml [workspace.package]: set description = "Shared intro. {oss_check.DISCLAIMER}"',
+        ])
+
+    def test_missing_docs_index_is_not_skipped(self):
+        root, cfg = self.package("go", "original")
+        (root / "docs/index.md").unlink()
+        report = oss_check.Report()
+        oss_check.check_wording(root, cfg, report)
+        self.assertTrue(any(f.where == "docs/index.md" and oss_check.DISCLAIMER in f.message
+                            for f in report.errors))
 
     def test_write_refills_markers_and_is_idempotent(self):
         root, cfg = self.package()

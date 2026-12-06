@@ -168,6 +168,8 @@ def dispatch(args) -> int:
             return 1 if stale else 0
         changed = readme.write(root, cfg)
         print("updated: " + ", ".join(changed) if changed else "README.md is up to date")
+        for edit in readme.crate_disclaimer_edits(root, cfg):
+            print(f"! {edit}")
         return 0
     if cmd == "parity":
         from . import parity

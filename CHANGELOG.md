@@ -23,6 +23,7 @@ All notable changes to the package kit. The format follows
 - `kit parity check` verifies a follower's fixtures against the pinned owner, just like `kit ci`.
 - Fleet Rust head checks pass the framework patch to nested Cargo invocations.
 - Fleet reports check kit lag with the report job’s token, keeping package checks token-free.
+- `kit readme` adds missing Laravel disclaimers to the README and docs index and prints Cargo description edits.
 
 ## [0.2.8] - 2026-12-05
 
