@@ -4,22 +4,58 @@
 #
 #   scripts/kit ci            everything CI runs
 #   scripts/kit ci --list     the steps; scripts/kit ci <step> runs one
+#   scripts/kit upgrade --to kit-vX.Y.Z   move to an official kit tag (or full commit SHA)
 #   scripts/kit --help        every command
 #
 # Needs git and Python 3.11 or newer. KIT_HOME=<kit checkout> runs that checkout instead (kit development).
 set -eu
 export BOWERBIRD_KIT_WRAPPER=1
 root=$(cd "$(dirname "$0")/.." && pwd)
-if [ -n "${KIT_HOME:-}" ]; then exec python3 "$KIT_HOME/bin/kit" --root "$root" "$@"; fi
-commit=$(sed -n 's/^commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' "$root/kit.toml" | head -n 1)
-if [ -z "$commit" ]; then echo "scripts/kit: kit.toml has no [kit] commit" >&2; exit 1; fi
-cache="${XDG_CACHE_HOME:-$HOME/.cache}/bowerbird-kit/kit-$commit"
-if [ ! -f "$cache/bin/kit" ]; then
-  tmp="$cache.tmp.$$"
-  rm -rf "$tmp" && mkdir -p "$tmp"
-  git -C "$tmp" init -q
-  git -C "$tmp" fetch -q --depth 1 https://github.com/bowerbird-si/package-kit "$commit"
-  git -C "$tmp" checkout -q FETCH_HEAD
-  mv "$tmp" "$cache" 2>/dev/null || rm -rf "$tmp"
+
+fail() { echo "scripts/kit: $*" >&2; exit 1; }
+
+ref=
+commit=
+if [ "${1:-}" = upgrade ] && [ "${2:-}" = --to ]; then
+  usage='use scripts/kit upgrade --to <kit-vX.Y.Z | full commit SHA>'
+  [ "$#" -eq 3 ] || fail "$usage"
+  case "$3" in *[!a-zA-Z0-9.-]*) fail "$usage";; esac
+  if printf '%s\n' "$3" | grep -Eq '^kit-v[0-9]+\.[0-9]+\.[0-9]+$'; then
+    ref="refs/tags/$3"
+  elif printf '%s\n' "$3" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+    commit=$(printf '%s' "$3" | tr 'A-F' 'a-f')
+  else
+    fail "$usage"
+  fi
+  set -- upgrade
+elif [ -n "${KIT_HOME:-}" ]; then
+  exec python3 "$KIT_HOME/bin/kit" --root "$root" "$@"
+else
+  commit=$(sed -n 's/^commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' "$root/kit.toml" | head -n 1)
+  [ -n "$commit" ] || fail "kit.toml has no [kit] commit"
 fi
+
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/bowerbird-kit"
+cache="$cache_dir/kit-$commit"
+if [ -n "$ref" ] || [ ! -f "$cache/bin/kit" ]; then
+  mkdir -p "$cache_dir"
+  tmp=$(mktemp -d "$cache_dir/.fetch.XXXXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  git -C "$tmp" init -q
+  git -C "$tmp" fetch -q --no-tags --depth 1 https://github.com/bowerbird-si/package-kit "${ref:-$commit}"
+  resolved=$(git -C "$tmp" rev-parse --verify 'FETCH_HEAD^{commit}') || fail "${ref:-$commit} is not a kit commit"
+  [ -z "$commit" ] || [ "$resolved" = "$commit" ] || fail "expected kit commit $commit, got $resolved"
+  commit=$resolved
+  cache="$cache_dir/kit-$commit"
+  if [ ! -f "$cache/bin/kit" ]; then
+    git -C "$tmp" checkout -q --detach "$commit"
+    [ -f "$tmp/bin/kit" ] || fail "$commit does not contain bin/kit"
+    # Rename without moving into the destination if another process filled the cache first.
+    python3 -I -c 'import os, sys; os.rename(*sys.argv[1:])' "$tmp" "$cache" 2>/dev/null ||
+      [ -f "$cache/bin/kit" ] || fail "could not populate $cache"
+  fi
+  rm -rf "$tmp"
+  trap - EXIT
+fi
+[ "$(git -C "$cache" rev-parse --verify HEAD)" = "$commit" ] || fail "$cache does not contain kit commit $commit"
 exec python3 "$cache/bin/kit" --root "$root" "$@"

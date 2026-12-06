@@ -39,8 +39,10 @@ In a package, `scripts/kit` runs the kit at the commit `kit.toml` pins:
 | `scripts/kit release` | Proposes the next version and drafts the changelog |
 | `scripts/kit bench`, `scripts/kit social` | Benchmarks with their method; the social preview image |
 
-To move a package to a newer kit, run that kit's `bin/kit upgrade` in the package (the `adopt-kit`
-skill). Kit releases are tagged `kit-vX.Y.Z`.
+To move a package to a newer kit, run `scripts/kit upgrade --to kit-vX.Y.Z` from the package.
+You can also pass a full commit SHA. The wrapper fetches the target from the official kit repository.
+With an older wrapper, run the target checkout's `bin/kit upgrade` from the package instead. See the
+[`adopt-kit` skill](skills/adopt-kit/SKILL.md).
 
 ### `kit.toml`
 

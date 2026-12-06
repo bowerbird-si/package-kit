@@ -2,15 +2,68 @@ import unittest
 import contextlib
 import io
 import os
+import subprocess
 from argparse import Namespace
 from unittest.mock import patch
 
 from kit import config, oss_check, skills, upgrade
-from kit.util import KitError, git
+from kit.util import KIT_ROOT, KIT_URL, KitError, git
 from test_ci import GeneratedTestCase
 
 
 class UpgradeTests(GeneratedTestCase):
+    def test_wrapper_upgrades_from_official_tag_or_sha(self):
+        root = self.generate()
+        launcher = root / "scripts/kit"
+        wrapper = launcher.read_bytes()
+        original = (root / "kit.toml").read_bytes()
+        checkout = self.scratch / "kit-source"
+        remote = self.scratch / "kit.git"
+        git(["clone", "-q", "--no-local", "--depth", "1", "--no-tags", str(KIT_ROOT), str(checkout)], self.scratch)
+        (checkout / "VERSION").write_text("1.2.3\n")
+        self.commit(checkout, "chore: test kit upgrade")
+        sha = git(["rev-parse", "HEAD"], checkout)
+        tag = "kit-v1.2.3"
+        git(["-c", "user.name=Bowerbird SI", "-c", "user.email=unused",
+             "tag", "-am", "Kit release", tag], checkout)
+        git(["update-ref", "refs/heads/kit-v9.9.9", sha], checkout)
+        git(["clone", "-q", "--bare", str(checkout), str(remote)], self.scratch)
+        env = dict(os.environ, KIT_HOME="", KIT_ALLOW_DIRTY="", GIT_ALLOW_PROTOCOL="file",
+                   GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{remote.as_uri()}.insteadOf",
+                   GIT_CONFIG_VALUE_0=KIT_URL)
+
+        def run(*args, **overrides):
+            return subprocess.run([str(launcher), *args], cwd=root,
+                                  env=dict(env, **overrides), capture_output=True, text=True)
+
+        for i, target in enumerate((tag, sha.upper())):
+            with self.subTest(target=target):
+                env["XDG_CACHE_HOME"] = str(self.scratch / f"cache-{i}")
+                launcher.write_bytes(wrapper)
+                (root / "kit.toml").write_bytes(original)
+                result = run("upgrade", "--to", target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("to v1.2.3", result.stdout)
+                cfg = config.load(root)
+                self.assertEqual((cfg.kit_version, cfg.kit_commit), ("1.2.3", sha))
+                cache = self.scratch / f"cache-{i}" / "bowerbird-kit"
+                self.assertEqual(list(cache.iterdir()), [cache / f"kit-{sha}"])
+                launcher.write_bytes(wrapper)
+                result = run("--version", GIT_ALLOW_PROTOCOL="")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), "kit 1.2.3")
+
+        for args in (("--to",), ("--to", "main"), ("--to", "kit-v9.9.9"),
+                     ("--to", sha[:12]), ("--to", "kit-v1.2.3\nextra")):
+            with self.subTest(args=args):
+                (root / "kit.toml").write_bytes(original)
+                result = run("upgrade", *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((root / "kit.toml").read_bytes(), original)
+        result = run("upgrade", KIT_HOME=str(checkout), GIT_ALLOW_PROTOCOL="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.load(root).kit_commit, sha)
+
     def test_upgrade_rewrites_pin_and_vendors_skills(self):
         root = self.generate()
         old_cfg = config.load(root)

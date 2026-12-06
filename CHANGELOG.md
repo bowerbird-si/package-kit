@@ -5,6 +5,10 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `scripts/kit upgrade --to` takes an official kit release tag or full commit SHA without a local kit checkout.
+
 ### Changed
 
 - `STANDARDS.md` section 1 names Blade companion packages (`oxblade-<thing>`) and application ports
