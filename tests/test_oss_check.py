@@ -3,12 +3,13 @@ import unittest
 import os
 import shutil
 import subprocess
+import tomllib
 from unittest.mock import patch
 
-from kit import config, names, oss_check, readme
+from kit import config, names, new, oss_check, parity, readme, release_setup
 from kit.util import KitError, git, tracked_files
 
-from helpers import NON_PLACEHOLDER_DOMAIN, PackageTestCase, commit, put, replace
+from helpers import NON_PLACEHOLDER_DOMAIN, UPSTREAM, PackageTestCase, commit, put, replace
 
 WORKFLOW = ".github/workflows/ci.yml"
 LIB = "crates/laravel-rust-demo/src/lib.rs"
@@ -435,6 +436,26 @@ class ContributorCommitTests(PackageTestCase):
 
 
 class FindabilityTests(PackageTestCase):
+    def test_github_upstream_keywords_ignore_case(self):
+        root = self.scratch / "laravel-rust-demo"
+        with patch.object(parity, "github_commit", return_value=UPSTREAM["commit"]), \
+             patch.object(release_setup, "GitHub", return_value=lambda _: {"license": {"spdx_id": "MIT"}}), \
+             patch.object(new, "licence_text", return_value=UPSTREAM["license_text"]):
+            code, _, error = self.cli("new", root.name, "--lang", "rust", "--kind", "port", "--dir", str(root),
+                                      "--upstream", "github.com/ExampleOrg/SampleApp@v1.0", "--description", "A sample app")
+        self.assertEqual(code, 0, error)
+        cfg = config.load(root)
+        manifest = root / MANIFEST
+        scaffold = manifest.read_text()
+        self.assertEqual(tomllib.loads(scaffold)["package"]["keywords"], ["laravel", "demo", "sampleapp", "exampleorg"])
+        for keyword in ("sampleapp", "ExampleOrg", "demo"):
+            with self.subTest(keyword=keyword):
+                manifest.write_text(re.sub(r"(?m)^keywords = .*$", f'keywords = ["laravel", "{keyword}"]', scaffold))
+                report = oss_check.Report()
+                oss_check.check_findability(root, cfg, report)
+                expected = ["add the PHP package's names to keywords (sampleapp, exampleorg)"] if keyword == "demo" else []
+                self.assertEqual([f.message for f in report.findings], expected)
+
     def test_generated_port_is_findable_and_gaps_warn(self):
         root, cfg = self.package()
         r = oss_check.Report()

@@ -534,15 +534,15 @@ def check_findability(root: Path, cfg: config.KitToml, r: Report) -> None:
     if cfg.language != "rust" or not (root / "Cargo.toml").is_file():
         return
     top, members = cargo_manifests(root)
-    vendor, _, short = upstream.removeprefix("github.com/").partition("/")
+    vendor, _, short = upstream.lower().removeprefix("github.com/").partition("/")
     for path, m in members:
         if not publishable(m):
             continue
         rel = path.relative_to(root).as_posix()
-        keywords = [str(k).lower() for k in (_field(m, top, "keywords") or [])]
+        keywords = {str(k).lower() for k in (_field(m, top, "keywords") or [])}
         if cfg.laravel and "laravel" not in keywords:
             r.warn("findability", "add `laravel` to keywords", rel)
-        if upstream and not ({short, vendor} & set(keywords)):
+        if upstream and not ({short, vendor} & keywords):
             r.warn("findability", f"add the PHP package's names to keywords ({short}, {vendor})", rel)
         desc = _field(m, top, "description") or ""
         if upstream and not desc.startswith(f"{lang} port of {upstream}"):

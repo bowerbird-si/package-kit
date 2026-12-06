@@ -17,6 +17,7 @@ All notable changes to the package kit. The format follows
 ### Fixed
 
 - Upgrading a port after changing its kind to `app-port` adds the missing README install section and starter Dockerfile.
+- `oss-check` compares upstream names against Cargo keywords case-insensitively and suggests lowercase keywords.
 
 ## [0.3.0] - 2026-12-06
 
