@@ -410,11 +410,22 @@ def check_commits(root: Path, r: Report, rev_range: str) -> None:
                                    "attribution", sha[:12])
 
 
+def _readme_path(root: Path) -> Path | None:
+    from .readme import package_readme
+
+    try:
+        return package_readme(root)
+    except KitError:
+        # check_generated reports the unsafe path. Other checks must not read it.
+        return None
+
+
 def check_wording(root: Path, cfg: config.KitToml, r: Report) -> None:
-    readme = root / "README.md"
-    if not readme.is_file():
+    readme = _readme_path(root)
+    has_readme = readme is not None and readme.is_file()
+    if readme is not None and not has_readme:
         r.error("readme", "README.md is missing")
-    else:
+    if has_readme:
         text = readme.read_text()
         if (TRUST_LINE in text) != cfg.trust_line:
             if cfg.trust_line:
@@ -424,7 +435,7 @@ def check_wording(root: Path, cfg: config.KitToml, r: Report) -> None:
                         "README.md")
     if cfg.laravel and not (root / "docs/index.md").is_file():
         r.error("wording", f'the docs index is missing and must say "{DISCLAIMER}"', "docs/index.md")
-    md_files = ([readme] if readme.is_file() else []) + sorted(
+    md_files = ([readme] if has_readme else []) + sorted(
         p for p in (root / "docs").glob("*.md") if p.is_file() and not p.name.startswith(("_", "."))
     )
     for path in md_files:
@@ -489,7 +500,10 @@ def check_upstream_licence(root: Path, cfg: config.KitToml, r: Report) -> None:
                 '`porting = "independent"` in [upstream]', "parity.toml")
         return
     if kind == "independent":
-        readme = (root / "README.md").read_text() if (root / "README.md").is_file() else ""
+        path = _readme_path(root)
+        if path is None:
+            return
+        readme = path.read_text() if path.is_file() else ""
         section = " ".join(_section(readme, "Provenance").split()).lower()
         if "independent implementation" not in section or "contains no code" not in section:
             r.error("upstream-licence", f"{up.package} is {up.license}: the README needs a `## Provenance` section "
@@ -525,8 +539,8 @@ def check_findability(root: Path, cfg: config.KitToml, r: Report) -> None:
         lead = f"{lang} port of"
         if not cfg.description.startswith(f"{lead} {upstream}"):
             r.warn("findability", f'start the kit.toml description with "{lead} {upstream}: "', "kit.toml")
-        readme = root / "README.md"
-        if readme.is_file():
+        readme = _readme_path(root)
+        if readme is not None and readme.is_file():
             body = re.sub(r"(?s)<!-- kit:badges -->.*?<!-- /kit:badges -->", "", readme.read_text())
             paragraph = next((p.strip() for p in body.split("\n\n")[1:] if p.strip() and not p.startswith("#")), "")
             if not re.match(rf"{lead} \[?`?{re.escape(upstream)}", paragraph):
@@ -848,9 +862,8 @@ def check_badges(root: Path, cfg: config.KitToml, r: Report) -> None:
     commit), and check_generated fails when it is stale. Here: placement, no extra badges, and the status
     badge's claim about releases.
     """
-    from . import readme as readme_mod
-    path = root / "README.md"
-    if not path.is_file():
+    path = _readme_path(root)
+    if path is None or not path.is_file():
         return
     lines = path.read_text().splitlines()
     try:

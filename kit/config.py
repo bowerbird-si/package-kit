@@ -20,7 +20,8 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]*[a-z0-9]$")
-MARKDOWN_LINK_RE = re.compile(r"(?<!\\)\[[^\]\n]*\]|<[^<>\s]+[:@][^<>\s]+>|(?:https?://|www\.)\S+", re.I)
+WHY_PUNCTUATION = """.,;:'"()/&+-"""
+AUTOLINK_RE = re.compile(r"(?:https?://|www\.)\S+", re.I)
 
 KNOWN = {
     "kit": {"version", "commit"},
@@ -143,8 +144,13 @@ def _related(settings: dict, own_name: str, twin: str | None) -> tuple[RelatedPa
         why = why.strip()
         if why.endswith("."):
             raise KitError(f"{where} why must not end with a period")
-        if MARKDOWN_LINK_RE.search(why):
-            raise KitError(f"{where} why must not contain a Markdown link")
+        if why.startswith("-") or any(
+            not (char.isalpha() or char.isdecimal() or char in " " + WHY_PUNCTUATION) for char in why
+        ):
+            raise KitError(f"{where} why must be plain text: use letters, digits, spaces and punctuation "
+                           f"{WHY_PUNCTUATION!r}, with no leading hyphen")
+        if AUTOLINK_RE.search(why):
+            raise KitError(f"{where} why must not contain a link")
         related.append(RelatedPackage(name, why))
     return tuple(related)
 

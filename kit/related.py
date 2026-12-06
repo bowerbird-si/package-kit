@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import tempfile
+from html import escape
+from http.client import HTTPException
 from pathlib import Path
 
 from . import docs_validator, release_setup
@@ -18,7 +20,7 @@ def _repository(root: Path, package: str) -> dict | None:
     repo = f"bowerbird-si/{package}"
     try:
         record = release_setup.GitHub(repo, root, public=True)("")
-    except (OSError, ValueError, release_setup.HTTPStatusError) as error:
+    except (OSError, HTTPException, ValueError, release_setup.HTTPStatusError) as error:
         raise Unavailable(f"could not check {repo}: {error}") from None
     if record is None:
         return None
@@ -54,7 +56,7 @@ def _cached_twin(cfg: KitToml) -> bool:
         state = _twin_cache(cfg).read_text()
     except (OSError, ValueError):
         state = ""
-    if state not in ("public", "absent"):
+    if state not in ("public", "absent") or (cfg.readme_twin and state == "absent"):
         raise Unavailable(f"no cached GitHub result for {cfg.twin}")
     return state == "public"
 
@@ -70,10 +72,12 @@ def body(root: Path, cfg: KitToml, *, network: bool) -> str:
         if network:
             record = _repository(root, twin)
             public = record is not None
-            if record and cfg.readme_twin and str(record.get("language", "")).lower() != cfg.twin_language:
-                errors.append(f"[readme] twin {twin} must be a {cfg.twin_language.title()} repository")
-            else:
-                _remember_twin(cfg, public)
+            if cfg.readme_twin:
+                if record is None:
+                    raise KitError(f"[readme] twin {twin} is not a public bowerbird-si repository")
+                if str(record.get("language", "")).lower() != cfg.twin_language:
+                    raise KitError(f"[readme] twin {twin} must be a {cfg.twin_language.title()} repository")
+            _remember_twin(cfg, public)
         else:
             public = _cached_twin(cfg)
         if public:
@@ -97,5 +101,6 @@ def body(root: Path, cfg: KitToml, *, network: bool) -> str:
     for name, why in rows:
         repo = f"bowerbird-si/{name}"
         docs = f" ([docs](https://oss.bowerbird.si/{slugs[repo]}/))" if repo in slugs else ""
-        lines.append(f"- [`{name}`](https://github.com/{repo}){docs}: {why}.")
+        # The allowlist rules out Markdown markup. Escape ampersands so entities also stay literal.
+        lines.append(f"- [`{name}`](https://github.com/{repo}){docs}: {escape(why, quote=False)}.")
     return "\n".join(lines)

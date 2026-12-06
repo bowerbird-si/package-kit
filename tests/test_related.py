@@ -1,4 +1,5 @@
 import os
+from http.client import BadStatusLine, IncompleteRead
 import unittest
 import urllib.error
 from pathlib import Path
@@ -70,8 +71,12 @@ class RelatedConfigTests(unittest.TestCase):
         ]
         for why in ("", " ", r"Icon\ncomponents", r"Icon\rcomponents", "x" * 81):
             cases.append((ENTRY.replace("Icon components for oxblade templates", why), "one non-empty line"))
-        for why in ("[icons](https://example.test)", "[icons][lib]", "<https://example.test>", "[icons]"):
-            cases.append((ENTRY.replace("Icon components for oxblade templates", why), "Markdown link"))
+        for why in ("[icons](https://example.test)", "[icons][lib]", "<https://example.test>", "[icons]", "]",
+                    "Icon <!-- /kit:related -->", "<b>Icons</b>", "`icons`", "# icons", " - icons", "* icons",
+                    "> icons", "Icons &copy; with _themes_"):
+            cases.append((ENTRY.replace("Icon components for oxblade templates", why), "why must be plain text"))
+        for why in ("http://example.test", "https://example.test", "www.example.test"):
+            cases.append((ENTRY.replace("Icon components for oxblade templates", why), "must not contain a link"))
         cases.append((ENTRY.replace("templates", "templates. "), "must not end with a period"))
         for text, error in cases:
             with self.subTest(text=text):
@@ -142,17 +147,77 @@ slug = "icons"
             with self.assertRaisesRegex(KitError, "twin oxblade must be a Rust repository"):
                 related.body(self.scratch, cfg, network=True)
 
-    def test_offline_readme_keeps_the_section_and_refreshes_other_sections(self):
+    def test_invalid_explicit_twin_is_reported_without_replacing_existing_link(self):
+        root, _ = self.package("go", "original")
+        replace(root, "kit.toml", "[readme]\n", '[readme]\ntwin = "oxblade"\n')
+        with self.catalogue(), patch.object(release_setup, "request_json", return_value=repo("oxblade")):
+            code, _, error = self.cli("--root", str(root), "readme")
+            self.assertEqual(code, 0, error)
+        path = root / "README.md"
+        original = path.read_text()
+        self.assertIn("https://github.com/bowerbird-si/oxblade", original)
+        for record in (None, repo("oxblade", private=True), {**repo("oxblade"), "visibility": "internal"}):
+            with self.subTest(record=record), patch.object(release_setup, "request_json", return_value=record):
+                message = "[readme] twin oxblade is not a public bowerbird-si repository"
+                with (patch.object(oss_check, "check_docs"), patch.object(oss_check, "check_github"),
+                      patch.object(oss_check, "check_listing")):
+                    code, out, _ = self.cli("--root", str(root), "oss-check", "--network")
+                self.assertEqual(code, 1)
+                self.assertIn(message, out)
+
+                code, _, error = self.cli("--root", str(root), "readme")
+                self.assertEqual(code, 1)
+                self.assertIn(message, error)
+                self.assertEqual(path.read_text(), original)
+
+    def test_readme_refresh_escapes_plain_text_and_is_idempotent(self):
+        root, _ = self.package()
+        with (root / "kit.toml").open("a") as out:
+            out.write(ENTRY.replace("Icon components for oxblade templates", "Icons &copy; for themes (v1.2)"))
+        with self.catalogue(), patch.object(release_setup, "request_json", side_effect=[
+            None, repo("oxblade-icons"), None, repo("oxblade-icons")
+        ]):
+            code, _, error = self.cli("--root", str(root), "readme")
+            self.assertEqual(code, 0, error)
+            path = root / "README.md"
+            original = path.read_bytes()
+            self.assertIn(b"icons &amp;copy; for themes (v1.2).", original)
+            code, out, error = self.cli("--root", str(root), "readme")
+            self.assertEqual(code, 0, error)
+            self.assertIn("README.md is up to date", out)
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_unavailable_github_keeps_the_section_and_refreshes_other_sections(self):
         root, _ = self.package()
         path = replace(root, "README.md", MARKERS,
                        MARKERS.replace("\n", "\n\n## Related packages\n\nExisting links.\n\n", 1))
         intended = path.read_text()
-        replace(root, "README.md", "1 tests", "99 tests")
-        with patch.object(release_setup, "request_json", side_effect=urllib.error.URLError("offline")):
-            code, out, error = self.cli("--root", str(root), "readme")
-        self.assertEqual(code, 0, error)
-        self.assertIn("Related packages left unchanged", out)
-        self.assertEqual(path.read_text(), intended)
+        for failure in (urllib.error.URLError("offline"), IncompleteRead(b'{"private":'), BadStatusLine("oops"),
+                        ConnectionResetError("reset"), TimeoutError("timed out")):
+            with self.subTest(failure=failure), patch.object(release_setup, "request_json", side_effect=failure):
+                replace(root, "README.md", "1 tests", "99 tests")
+                code, out, error = self.cli("--root", str(root), "readme")
+                self.assertEqual(code, 0, error)
+                self.assertIn("Related packages left unchanged", out)
+                self.assertEqual(path.read_text(), intended)
+
+    def test_readme_check_rejects_symlink_before_reading_or_checking_github(self):
+        root, _ = self.package()
+        path = root / "README.md"
+        path.unlink()
+        target = self.scratch / "outside.md"
+        target.write_bytes(b"\xff")
+        path.symlink_to(target)
+        with patch.object(release_setup, "request_json") as api:
+            code, _, error = self.cli("--root", str(root), "readme", "--check")
+            self.assertEqual(code, 1)
+            self.assertIn("README.md must be a regular file inside the package, not a symlink", error)
+            api.assert_not_called()
+        with patch.object(oss_check, "check_docs"):
+            code, out, _ = self.cli("--root", str(root), "oss-check")
+        self.assertEqual(code, 1)
+        self.assertIn("README.md must be a regular file inside the package, not a symlink", out)
+        self.assertEqual(target.read_bytes(), b"\xff")
 
     def test_unavailable_catalogue_does_not_remove_existing_docs_links(self):
         root, _ = self.package()

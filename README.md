@@ -93,9 +93,10 @@ baseline = "php conformance/bench/run.php"
 ```
 
 `scripts/kit readme` links the public Rust or Go twin automatically for paired names. Set `[readme] twin`
-for a twin with a different name. Add up to six `[[readme.related]]` entries for other public
-`bowerbird-si` repositories. Each `why` is one line, up to 80 characters, without links or a final
-period. Docs links use the pinned catalogue.
+for a twin with a different name. An explicit twin must be public and in the other language.
+Add up to six `[[readme.related]]` entries for other public `bowerbird-si` repositories. Each `why`
+is one line of up to 80 characters. Use letters, digits, spaces and basic punctuation
+(`.,;:'"()/&+-`), with no leading hyphen, links or final period. Docs links use the pinned catalogue.
 
 Go packages with bundled data under different terms can set `[package] license` to an SPDX expression
 such as `MIT AND ODbL-1.0` (the default is `MIT`). Keep the MIT code licence in `LICENSE`, put each other

@@ -382,7 +382,8 @@ def crate_disclaimer_edits(root: Path, cfg: KitToml) -> list[str]:
 
 
 def stale_sections(root: Path, cfg: KitToml, *, network: bool = False) -> list[str]:
-    text = (root / "README.md").read_text() if (root / "README.md").is_file() else ""
+    path = package_readme(root)
+    text = path.read_text() if path.is_file() else ""
     present = {m["name"]: m["body"] for m in MARKER_RE.finditer(text)}
     want = generate(root, cfg)
     try:
