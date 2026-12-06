@@ -5,9 +5,14 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-06
+
 ### Added
 
-- `kit readme` generates links to a public Rust or Go twin and related packages from `kit.toml`.
+- Related packages: `kit readme` renders a "Related packages" section that links the package's Rust or Go
+  twin (paired by name, or set with `[readme] twin`) and up to six `[[readme.related]]` entries (`package`, a
+  bowerbird-si repository name, and `why`, one plain line of at most 80 characters). Docs links come from the
+  docs site's catalogue. `oss-check` checks the schema and, with the network, that each package is public.
 
 ### Changed
 
