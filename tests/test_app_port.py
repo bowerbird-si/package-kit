@@ -90,6 +90,35 @@ class AppPortTests(PackageTestCase):
         self.assertIn("create-storage-record: false", image)
         self.assertIn("cargo install --locked sample-app", (app / "README.md").read_text())
 
+    def test_verify_emits_binary_and_image_outputs_for_app_ports(self):
+        root = self.generate()
+        put(root, "CHANGELOG.md", f"## [{VERSION}] - 2026-12-04\n\n- Release.\n")
+
+        def verify_crates(_root, directory, _version, names, _excluded, _cfg):
+            for name in names:
+                make_archive(directory, name)
+
+        for image in (True, False):
+            with self.subTest(image=image):
+                if not image:
+                    replace(root, "kit.toml", "image = true", "image = false")
+                commit(root)
+                app = app_release.expected(config.load(root), VERSION)
+                app["archives"] = dict.fromkeys(app["archives"], "a" * 64)
+                if image:
+                    app["image"]["digest"] = "sha256:" + "b" * 64
+                output = self.scratch / f"verify-outputs-{image}"
+                directory = self.scratch / f"verified-{image}"
+                env = dict(GITHUB_ACTIONS="false", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
+                           GITHUB_OUTPUT=str(output))
+                with patch.dict(os.environ, env), patch.object(ci, "main", return_value=0), \
+                     patch.object(workflow, "_rust_verify", side_effect=verify_crates), \
+                     patch.object(app_release, "build", return_value=app):
+                    workflow.verify(root, VERSION, directory)
+                outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual((outputs["binaries"], outputs["image"]), ("true", str(image).lower()))
+                self.assertEqual(json.loads((directory / workflow.MANIFEST).read_text())["app"], app)
+
     def test_release_setup_checks_only_enabled_image_channel(self):
         root = self.generate()
         cfg = config.load(root)

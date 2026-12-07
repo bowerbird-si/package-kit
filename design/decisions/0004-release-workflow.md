@@ -42,8 +42,12 @@ and [required check troubleshooting](https://docs.github.com/en/pull-requests/ho
 - The Tag job uploads its receipt before claiming the annotated release tags. It records
   the upload action's artifact ID and ZIP SHA-256 in each tag message. A matching existing
   tag can be reused. A replacement receipt gets a different ID even if its bytes are identical.
-- The Rust upload job checks out only the pinned kit and checks the existing tag's receipt
-  line against the Tag job's outputs. The receipt binds repository, commit, version, run ID and attempt,
+- The Rust upload job checks out the pinned kit. A normal upload checks the existing tag's
+  receipt line against the Tag job's outputs without checking out the package. A recovery
+  upload also checks out the tagged tree with full history and no persisted credentials.
+  It checks the current dispatch and its kit pin, tag ancestry, and the bound original
+  receipt and verification bundle. It reads package manifests without executing package
+  tools. The receipt binds repository, commit, version, run ID and attempt,
   bundle ID, manifest digest and the publishable crate names read at the checked commit.
   Go records the checked module paths and their digest. Rust jobs fetch raw ZIPs by
   artifact ID, cap verifier ZIP downloads at 60 MiB, and check the digest, allowed files and
@@ -60,8 +64,8 @@ and [required check troubleshooting](https://docs.github.com/en/pull-requests/ho
   between the final reads and the publish PATCH. Setup reports immutable releases where available.
 - Rust bootstrap runs with isolated Python from outside the package, using a fresh checkout
   of the official kit verified against the package pin. It checks the canonical workflow,
-  the annotated tag via the public GitHub API and the successful Verify and Tag jobs
-  from the attempt recorded in the bound receipt. It downloads the receipt by the ID
+  the annotated tag via the public GitHub API and the original Verify and Tag jobs
+  under the same rules as recovery, including step checks if Tag failed. It downloads the receipt by the ID
   in the tag and checks the ZIP against the SHA-256 in that same tag before trusting
   the approved names or opening a mode-0600 token file. It also checks the receipt and
   bundle IDs against the original run's artifact list, even when it uses a local bundle.
@@ -96,18 +100,27 @@ If the original receipt is deleted or expires, prepare a new version. When a cra
 already uploaded, the uploader skips the identical unyanked version after confirming its
 index checksum. Finalize can continue a draft with matching notes and assets. Retries enforce the same main check.
 
-A finalize-only recovery dispatch uses the current `main` and its kit pin. The immutable
-tag must point into that commit's history. Its receipt still binds the repository, version, tagged commit, and original successful
-Verify and Tag attempt. Recovery checks the original run's paginated artifact list for one
+A recovery dispatch uses the current `main` and its kit pin. Every required annotated tag
+must point to the tagged commit in that history and bind the same receipt. The receipt identifies
+the repository, version, tagged commit, and original run attempt. Verify must have completed
+successfully in that attempt. Tag must have completed successfully or failed after reaching the
+claim step. For a failed Tag job, the API must show that **Prepare the tag receipt** and
+**Upload the tag receipt** completed successfully and that **Claim and verify the release tags**
+completed with success or failure. Missing, skipped, or ambiguous steps fail recovery.
+Recovery checks the original run's paginated artifact list for one
 receipt and, for Rust, one verifier bundle with the expected names for that attempt. It
 compares their IDs, run IDs and source SHAs, and checks their ZIP digests. Recovery checks the
-Rust registry checksums or all bound Go tags and exact versions on the proxy. The Go consumer
+Rust registry checksums or all bound Go tags and exact versions on the proxy. If verified
+Rust versions are missing, the protected upload job uses trusted publishing for existing
+crate names and skips versions whose checksums already match. New crate names still need
+bootstrap. Image publication and finalization wait for any scheduled upload to succeed.
+The Go consumer
 then builds against those public versions in a read-only job that checks out the tagged commit
 with credentials disabled and has no OIDC access. Finalize requires that build to succeed.
 
 Finalize uses the tagged commit for the release notes and artifact subjects. It checks for
 drafts with its write token before attesting because a read-only token may not see them.
-Recovery creates no tags and uploads no packages. If a matching release is already published,
+Recovery creates no tags. If a matching release is already published,
 recovery fetches its attestation bundles and uses `gh attestation verify --bundle` without
 passing credentials. GitHub CLI verifies each asset's digest, signature, signing workflow,
 source ref and predicate type. The kit compares the verified SLSA source commit with the tag,
@@ -116,8 +129,7 @@ or compares the verified recovery predicate with the tag and original receipt.
 The finalize job in a recovery run signs the verified subjects with the custom predicate type
 `https://github.com/bowerbird-si/package-kit/attestations/release-recovery/v1`.
 `source.repository` and `source.commit` identify the tagged source and `tag` names its release
-tag. `verification.run_id` and `verification.run_attempt` identify the original successful
-Verify and Tag attempt. `verification.receipt` contains its receipt's `artifact_id` and ZIP
+tag. `verification.run_id` and `verification.run_attempt` identify the original attempt that passed Verify and the Tag checks described above. `verification.receipt` contains its receipt's `artifact_id` and ZIP
 `sha256`. `signer.run_id`, `signer.run_attempt` and `signer.commit` identify the recovery
 dispatch whose workflow signs the attestation. The kit matches the predicate's signer commit
 against the certificate's signer and source digests. The predicate's tagged source commit

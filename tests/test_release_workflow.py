@@ -22,6 +22,14 @@ from test_ci import GeneratedTestCase
 from test_crate_upload import fake_registry, make_archive
 
 
+def failed_tag_steps():
+    return [
+        dict(name="Prepare the tag receipt", status="completed", conclusion="success"),
+        dict(name="Upload the tag receipt", status="completed", conclusion="success"),
+        dict(name="Claim and verify the release tags", status="completed", conclusion="failure"),
+    ]
+
+
 class FakeGitHub:
     repo = "bowerbird-si/laravel-go-demo"
 
@@ -454,7 +462,7 @@ class WorkflowTests(GeneratedTestCase):
                 workflow.bootstrap(root, args)
             jobs[0]["conclusion"] = "success"
             # Every subsequent proof check, including the successful bootstrap, uses a failed tag job.
-            jobs[1]["conclusion"] = "failure"
+            jobs[1].update(conclusion="failure", steps=failed_tag_steps())
             tag_ref["object"]["type"] = "commit"
             with self.assertRaisesRegex(KitError, "not annotated"):
                 workflow.bootstrap(root, args)
@@ -511,8 +519,12 @@ class WorkflowTests(GeneratedTestCase):
                 self.assertEqual(len(puts), 1)
             token.assert_called_once_with(args.token_file)
 
-    def _recovery_fixture(self, language="rust"):
+    def _recovery_fixture(self, language="rust", *, app_port=False):
         root = self.generate(language)
+        if app_port:
+            kit = root / "kit.toml"
+            kit.write_text(kit.read_text().replace('kind = "original"', 'kind = "app-port"')
+                           + '\n[app]\nbin = "laravel-rust-demo"\n')
         cfg = config.load(root)
         repo = f"bowerbird-si/{cfg.name}"
         version, tag, notes = "0.1.0", "v0.1.0", "- Release."
@@ -557,9 +569,22 @@ class WorkflowTests(GeneratedTestCase):
         if language == "rust":
             names, _ = workflow.crates(root, version)
             directory, archive, digest = self._rust_bundle(repo, commit, names[0])
+            app = app_artifacts = None
+            if app_port:
+                app = workflow.app_release.expected(cfg, version)
+                app["archives"] = dict.fromkeys(app["archives"], "a" * 64)
+                app["image"]["digest"] = "sha256:" + "b" * 64
+                manifest = directory / workflow.MANIFEST
+                manifest.write_text(json.dumps(dict(json.loads(manifest.read_text()), app=app)))
+                digest = workflow._sha(manifest)
+                app_artifacts = {
+                    "binaries": {"artifact_id": "9", "zip_digest": "a" * 64},
+                    "image": {"artifact_id": "10", "zip_digest": "b" * 64},
+                }
             checksum = zip_files("7", {path.name: path.read_bytes() for path in directory.iterdir()})
             artifacts.append(artifact_record(7, f"release-2-{digest}", checksum))
-            receipt = workflow._receipt(repo, commit, version, "123", "2", "7", digest, crates=names)
+            receipt = workflow._receipt(repo, commit, version, "123", "2", "7", digest, crates=names,
+                                        app_artifacts=app_artifacts)
             tags = [tag]
         else:
             go_tags = workflow.go_tags(root, version, repo)
@@ -628,11 +653,12 @@ class WorkflowTests(GeneratedTestCase):
         fetch = self.enterContext(patch.object(api, "download_artifact", create=True, side_effect=download))
         return Namespace(root=root, commit=commit, dispatch=dispatch, archive=archive, api=api, receipt=receipt,
                          set_receipt=set_receipt, responses=responses, downloads=downloads, output=output,
-                         fetch=fetch, records=records, assets=assets, artifacts=artifacts, notes=notes, jobs=jobs)
+                         fetch=fetch, records=records, assets=assets, artifacts=artifacts, notes=notes, jobs=jobs,
+                         app=app if app_port else None)
 
     def test_recovers_published_rust_crate_at_ancestor(self):
         fixture = self._recovery_fixture()
-        fixture.jobs[1]["conclusion"] = "failure"
+        fixture.jobs[1].update(conclusion="failure", steps=failed_tag_steps())
         archive = fixture.archive
         with fake_registry([archive], indexed=[archive.name]) as (registry, puts, queries), \
              patch.object(workflow.crate_upload, "Registry", return_value=registry):
@@ -650,7 +676,7 @@ class WorkflowTests(GeneratedTestCase):
 
     def test_failed_tag_recovery_uploads_verified_crate_then_finalizes(self):
         fixture = self._recovery_fixture()
-        fixture.jobs[1]["conclusion"] = "failure"
+        fixture.jobs[1].update(conclusion="failure", steps=failed_tag_steps())
         archive = fixture.archive
         with fake_registry([archive], existing=[archive.name]) as (registry, puts, _), \
              patch.object(workflow.crate_upload, "Registry", return_value=registry):
@@ -696,6 +722,65 @@ class WorkflowTests(GeneratedTestCase):
                 with patch.object(fixture.api, "upload_release_asset", create=True, side_effect=upload):
                     self.assertEqual(workflow.main(fixture.root, args), 0)
                 self.assertFalse(fixture.records[0]["draft"])
+
+    def test_app_recovery_uploads_missing_crate_without_refinalizing_complete_channels(self):
+        fixture = self._recovery_fixture(app_port=True)
+        fixture.jobs[1].update(conclusion="failure", steps=failed_tag_steps())
+        archive = fixture.archive
+        fixture.records.append(dict(id=7, tag_name="v0.1.0", body=fixture.notes, draft=False, prerelease=False))
+        binaries = [self.scratch / name for name in fixture.app["archives"]]
+        for path in binaries:
+            path.write_bytes(b"binary fixture")
+        for path in [archive.path, *binaries]:
+            fixture.assets.append(dict(name=path.name, digest=f"sha256:{workflow._sha(path)}", state="uploaded"))
+        with fake_registry([archive], existing=[archive.name]) as (registry, puts, _), \
+             patch.object(workflow.crate_upload, "Registry", return_value=registry), \
+             patch.object(workflow, "_download_app"), \
+             patch.object(workflow, "_app_assets", return_value=(binaries, self.scratch / "index.json")), \
+             patch.object(workflow.app_release, "image_present", return_value=True), \
+             patch.object(workflow.app_release, "image_bundles", return_value=[]), \
+             patch.object(workflow, "_matching_attestation", return_value=True):
+            workflow.recover(fixture.root, "0.1.0")
+            recovered = fixture.output()
+            self.assertEqual((recovered["upload"], recovered["finalize"], recovered["image"]), ("true", "true", "false"))
+            git(["checkout", "--detach", fixture.commit], fixture.root)
+            args = Namespace(commit=fixture.commit, target="0.1.0", stage="registry-check", recover=True,
+                             digest=recovered["digest"], artifacts=self.scratch / "app-upload",
+                             receipt=self.scratch / "app-receipt" / workflow.RECEIPT)
+            with patch.dict(os.environ, VERIFIED_RUN_ID=recovered["run_id"], TAG_ATTEMPT=recovered["attempt"],
+                            VERIFIED_COMMIT=fixture.commit, VERIFIED_DIGEST=recovered["digest"],
+                            VERIFIED_ARTIFACT=recovered["artifact"], VERIFIED_ZIP_DIGEST=recovered["zip_digest"],
+                            RECEIPT_ARTIFACT=recovered["receipt"], RECEIPT_DIGEST=recovered["receipt_digest"],
+                            CARGO_REGISTRY_TOKEN="test-token"):
+                workflow.upload(args, root=fixture.root)
+                args.stage = "registry"
+                workflow.upload(args, root=fixture.root)
+                self.assertEqual(len(puts), 1)
+                args.stage, args.artifacts = "artifacts", self.scratch / "app-finalize"
+                workflow.package_stage(fixture.root, args)
+                self.assertEqual(fixture.output()["finalize"], "false")
+                self.assertNotIn("predicate", fixture.output())
+
+    def test_recovery_rejects_tag_failure_before_receipt_upload_or_claim(self):
+        fixture = self._recovery_fixture()
+        for index, conclusion in ((0, "failure"), (1, "skipped"), (2, "skipped")):
+            steps = failed_tag_steps()
+            steps[index]["conclusion"] = conclusion
+            fixture.jobs[1].update(conclusion="failure", steps=steps)
+            with self.subTest(step=steps[index]), self.assertRaisesRegex(KitError, steps[index]["name"]):
+                workflow.recover(fixture.root, "0.1.0")
+
+    def test_recovery_rejects_failed_tag_without_required_step_metadata(self):
+        fixture = self._recovery_fixture()
+        tag = fixture.jobs[1]
+        tag["conclusion"] = "failure"
+        with self.assertRaisesRegex(KitError, "requires step metadata"):
+            workflow.recover(fixture.root, "0.1.0")
+        for index, missing in enumerate(failed_tag_steps()):
+            steps = failed_tag_steps()
+            tag["steps"] = steps[:index] + steps[index + 1:]
+            with self.subTest(step=missing["name"]), self.assertRaisesRegex(KitError, missing["name"]):
+                workflow.recover(fixture.root, "0.1.0")
 
     def test_recovery_rejects_unverified_or_incomplete_attempts(self):
         fixture = self._recovery_fixture()
@@ -964,7 +1049,7 @@ class WorkflowTests(GeneratedTestCase):
 
     def test_recovery_checks_all_go_module_versions_and_tags(self):
         fixture = self._recovery_fixture("go")
-        fixture.jobs[1]["conclusion"] = "failure"
+        fixture.jobs[1].update(conclusion="failure", steps=failed_tag_steps())
         calls = []
 
         def proxy(url, *, timeout):
@@ -1443,7 +1528,9 @@ class WorkflowTests(GeneratedTestCase):
             self.assertIn("predicate-type: https://github.com/bowerbird-si/package-kit/"
                           "attestations/release-recovery/v1", original)
             self.assertNotIn("actions/download-artifact@", original)
-            self.assertLess(original.index("Upload the tag receipt"), original.index("Claim and verify the release tags"))
+            tag_job = original.split("\n  tag:\n", 1)[1]
+            positions = [tag_job.index(f'- name: {step["name"]}\n') for step in failed_tag_steps()]
+            self.assertEqual(positions, sorted(positions))
             self.assertEqual("crates-io-auth-action@" in original, language == "rust")
             report = oss_check.Report()
             oss_check.check_workflows(root, cfg, report)

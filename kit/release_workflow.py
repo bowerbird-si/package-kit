@@ -325,7 +325,7 @@ def verify(root, version, directory, crate_name=None):
         digest = _module_digest(tags)
     _output(commit=head, digest=digest, attempt=os.environ.get("GITHUB_RUN_ATTEMPT", ""))
     if app:
-        _output(binaries=str(bool(app["archives"])).lower(), image=str(needs_image).lower())
+        _output(binaries=str(bool(app["archives"])).lower(), image=str(bool(app["image"])).lower())
     print(f"Verified v{version} at {head}.")
     if artifacts:
         print(f"Release artifacts: {directory}")
@@ -936,8 +936,7 @@ def package_stage(root, args):
             artifacts += binaries
             if recovering and not _app_recovery_needed(
                     api, root, tag, _check_recovery_release(api, tag), notes, artifacts, index, app, receipt, binding):
-                _output(finalize=str(needs_upload).lower(), upload=str(needs_upload).lower(),
-                        **({"image": "false"} if needs_upload else {}))
+                _output(finalize="false")
                 print(f"All enabled channels for {tag} are already published and attested.")
                 return
             if binaries:
@@ -1029,6 +1028,26 @@ def _require_verified_attempt(api, run_id, attempt, head, operation="bootstrap")
         ) != (run_id, head, "completed") or matches[0]["conclusion"] not in conclusions:
             required = "successful" if name == "verify" else "completed (success or failure)"
             raise KitError(f"{operation} requires {required} {name} in the tagged release attempt {attempt}")
+
+        if name == "tag" and matches[0]["conclusion"] == "failure":
+            _require_tag_steps(matches[0].get("steps"), operation, attempt)
+
+
+def _require_tag_steps(steps, operation, attempt):
+    # These are the names in both managed release templates.
+    required = {
+        "Prepare the tag receipt": {"success"},
+        "Upload the tag receipt": {"success"},
+        "Claim and verify the release tags": {"success", "failure"},
+    }
+    if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
+        raise KitError(f"{operation} requires step metadata from the failed tag job in attempt {attempt}")
+    for name, conclusions in required.items():
+        matches = [step for step in steps if step.get("name") == name]
+        if (len(matches) != 1 or matches[0].get("status") != "completed"
+                or matches[0].get("conclusion") not in conclusions):
+            raise KitError(f'{operation} requires completed "{name}" with conclusion '
+                           f'{" or ".join(sorted(conclusions))} in failed tag attempt {attempt}')
 
 
 def _download_receipt(api, binding, directory):

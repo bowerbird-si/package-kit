@@ -146,7 +146,8 @@ python3 -I "$KIT_DIR/bin/kit" --root "$PACKAGE_DIR" release bootstrap \
 Bootstrap downloads the exact receipt named by the annotated tag and checks its ZIP
 digest against the tag. It requires a successful Verify job and a completed Tag job in the
 attempt recorded in the receipt. A Tag job that failed after creating the verified tag is
-accepted only if the original receipt and bundle still pass all checks. Bootstrap verifies
+accepted only if the receipt preparation and upload steps succeeded, the tag claim step
+completed with success or failure, and the original receipt and bundle still pass all checks. Bootstrap verifies
 the approved crate names and archive bytes before opening the token file. Pass `--artifacts DIRECTORY` to use a local copy of the crate
 bundle. For a mixed workspace, bootstrap publishes new crates whose dependencies are
 available. The workflow uploads existing crates with their trusted publishers. Alternate
@@ -190,7 +191,9 @@ gh workflow run release.yml --ref main -f version=X.Y.Z -f recover=true
 ```
 
 Recovery requires a successful Verify job and a completed Tag job (success or failure) in the
-same original run attempt. Each tag must bind the original receipt by artifact ID and SHA-256.
+same original run attempt. If Tag failed, the job's step metadata must show successful
+receipt preparation and upload and a completed claim step with success or failure. Each
+tag must bind the original receipt by artifact ID and SHA-256.
 Rust also needs the retained verified crate bundle. Recovery checks published versions against
 their verified checksums and uploads only the missing versions of existing crates through trusted
 publishing. New crate names still need bootstrap from the original run. If that run pinned a kit
