@@ -5,6 +5,12 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Pass `GH_TOKEN: ${{ github.token }}` to the release workflow's `Verify the release` step in both
+  Rust and Go templates (keeping the `verify` job at read-only `contents: read`) so `oss-check`
+  avoids anonymous GitHub API rate limits on hosted runners.
+
 ## [0.3.6] - 2026-12-07
 
 ### Fixed

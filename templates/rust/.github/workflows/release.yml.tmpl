@@ -69,6 +69,8 @@ jobs:
           rustup toolchain install "$rust_version" --profile minimal
       - name: Verify the release
         id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 -I kit/bin/kit --root package release verify --version "$VERSION" --crate "$RELEASE_CRATE" \
             --artifacts "$RUNNER_TEMP/release-artifacts"

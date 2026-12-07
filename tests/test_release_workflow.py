@@ -1534,6 +1534,17 @@ class WorkflowTests(GeneratedTestCase):
             self.assertIn("predicate-type: https://github.com/bowerbird-si/package-kit/"
                           "attestations/release-recovery/v1", original)
             self.assertNotIn("actions/download-artifact@", original)
+            verify_job = original.split("\n  verify:\n", 1)[1].split("\n  tag:\n", 1)[0]
+            self.assertIn("    permissions:\n      contents: read\n", verify_job)
+            self.assertEqual(verify_job.count("GH_TOKEN: ${{ github.token }}"), 1)
+            verify_step = verify_job.split("- name: Verify the release\n", 1)[1].split("\n      - name: ", 1)[0]
+            self.assertIn("          GH_TOKEN: ${{ github.token }}\n", verify_step)
+            for step in original.split("\n      - name: ")[1:]:
+                if "kit/bin/kit" in step:
+                    self.assertTrue(
+                        "GH_TOKEN:" in step or "KIT_GITHUB_READ_TOKEN:" in step,
+                        f"{language} kit step lacks GitHub token:\n{step}",
+                    )
             tag_job = original.split("\n  tag:\n", 1)[1]
             positions = [tag_job.index(f'- name: {step["name"]}\n') for step in failed_tag_steps()]
             self.assertEqual(positions, sorted(positions))
