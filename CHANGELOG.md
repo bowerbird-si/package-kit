@@ -5,6 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Generated README links to docs, parity, Rust lint evidence and Rust bundled-data notices
+  now point to GitHub so they work from packaged crates.
+
 ## [0.3.7] - 2026-12-07
 
 ### Fixed

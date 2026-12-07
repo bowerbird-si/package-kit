@@ -1,3 +1,4 @@
+import re
 import tomllib
 
 from kit import config, docs_validator, oss_check, readme
@@ -8,6 +9,9 @@ from helpers import PackageTestCase, put, replace
 
 RUST_MANIFEST = "crates/laravel-rust-demo/Cargo.toml"
 RUST_LIB = "crates/laravel-rust-demo/src/lib.rs"
+RUST_REPO = "https://github.com/bowerbird-si/laravel-rust-demo"
+RUST_BLOB = f"{RUST_REPO}/blob/main"
+RUST_TREE = f"{RUST_REPO}/tree/main"
 FORBID_UNSAFE = "#![forbid(unsafe_code)]"
 
 
@@ -17,25 +21,25 @@ class UnsafeBadgeTests(PackageTestCase):
 
     def test_scaffold_links_to_the_crate_root(self):
         root, cfg = self.package("rust", "original")
-        self.assertEqual(self.unsafe_links(root, cfg), [RUST_LIB])
-        self.assertIn(f"]({RUST_LIB})", (root / "README.md").read_text())
+        self.assertEqual(self.unsafe_links(root, cfg), [f"{RUST_BLOB}/{RUST_LIB}"])
+        self.assertIn(f"]({RUST_BLOB}/{RUST_LIB})", (root / "README.md").read_text())
 
     def test_workspace_prefers_the_main_source_then_the_first_other_source(self):
         root, cfg = self.package("rust", "original")
         for crate in ("aaa-helper", "bbb-helper"):
             put(root, f"crates/{crate}/Cargo.toml", f'[package]\nname = "{crate}"\n')
             put(root, f"crates/{crate}/src/lib.rs", "#![ forbid ( unsafe_code ) ]\n")
-        self.assertEqual(self.unsafe_links(root, cfg), [RUST_LIB])
+        self.assertEqual(self.unsafe_links(root, cfg), [f"{RUST_BLOB}/{RUST_LIB}"])
         # The main crate still inherits the workspace lint, but source evidence comes first.
         replace(root, RUST_LIB, FORBID_UNSAFE, f"// {FORBID_UNSAFE}")
-        self.assertEqual(self.unsafe_links(root, cfg), ["crates/aaa-helper/src/lib.rs"])
+        self.assertEqual(self.unsafe_links(root, cfg), [f"{RUST_BLOB}/crates/aaa-helper/src/lib.rs"])
         replace(root, "crates/aaa-helper/Cargo.toml", "[package]", "[package]\npublish = false")
-        self.assertEqual(self.unsafe_links(root, cfg), ["crates/bbb-helper/src/lib.rs"])
+        self.assertEqual(self.unsafe_links(root, cfg), [f"{RUST_BLOB}/crates/bbb-helper/src/lib.rs"])
 
     def test_workspace_lint_links_to_the_root_manifest(self):
         root, cfg = self.package("rust", "original")
         replace(root, RUST_LIB, FORBID_UNSAFE, "")
-        self.assertEqual(self.unsafe_links(root, cfg), ["Cargo.toml"])
+        self.assertEqual(self.unsafe_links(root, cfg), [f"{RUST_BLOB}/Cargo.toml"])
 
     def test_crate_lint_links_to_the_crate_manifest(self):
         root, cfg = self.package("rust", "original")
@@ -43,7 +47,7 @@ class UnsafeBadgeTests(PackageTestCase):
         replace(root, "Cargo.toml", 'unsafe_code = "forbid"', "")
         replace(root, RUST_MANIFEST, "[lints]\nworkspace = true",
                 '[lints.rust]\nunsafe_code = { level = "forbid", priority = 1 }')
-        self.assertEqual(self.unsafe_links(root, cfg), [RUST_MANIFEST])
+        self.assertEqual(self.unsafe_links(root, cfg), [f"{RUST_BLOB}/{RUST_MANIFEST}"])
 
     def test_security_sensitive_package_omits_the_badge(self):
         root, _ = self.package("rust", "original")
@@ -61,7 +65,7 @@ class UnsafeBadgeTests(PackageTestCase):
         (root / RUST_LIB).rename(root / main)
         self.assertEqual(self.unsafe_links(root, cfg), [])
         cfg.app = config.App(bin=cfg.name)
-        self.assertEqual(self.unsafe_links(root, cfg), [main])
+        self.assertEqual(self.unsafe_links(root, cfg), [f"{RUST_BLOB}/{main}"])
 
     def test_a_workspace_with_an_unprotected_target_omits_the_badge(self):
         root, cfg = self.package("rust", "original")
@@ -73,10 +77,38 @@ class UnsafeBadgeTests(PackageTestCase):
         root, cfg = self.package("rust", "original")
         (root / RUST_LIB).rename(root / "crates/laravel-rust-demo/src/lib (custom).rs")
         replace(root, RUST_MANIFEST, "[dependencies]", '[lib]\npath = "src/lib (custom).rs"\n\n[dependencies]')
-        self.assertEqual(self.unsafe_links(root, cfg), ["crates/laravel-rust-demo/src/lib%20%28custom%29.rs"])
+        self.assertEqual(self.unsafe_links(root, cfg),
+                         [f"{RUST_BLOB}/crates/laravel-rust-demo/src/lib%20%28custom%29.rs"])
 
 
 class ReadmeTests(PackageTestCase):
+    def test_docs_badge_for_unlisted_and_listed_packages(self):
+        for language in ("rust", "go"):
+            with self.subTest(language=language):
+                root, cfg = self.package(language, "original")
+                row = readme.badge_list(root, cfg)
+                self.assertEqual([link for kind, _, _, link in row if kind == "docs"],
+                                 [f"https://github.com/bowerbird-si/{cfg.name}/blob/main/docs/index.md"])
+                self.assertIn(("Licence: MIT", "LICENSE"),
+                              [(alt, link) for kind, alt, _, link in row if kind == "licence"])
+                replace(root, "kit.toml", "listed = false", "listed = true")
+                row = readme.badge_list(root, cfg)
+                self.assertEqual([link for kind, _, _, link in row if kind == "docs"],
+                                 [f"https://oss.bowerbird.si/{cfg.slug}/"])
+
+    def test_workspace_port_readme_has_no_relative_repository_links(self):
+        root, cfg = self.package()
+        replace(root, "Cargo.toml", 'license = "MIT"', 'license = "MIT AND ODbL-1.0"')
+        replace(root, RUST_LIB, FORBID_UNSAFE, "")
+        readme.write(root, cfg)
+        text = (root / "README.md").read_text()
+        self.assertIn(f"[`parity.toml`]({RUST_BLOB}/parity.toml)", text)
+        for marker in readme.MARKER_RE.finditer(text):
+            with self.subTest(block=marker["name"]):
+                links = re.findall(r"\]\(([^)]+)\)", marker["body"])
+                self.assertFalse([link for link in links if link.startswith(
+                    ("docs/", "parity.toml", "Cargo.toml", "crates/"))])
+
     def test_mixed_licence_member_removes_the_mit_badge(self):
         root, cfg = self.package("rust", "original")
         self.assertIn("Licence: MIT", readme.badges(root, cfg))
@@ -131,7 +163,8 @@ class ReadmeTests(PackageTestCase):
         self.assertIn(f"[![Licence: {expression}]", text)
         self.assertIn("licence-MIT%20AND%20ODbL--1.0-blue?style=flat)](#status-and-licence)", text)
         self.assertIn(f"Licence: `{expression}`.", text)
-        self.assertIn("[NOTICE](crates/laravel-rust-demo/NOTICE)", text)
+        self.assertIn(f"[NOTICE]({RUST_BLOB}/crates/laravel-rust-demo/NOTICE)", text)
+        self.assertIn(f"[LICENSES/]({RUST_TREE}/crates/laravel-rust-demo/LICENSES/)", text)
         self.assertIn("Maintenance status: active.", text)
         self.assertNotIn("MIT licensed, see [LICENSE]", text)
         self.assertNotIn("[![Licence: MIT]", text)
@@ -158,7 +191,8 @@ class ReadmeTests(PackageTestCase):
         text = (root / "README.md").read_text()
         self.assertIn("Licence: `MIT AND ODbL-1.0 AND CC0-1.0`.", text)
         self.assertIn("- `laravel-rust-demo`: `MIT`.", text)
-        self.assertIn("- `more`: `MIT AND CC0-1.0`. See [NOTICE](crates/more/NOTICE)", text)
+        self.assertIn(f"- `more`: `MIT AND CC0-1.0`. See [NOTICE]({RUST_BLOB}/crates/more/NOTICE)", text)
+        self.assertIn(f"[LICENSES/]({RUST_TREE}/crates/more/LICENSES/)", text)
         self.assertNotIn("`internal`", text)
 
     def test_disclaimer_edits_point_to_the_inherited_description(self):

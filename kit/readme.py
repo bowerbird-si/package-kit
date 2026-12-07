@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from . import licences, parity, related
 from .config import KitToml
-from .util import KitError, git
+from .util import KitError, git, github_main_url
 
 MARKER_RE = re.compile(r"<!-- kit:(?P<name>[a-z-]+) -->\n(?P<body>.*?)<!-- /kit:(?P=name) -->", re.S)
 RELATED_START = "<!-- kit:related -->"
@@ -178,7 +178,7 @@ def badge_list(root: Path, cfg: KitToml) -> list[tuple[str, str, str, str]]:
     colour = STATUS_COLOURS[cfg.status] if cfg.maintenance == "active" else (
         "blue" if cfg.maintenance == "maintenance" else "lightgrey")
     row.append(("status", f"status: {status}", static_badge("status", status, colour), "#status-and-licence"))
-    guide = f"https://oss.bowerbird.si/{cfg.slug}/" if listed(root) else "docs/index.md"
+    guide = f"https://oss.bowerbird.si/{cfg.slug}/" if listed(root) else github_main_url(repo, "docs/index.md")
     if cfg.language == "rust":
         info = _rust_info(root, cfg)
         crate = cfg.app.bin if cfg.app else info["main"]
@@ -225,7 +225,7 @@ def badge_list(root: Path, cfg: KitToml) -> list[tuple[str, str, str, str]]:
     elif (cfg.language == "rust" and not cfg.security_sensitive
           and (evidence := _unsafe_evidence(root, cfg, info["main"]))):
         row.append(("safety", "unsafe forbidden", static_badge("unsafe", "forbidden", "brightgreen", "rust"),
-                    quote(evidence, safe="/")))
+                    github_main_url(repo, evidence)))
     if len(row) > BADGE_LIMIT and (cfg.language == "go" or licence == "MIT"):
         row = [b for b in row if b[0] != "licence"]  # Licence details are still in the README's last section.
     return row[:BADGE_LIMIT]
@@ -435,6 +435,7 @@ def with_related_markers(text: str) -> str:
 
 
 def generate(root: Path, cfg: KitToml) -> dict[str, str]:
+    repo = f"bowerbird-si/{cfg.name}"
     out = {"badges": badges(root, cfg), "counts": counts(root, cfg), "compatibility": compatibility(root, cfg)}
     licence, crates = (cfg.license, []) if cfg.language == "go" else _rust_licence(root, cfg)
     if licence == "MIT":
@@ -443,9 +444,13 @@ def generate(root: Path, cfg: KitToml) -> dict[str, str]:
         out["licence"] = f"Licence: `{licence}`. The [MIT licence](LICENSE) covers the code."
 
         def notices(path: Path) -> str:
-            notice = quote((path / "NOTICE").as_posix())
-            texts = quote((path / "LICENSES").as_posix())
-            return f"[NOTICE]({notice}) and [LICENSES/]({texts}/)"
+            notice = (path / "NOTICE").as_posix()
+            texts = (path / "LICENSES").as_posix() + "/"
+            if cfg.language == "rust":
+                # Every crate gets the same README, even when it ships only its own notices.
+                notice = github_main_url(repo, notice)
+                texts = github_main_url(repo, texts, directory=True)
+            return f"[NOTICE]({notice}) and [LICENSES/]({texts})"
 
         if len(crates) <= 1:
             out["licence"] += f" See {notices(crates[0][1] if crates else Path('.'))} for bundled data."
@@ -456,7 +461,7 @@ def generate(root: Path, cfg: KitToml) -> dict[str, str]:
                 for name, path, ids in crates
             )
     if cfg.is_port and (root / "parity.toml").is_file():
-        out["parity"] = parity.table(parity.load(root))
+        out["parity"] = parity.table(parity.load(root), repo)
     if cfg.app:
         out["install"] = install(root, cfg)
     return out

@@ -7,11 +7,17 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 KIT_REPO = "bowerbird-si/package-kit"
 KIT_URL = f"https://github.com/{KIT_REPO}"
 SHA_LEN = 40
+
+
+def github_main_url(repo: str, path: str, *, directory: bool = False) -> str:
+    view = "tree" if directory else "blob"
+    return f"https://github.com/{repo}/{view}/main/{quote(path, safe='/')}"
 
 
 class KitError(Exception):
