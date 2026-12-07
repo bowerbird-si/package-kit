@@ -164,6 +164,8 @@ class AppPortTests(PackageTestCase):
         push_job = release.split("  push-image:", 1)[1].split("  finalize:", 1)[0]
         self.assertIn("needs.recover.result == 'success'", push_job)
         self.assertIn("needs.recover.outputs.finalize == 'true'", push_job)
+        self.assertIn("needs.recover.outputs.upload == 'true' && needs.upload.result == 'success'", push_job)
+        self.assertIn("needs.recover.outputs.upload == 'false' && needs.upload.result == 'skipped'", push_job)
         self.assertIn("contents: read", push_job)
         self.assertIn("persist-credentials: false", recovery_job)
         self.assertNotIn("packages: write", recovery_job)
@@ -191,7 +193,7 @@ class AppPortTests(PackageTestCase):
                     "_release_run": (HEAD, "1"), "_validate_rust_receipt": [NAME],
                     "_rust_artifacts": [crate], "_app_assets": ([binary], Path("index.json")),
                     "_release_assets": {crate.name, binary.name},
-                    "_matching_attestation": True,
+                    "_matching_attestation": True, "_registry_ready": ([], set()),
                 }.items():
                     stack.enter_context(patch.object(workflow, name, return_value=result))
                 for name in ("_require_current_main", "_require_ancestor", "_require_verified_attempt",

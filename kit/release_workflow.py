@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
 import zipfile
 from pathlib import Path
@@ -324,7 +325,7 @@ def verify(root, version, directory, crate_name=None):
         digest = _module_digest(tags)
     _output(commit=head, digest=digest, attempt=os.environ.get("GITHUB_RUN_ATTEMPT", ""))
     if app:
-        _output(binaries=str(bool(app["archives"])).lower(), image=str(bool(app["image"])).lower())
+        _output(binaries=str(bool(app["archives"])).lower(), image=str(needs_image).lower())
     print(f"Verified v{version} at {head}.")
     if artifacts:
         print(f"Release artifacts: {directory}")
@@ -704,9 +705,14 @@ def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=
     print(f"GitHub release: https://github.com/{api.repo}/releases/tag/{tag}")
 
 
-def _require_tag(api, tag, head=None):
+def _require_tag(api, tag, head=None, *, delays=()):
     annotated = _tag_object(api, tag, head)
-    if not annotated:
+    for delay in delays:
+        if annotated is not None:
+            break
+        time.sleep(delay)
+        annotated = _tag_object(api, tag, head)
+    if annotated is None:
         raise KitError(f"missing verified annotated tag {tag}")
     return annotated
 
@@ -732,32 +738,50 @@ def _registry_ready(registry, archives, crate_name=None):
     return ready, blocked
 
 
-def upload(args):
-    repo = os.environ.get("GITHUB_REPOSITORY", "").lower()
-    _dispatch(repo, args.commit)
-    if not re.fullmatch(r"bowerbird-si/[a-z0-9_-]+", repo) or kit_commit(env=_child_env()) != os.environ.get("KIT_SHA"):
-        raise KitError("the uploader requires the pinned kit and the package repository")
+def upload(args, *, root=None):
+    recovering = getattr(args, "recover", False)
+    if recovering:
+        cfg, dispatch, repo = _recovery_dispatch(root, commit=args.commit)
+        if cfg.language != "rust":
+            raise KitError("only Rust packages use registry upload")
+        if (os.environ.get("VERIFIED_COMMIT"), os.environ.get("VERIFIED_DIGEST")) != (args.commit, args.digest):
+            raise KitError("registry upload inputs differ from the recovered commit or digest")
+        _require_ancestor(root, args.commit, dispatch)
+    else:
+        repo = os.environ.get("GITHUB_REPOSITORY", "").lower()
+        dispatch = args.commit
+        _dispatch(repo, dispatch)
+        if not re.fullmatch(r"bowerbird-si/[a-z0-9_-]+", repo) or kit_commit(env=_child_env()) != os.environ.get("KIT_SHA"):
+            raise KitError("the uploader requires the pinned kit and the package repository")
     api = release_setup.GitHub(repo, None, public=True)
     crate_name = getattr(args, "crate_name", None) or None
     tag = release_target.tag(args.target, crate_name)
-    _require_current_main(api, args.commit)
+    _require_current_main(api, dispatch)
     binding = _receipt_binding()
     _tag_receipt(tag, _require_tag(api, tag, args.commit), binding)
-    run_id = os.environ["GITHUB_RUN_ID"]
     attempt = os.environ.get("TAG_ATTEMPT", "")
     artifact = os.environ.get("VERIFIED_ARTIFACT", "")
+    zip_digest = os.environ.get("VERIFIED_ZIP_DIGEST", "")
     if not ID.fullmatch(attempt) or not args.receipt:
         raise KitError("registry upload requires a tag receipt from the verified run")
-    if args.stage == "registry-check":
+    if recovering:
         download = release_setup.GitHub(repo, None)
-        _artifact_files(download, *binding, {RECEIPT: MAX_RELEASE_JSON}, args.receipt.parent, 2 * MAX_RELEASE_JSON)
-    receipt = json.loads(_read_release_json(args.receipt, "tag receipt"))
+        receipt, original = _recovery_proof(download, tag, args.commit, args.target, binding, from_outputs=True)
+        run_id = receipt["run_id"]
+        _require_bundle_origin(original, receipt, zip_digest)
+    else:
+        run_id = os.environ["GITHUB_RUN_ID"]
+        if args.stage == "registry-check":
+            download = release_setup.GitHub(repo, None)
+            _artifact_files(download, *binding, {RECEIPT: MAX_RELEASE_JSON}, args.receipt.parent, 2 * MAX_RELEASE_JSON)
+        receipt = json.loads(_read_release_json(args.receipt, "tag receipt"))
     names = _validate_rust_receipt(receipt, repo, args.commit, args.target, run_id, attempt, artifact, args.digest)
     if args.stage == "registry-check":
-        _download_verified_bundle(download, artifact, os.environ.get("VERIFIED_ZIP_DIGEST", ""),
-                                  args.artifacts, names, args.target)
+        _download_verified_bundle(download, artifact, zip_digest, args.artifacts, names, args.target)
     if crate_name and names != [crate_name]:
         raise KitError("tag receipt names a different crate than --crate")
+    if recovering and names != crates(root, args.target, crate_name)[0]:
+        raise KitError("tag receipt differs from the checked-out Cargo manifests")
     archives = _workflow_bundle(args, repo, attempt, approved=names)
     registry = crate_upload.Registry()
     ready, blocked = _registry_ready(registry, archives, crate_name)
@@ -768,7 +792,7 @@ def upload(args):
     if ready and not token:
         raise KitError("the crates.io OIDC action did not provide a token")
     for archive in ready:
-        _require_current_main(api, args.commit)
+        _require_current_main(api, dispatch)
         _tag_receipt(tag, _require_tag(api, tag, args.commit), binding)
         registry.publish(archive, token)
     if blocked:
@@ -787,10 +811,8 @@ def package_stage(root, args):
         _require_current_main(api, dispatch)
         _require_ancestor(root, head, dispatch)
         binding = _receipt_binding()
-        receipt = _recovery_receipt(api, tag, head, args.target, binding)
-        if (receipt["run_id"], receipt["run_attempt"]) != (
-                os.environ.get("VERIFIED_RUN_ID"), os.environ.get("TAG_ATTEMPT")):
-            raise KitError("tag receipt differs from the recovered run and attempt")
+        _tag_receipt(tag, _require_tag(api, tag, head), binding)
+        receipt, original = _recovery_proof(api, tag, head, args.target, binding, from_outputs=True)
     else:
         cfg, head, repo = _candidate(root, args.commit, publish=True)
         api = release_setup.GitHub(repo, root, public=args.stage in {"archive", "consumer"}, child_env=_child_env())
@@ -821,11 +843,14 @@ def package_stage(root, args):
         for candidate in missing:
             _require_current_main(api, head)
             _tag(api, candidate, head, binding)
-            _tag_receipt(candidate, _require_tag(api, candidate, head), binding)
+            # A newly created ref may not be visible on the first read.
+            _tag_receipt(candidate, _require_tag(api, candidate, head, delays=(1, 2, 4, 8, 15)), binding)
         _output(attempt=attempt)
         return
     if cfg.language == "rust":
         names, _ = crates(root, args.target, crate_name)
+        if recovering:
+            _require_bundle_origin(original, receipt, os.environ.get("VERIFIED_ZIP_DIGEST", ""))
         if recovering and names != _validate_rust_receipt(
                 receipt, repo, head, args.target, receipt["run_id"], attempt, os.environ["VERIFIED_ARTIFACT"], args.digest):
             raise KitError("tag receipt differs from the checked-out Cargo manifests")
@@ -903,14 +928,16 @@ def package_stage(root, args):
             _output(digest=_sha(artifacts[0]))
         else:
             artifacts = _rust_artifacts(args.artifacts, names, args.target)
-        if app:
+        if cfg.language == "rust" and (recovering or app):
             _require_published_crates(archives, recover=recovering)
+        if app:
             _download_app(api, receipt, app, args.artifacts, channels=None if recovering else {"binaries"})
             binaries, index = _app_assets(app, args.artifacts, extract=recovering, check_image=recovering)
             artifacts += binaries
             if recovering and not _app_recovery_needed(
                     api, root, tag, _check_recovery_release(api, tag), notes, artifacts, index, app, receipt, binding):
-                _output(finalize="false")
+                _output(finalize=str(needs_upload).lower(), upload=str(needs_upload).lower(),
+                        **({"image": "false"} if needs_upload else {}))
                 print(f"All enabled channels for {tag} are already published and attested.")
                 return
             if binaries:
@@ -920,6 +947,7 @@ def package_stage(root, args):
         if recovering:
             if not app and (record := _check_recovery_release(api, tag)):
                 _check_published_release(api, tag, record, notes, artifacts, receipt, binding)
+                _output(finalize="false")
                 return
             predicate = args.artifacts.with_name(args.artifacts.name + ".predicate.json")
             _write_recovery_predicate(predicate, tag, receipt, binding, dispatch)
@@ -993,10 +1021,14 @@ def _require_verified_attempt(api, run_id, attempt, head, operation="bootstrap")
     jobs = list(api.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs"))
     for name in ("verify", "tag"):
         matches = [job for job in jobs if job["name"] == name]
+        # A failed tag job may have created valid tags before its readback failed.
+        # Recovery and bootstrap both independently verify the receipt and artifacts.
+        conclusions = {"success"} if name == "verify" else {"success", "failure"}
         if len(matches) != 1 or (
-                str(matches[0]["run_id"]), matches[0]["head_sha"], matches[0]["status"], matches[0]["conclusion"]
-        ) != (run_id, head, "completed", "success"):
-            raise KitError(f"{operation} requires successful {name} in the tagged release attempt {attempt}")
+                str(matches[0]["run_id"]), matches[0]["head_sha"], matches[0]["status"]
+        ) != (run_id, head, "completed") or matches[0]["conclusion"] not in conclusions:
+            required = "successful" if name == "verify" else "completed (success or failure)"
+            raise KitError(f"{operation} requires {required} {name} in the tagged release attempt {attempt}")
 
 
 def _download_receipt(api, binding, directory):
@@ -1108,6 +1140,24 @@ def _recovery_receipt(api, tag, commit, version, binding):
     return receipt
 
 
+def _recovery_proof(api, tag, head, version, binding, *, from_outputs=False):
+    receipt = _recovery_receipt(api, tag, head, version, binding)
+    run_id, attempt = receipt["run_id"], receipt["run_attempt"]
+    if from_outputs and (run_id, attempt) != (os.environ.get("VERIFIED_RUN_ID"), os.environ.get("TAG_ATTEMPT")):
+        raise KitError("tag receipt differs from the recovered run and attempt")
+    run_head, latest_attempt = _release_run(api, api.repo, run_id, "recovery")
+    if run_head != head or int(attempt) > int(latest_attempt):
+        raise KitError("tag receipt differs from the original release run commit or attempt")
+    _require_verified_attempt(api, run_id, attempt, head, "recovery")
+    return receipt, _original_artifacts(api, run_id, attempt, head, binding)
+
+
+def _require_bundle_origin(original, receipt, zip_digest):
+    _run_artifact_digest(original, f"release-{receipt['run_attempt']}-{receipt['digest']}",
+                         receipt["artifact_id"], receipt["run_id"], receipt["commit"], expected=zip_digest)
+
+
+
 def _go_receipt_tags(receipt, repo, version):
     major, _, _ = release._version(version)
     base = f"github.com/{repo}"
@@ -1141,7 +1191,7 @@ def _require_published_crates(archives, *, recover=False):
     if missing := [archive.name for archive in archives if not registry.published(archive)]:
         message = "crates.io is missing verified releases: " + ", ".join(missing)
         if recover:
-            message += ". Recovery only finishes fully published releases. Use a normal release or bootstrap."
+            message += ". Complete registry upload or bootstrap before finalizing recovery."
         raise KitError(message)
 
 
@@ -1168,7 +1218,6 @@ def _check_published_release(api, tag, record, notes, artifacts, receipt, bindin
     _release_assets(api, tag, record, notes, artifacts)
     _require_attestations(api, api.root, tag, artifacts, receipt, binding)
     print(f"GitHub release {tag} is already published. Nothing to do.")
-    _output(finalize="false")
 
 
 def recover(root, version, crate_name=None):
@@ -1183,13 +1232,9 @@ def recover(root, version, crate_name=None):
     changelog = release_target.historical_changelog(root, head, crate_name, env=_child_env())
 
     api = release_setup.GitHub(repo, root)
-    receipt = _recovery_receipt(api, tag, head, version, binding)
+    receipt, original = _recovery_proof(api, tag, head, version, binding)
     run_id, attempt, artifact, digest = (receipt[key] for key in ("run_id", "run_attempt", "artifact_id", "digest"))
-    run_head, latest_attempt = _release_run(api, repo, run_id, "recovery")
-    if run_head != head or int(attempt) > int(latest_attempt):
-        raise KitError("tag receipt differs from the original release run commit or attempt")
-    _require_verified_attempt(api, run_id, attempt, head, "recovery")
-    original = _original_artifacts(api, run_id, attempt, head, binding)
+    needs_upload = needs_image = False
 
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp) / "release-artifacts"
@@ -1205,7 +1250,8 @@ def recover(root, version, crate_name=None):
             zip_digest = _run_artifact_digest(original, f"release-{attempt}-{digest}", artifact, run_id, head)
             _download_verified_bundle(api, artifact, zip_digest, directory, names, version)
             archives = _bundle(directory, repo, head, version, digest, run_id, attempt, approved=names)
-            _require_published_crates(archives, recover=True)
+            ready, _ = _registry_ready(crate_upload.Registry(), archives, crate_name)
+            needs_upload = bool(ready)
             assets = _rust_artifacts(directory, names, version)
             manifest = json.loads(_read_release_json(directory / MANIFEST, "verified manifest"))
             if "app" in manifest:
@@ -1233,9 +1279,10 @@ def recover(root, version, crate_name=None):
 
         if app:
             notes = _changelog_notes(git(["show", f"{head}:{changelog}"], root, env=_child_env()), version)
-            if not _app_recovery_needed(
-                    api, root, tag, record, notes, assets, index, app, receipt, binding):
-                _output(finalize="false")
+            app_pending = _app_recovery_needed(api, root, tag, record, notes, assets, index, app, receipt, binding)
+            needs_image = app_pending and bool(app["image"])
+            if not app_pending and not needs_upload:
+                _output(finalize="false", upload="false")
                 print(f"All enabled channels for {tag} are already published and attested.")
                 return
         elif record := _check_recovery_release(api, tag):
@@ -1245,11 +1292,14 @@ def recover(root, version, crate_name=None):
                 _release_assets(api, tag, record, notes, assets)
             else:
                 _check_published_release(api, tag, record, notes, assets, receipt, binding)
-                return
+                if not needs_upload:
+                    _output(finalize="false", upload="false")
+                    return
 
     _output(finalize="true", commit=head, run_id=run_id, attempt=attempt, digest=digest,
             artifact=artifact or "", zip_digest=zip_digest, receipt=binding[0], receipt_digest=binding[1],
-            **({"image": str(bool(app["image"])).lower()} if app else {}))
+            **({"upload": str(needs_upload).lower()} if cfg.language == "rust" else {}),
+            **({"image": str(needs_image).lower()} if app else {}))
 
 
 def _bootstrap_context(root):
@@ -1348,7 +1398,7 @@ def main(root, args):
         crate_name = getattr(args, "crate_name", None) or None
         if getattr(args, "recover", False) and (
                 args.setup or args.release_action != "publish"
-                or args.stage not in {"artifacts", "consumer", "archive", "image", "image-attest", "release"}):
+                or args.stage not in {"registry-check", "registry", "artifacts", "consumer", "archive", "image", "image-attest", "release"}):
             raise KitError("--recover is only for consumer and publishing stages of release publish")
         if args.setup:
             if args.release_action or args.target or crate_name:
@@ -1382,7 +1432,7 @@ def main(root, args):
         elif args.stage in {"registry-check", "registry"}:
             if not args.artifacts or not args.digest:
                 raise KitError("registry upload requires the verified artifact bundle and digest")
-            upload(args)
+            upload(args, root=root)
         else:
             cfg = config.load(root)
             if args.stage == "prepare-tag" and not (args.receipt and args.digest):

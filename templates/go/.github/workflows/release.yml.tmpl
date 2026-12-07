@@ -9,7 +9,7 @@ on:
         required: true
         type: string
       recover:
-        description: Finish an existing tagged release whose packages are already published.
+        description: Finish a release from existing verified tags.
         type: boolean
         default: false
 
@@ -195,7 +195,7 @@ jobs:
         with:
           go-version-file: package/go.mod
           cache: false
-      - name: Check the release receipt and published packages
+      - name: Check the release receipt and registry state
         id: recover
         env:
           GH_TOKEN: ${{ github.token }}

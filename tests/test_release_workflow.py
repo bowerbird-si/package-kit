@@ -13,7 +13,7 @@ import urllib.error
 import zipfile
 from argparse import Namespace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from kit import ci, cli, config, go_proxy, new, oss_check, release_setup, util, release_workflow as workflow
@@ -449,11 +449,12 @@ class WorkflowTests(GeneratedTestCase):
             with self.assertRaisesRegex(KitError, "needs exactly one valid Kit-Release-Receipt"):
                 workflow.bootstrap(root, args)
             message = set_receipt(receipt)
-            for job in jobs:
-                job["conclusion"] = "failure"
-                with self.assertRaisesRegex(KitError, f"successful {job['name']} in the tagged release attempt 2"):
-                    workflow.bootstrap(root, args)
-                job["conclusion"] = "success"
+            jobs[0]["conclusion"] = "failure"
+            with self.assertRaisesRegex(KitError, "successful verify in the tagged release attempt 2"):
+                workflow.bootstrap(root, args)
+            jobs[0]["conclusion"] = "success"
+            # Every subsequent proof check, including the successful bootstrap, uses a failed tag job.
+            jobs[1]["conclusion"] = "failure"
             tag_ref["object"]["type"] = "commit"
             with self.assertRaisesRegex(KitError, "not annotated"):
                 workflow.bootstrap(root, args)
@@ -627,10 +628,11 @@ class WorkflowTests(GeneratedTestCase):
         fetch = self.enterContext(patch.object(api, "download_artifact", create=True, side_effect=download))
         return Namespace(root=root, commit=commit, dispatch=dispatch, archive=archive, api=api, receipt=receipt,
                          set_receipt=set_receipt, responses=responses, downloads=downloads, output=output,
-                         fetch=fetch, records=records, assets=assets, artifacts=artifacts, notes=notes)
+                         fetch=fetch, records=records, assets=assets, artifacts=artifacts, notes=notes, jobs=jobs)
 
     def test_recovers_published_rust_crate_at_ancestor(self):
         fixture = self._recovery_fixture()
+        fixture.jobs[1]["conclusion"] = "failure"
         archive = fixture.archive
         with fake_registry([archive], indexed=[archive.name]) as (registry, puts, queries), \
              patch.object(workflow.crate_upload, "Registry", return_value=registry):
@@ -640,11 +642,77 @@ class WorkflowTests(GeneratedTestCase):
         self.assertEqual(queries, [archive.name])
         self.assertEqual([call.args[0] for call in fixture.fetch.call_args_list], ["8", "7"])
         self.assertEqual(fixture.output(), {
-            "finalize": "true", "commit": fixture.commit, "run_id": "123", "attempt": "2",
+            "finalize": "true", "upload": "false", "commit": fixture.commit, "run_id": "123", "attempt": "2",
             "digest": fixture.receipt["digest"], "artifact": "7", "receipt": "8",
             "zip_digest": hashlib.sha256(fixture.downloads["7"]).hexdigest(),
             "receipt_digest": hashlib.sha256(fixture.downloads["8"]).hexdigest(),
         })
+
+    def test_failed_tag_recovery_uploads_verified_crate_then_finalizes(self):
+        fixture = self._recovery_fixture()
+        fixture.jobs[1]["conclusion"] = "failure"
+        archive = fixture.archive
+        with fake_registry([archive], existing=[archive.name]) as (registry, puts, _), \
+             patch.object(workflow.crate_upload, "Registry", return_value=registry):
+            workflow.recover(fixture.root, "0.1.0")
+            recovered = fixture.output()
+            self.assertEqual((recovered["upload"], recovered["finalize"]), ("true", "true"))
+            git(["checkout", "--detach", fixture.commit], fixture.root)
+            args = cli.build_parser().parse_args([
+                "release", "publish", "--recover", "--version", "0.1.0", "--stage", "registry-check",
+                "--commit", fixture.commit, "--digest", recovered["digest"],
+                "--artifacts", str(self.scratch / "recovery-upload"),
+                "--receipt", str(self.scratch / "recovery-receipt" / workflow.RECEIPT),
+            ])
+            env = dict(VERIFIED_RUN_ID=recovered["run_id"], TAG_ATTEMPT=recovered["attempt"],
+                       VERIFIED_COMMIT=fixture.commit, VERIFIED_DIGEST=recovered["digest"],
+                       VERIFIED_ARTIFACT=recovered["artifact"], VERIFIED_ZIP_DIGEST=recovered["zip_digest"],
+                       RECEIPT_ARTIFACT=recovered["receipt"], RECEIPT_DIGEST=recovered["receipt_digest"])
+            with patch.dict(os.environ, env):
+                self.assertEqual(workflow.main(fixture.root, args), 0)
+                self.assertEqual(fixture.output()["upload"], "true")
+                args.stage = "registry"
+                for key, value in {
+                    "VERIFIED_RUN_ID": "999", "TAG_ATTEMPT": "3", "VERIFIED_COMMIT": fixture.dispatch,
+                    "VERIFIED_DIGEST": "a" * 64, "VERIFIED_ARTIFACT": "8", "VERIFIED_ZIP_DIGEST": "a" * 64,
+                    "RECEIPT_ARTIFACT": "7", "RECEIPT_DIGEST": "a" * 64,
+                    "GITHUB_WORKFLOW_REF": "unexpected workflow", "KIT_SHA": "a" * 40,
+                }.items():
+                    with self.subTest(key=key), patch.dict(os.environ, {key: value}), self.assertRaises(KitError):
+                        workflow.main(fixture.root, args)
+                    self.assertEqual(puts, [])
+                with patch.dict(os.environ, CARGO_REGISTRY_TOKEN="test-token"):
+                    self.assertEqual(workflow.main(fixture.root, args), 0)
+                    self.assertEqual(len(puts), 1)
+                    self.assertEqual(workflow.main(fixture.root, args), 0)
+                    self.assertEqual(len(puts), 1)
+                args.stage, args.artifacts = "artifacts", self.scratch / "recovery-finalize"
+                self.assertEqual(workflow.main(fixture.root, args), 0)
+                self.assertEqual(fixture.output()["finalize"], "true")
+                args.stage = "release"
+                def upload(_release_id, path):
+                    fixture.assets.append({"name": path.name, "digest": f"sha256:{archive.checksum}",
+                                           "state": "uploaded"})
+                with patch.object(fixture.api, "upload_release_asset", create=True, side_effect=upload):
+                    self.assertEqual(workflow.main(fixture.root, args), 0)
+                self.assertFalse(fixture.records[0]["draft"])
+
+    def test_recovery_rejects_unverified_or_incomplete_attempts(self):
+        fixture = self._recovery_fixture()
+        verify, tag = fixture.jobs
+        for jobs, name in (
+            ([dict(verify, conclusion="failure"), tag], "verify"),
+            ([verify], "tag"),
+            ([verify, tag, dict(tag)], "tag"),
+            ([verify, dict(tag, status="in_progress")], "tag"),
+            ([verify, dict(tag, conclusion="skipped")], "tag"),
+            ([verify, dict(tag, conclusion="cancelled")], "tag"),
+            ([verify, dict(tag, run_id=456)], "tag"),
+            ([verify, dict(tag, head_sha=fixture.dispatch)], "tag"),
+        ):
+            fixture.jobs[:] = jobs
+            with self.subTest(jobs=jobs), self.assertRaisesRegex(KitError, f"{name} in the tagged release attempt 2"):
+                workflow.recover(fixture.root, "0.1.0")
 
     def test_recovery_rejects_non_ancestor_and_invalid_receipt(self):
         fixture = self._recovery_fixture()
@@ -686,11 +754,11 @@ class WorkflowTests(GeneratedTestCase):
         with self.assertRaisesRegex(KitError, "exactly one release-receipt-2 artifact"):
             workflow.recover(fixture.root, "0.1.0")
 
-    def test_recovery_refuses_missing_crate_or_checksum_mismatch(self):
+    def test_recovery_refuses_crate_needing_bootstrap_or_checksum_mismatch(self):
         fixture = self._recovery_fixture()
         archive = fixture.archive
         for registry_archive, indexed, message in (
-            (archive, [], "Recovery only finishes fully published releases"),
+            (archive, [], "new crates require bootstrap"),
             (make_archive(self.scratch, archive.name, readme="Different bytes"),
              [archive.name], "different or yanked"),
         ):
@@ -801,7 +869,7 @@ class WorkflowTests(GeneratedTestCase):
                 with contextlib.redirect_stdout(io.StringIO()) as out:
                     workflow.recover(fixture.root, "0.1.0")
                 self.assertIn("Nothing to do", out.getvalue())
-                self.assertEqual(fixture.output(), {"finalize": "false"})
+                self.assertEqual(fixture.output(), {"finalize": "false", "upload": "false"})
                 self.assertEqual([call.args[0] for call in fixture.api.pages.call_args_list
                                   if call.args[0].startswith("attestations/")], [endpoint])
 
@@ -896,6 +964,7 @@ class WorkflowTests(GeneratedTestCase):
 
     def test_recovery_checks_all_go_module_versions_and_tags(self):
         fixture = self._recovery_fixture("go")
+        fixture.jobs[1]["conclusion"] = "failure"
         calls = []
 
         def proxy(url, *, timeout):
@@ -1137,6 +1206,7 @@ class WorkflowTests(GeneratedTestCase):
                 tag_object = "git/tags/" + "b" * 40
                 responses = {"git/ref/heads/main": {"object": {"sha": api.head}}}
                 writes = []
+                delayed_ref = [True]
 
                 def github(path, *, method="GET", body=None):
                     if method == "POST":
@@ -1147,6 +1217,9 @@ class WorkflowTests(GeneratedTestCase):
                             return {"sha": "b" * 40}
                         self.assertEqual(path, "git/refs")
                         responses[tag_ref] = {"object": {"type": "tag", "sha": body["sha"]}}
+                    if method == "GET" and path == tag_ref and writes and delayed_ref:
+                        delayed_ref.pop()
+                        return None
                     return responses.get(path)
 
                 with patch.dict(os.environ, {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2",
@@ -1172,7 +1245,9 @@ class WorkflowTests(GeneratedTestCase):
                     else:
                         fetch.assert_not_called()
                     args.stage = "tag"
-                    workflow.package_stage(root, args)
+                    with patch.object(workflow.time, "sleep") as sleep:
+                        workflow.package_stage(root, args)
+                    sleep.assert_called_once_with(1)
                     self.assertEqual(writes, ["git/tags", "git/refs"])
                     self.assertEqual(responses[tag_object]["message"],
                                      f"v0.1.0\n\nKit-Release-Receipt: artifact=8 sha256={'d' * 64}")
@@ -1182,6 +1257,33 @@ class WorkflowTests(GeneratedTestCase):
                         with self.assertRaisesRegex(KitError, "receipt binding differs"):
                             workflow.package_stage(root, args)
                     self.assertEqual(writes, ["git/tags", "git/refs"])
+
+    def test_tag_readback_retries_only_missing_refs_for_thirty_seconds(self):
+        tag, head = "v0.1.0", "a" * 40
+        binding = ("8", "d" * 64)
+        ref = {"object": {"type": "tag", "sha": "b" * 40}}
+        annotated = {"object": {"type": "commit", "sha": head},
+                     "message": f"Kit-Release-Receipt: artifact=8 sha256={binding[1]}"}
+        delays = (1, 2, 4, 8, 15)
+        for replies, error, sleeps in (
+            ([None, ref, annotated], None, [1]),
+            ([None] * 6, "missing verified annotated tag", list(delays)),
+            ([{"object": {"type": "commit"}}], "not annotated", []),
+            ([ref, dict(annotated, object={"type": "commit", "sha": "c" * 40})], "verified commit", []),
+            ([ref, dict(annotated, message=annotated["message"].replace("artifact=8", "artifact=9"))],
+             "receipt binding differs", []),
+        ):
+            with self.subTest(error=error), patch.object(workflow.time, "sleep") as sleep:
+                api = Mock(side_effect=replies)
+                def read_back():
+                    return workflow._tag_receipt(tag, workflow._require_tag(api, tag, head, delays=delays), binding)
+                if error:
+                    with self.assertRaisesRegex(KitError, error):
+                        read_back()
+                else:
+                    self.assertEqual(read_back(), binding)
+                self.assertEqual([call.args[0] for call in sleep.call_args_list], sleeps)
+                self.assertEqual(api.call_count, len(replies))
 
     def test_verified_zip_over_download_cap_is_rejected_before_parsing(self):
         directory = self.scratch / "unpacked"

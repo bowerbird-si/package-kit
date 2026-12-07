@@ -7,6 +7,10 @@ All notable changes to the package kit. The format follows
 
 ### Fixed
 
+- Release jobs retry briefly when GitHub has not yet exposed a newly created tag. Recovery can
+  finish after a failed Tag job if every required tag and original verification artifact checks out,
+  and uploads any remaining verified Rust crates before finalizing.
+
 - `kit parity validate` and `kit oss-check` validate test references on every parity row that names them.
 
 ## [0.3.5] - 2026-12-06
