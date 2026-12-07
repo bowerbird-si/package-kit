@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-07
+
 ### Fixed
 
 - Pass `GH_TOKEN: ${{ github.token }}` to the release workflow's `Verify the release` step in both
