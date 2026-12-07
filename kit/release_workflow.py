@@ -1023,13 +1023,14 @@ def _require_verified_attempt(api, run_id, attempt, head, operation="bootstrap")
         # A failed tag job may have created valid tags before its readback failed.
         # Recovery and bootstrap both independently verify the receipt and artifacts.
         conclusions = {"success"} if name == "verify" else {"success", "failure"}
+        conclusion = matches[0].get("conclusion") if len(matches) == 1 else None
         if len(matches) != 1 or (
                 str(matches[0]["run_id"]), matches[0]["head_sha"], matches[0]["status"]
-        ) != (run_id, head, "completed") or matches[0]["conclusion"] not in conclusions:
+        ) != (run_id, head, "completed") or not isinstance(conclusion, str) or conclusion not in conclusions:
             required = "successful" if name == "verify" else "completed (success or failure)"
             raise KitError(f"{operation} requires {required} {name} in the tagged release attempt {attempt}")
 
-        if name == "tag" and matches[0]["conclusion"] == "failure":
+        if name == "tag" and conclusion == "failure":
             _require_tag_steps(matches[0].get("steps"), operation, attempt)
 
 
@@ -1044,8 +1045,9 @@ def _require_tag_steps(steps, operation, attempt):
         raise KitError(f"{operation} requires step metadata from the failed tag job in attempt {attempt}")
     for name, conclusions in required.items():
         matches = [step for step in steps if step.get("name") == name]
+        conclusion = matches[0].get("conclusion") if len(matches) == 1 else None
         if (len(matches) != 1 or matches[0].get("status") != "completed"
-                or matches[0].get("conclusion") not in conclusions):
+                or not isinstance(conclusion, str) or conclusion not in conclusions):
             raise KitError(f'{operation} requires completed "{name}" with conclusion '
                            f'{" or ".join(sorted(conclusions))} in failed tag attempt {attempt}')
 

@@ -781,6 +781,12 @@ class WorkflowTests(GeneratedTestCase):
             tag["steps"] = steps[:index] + steps[index + 1:]
             with self.subTest(step=missing["name"]), self.assertRaisesRegex(KitError, missing["name"]):
                 workflow.recover(fixture.root, "0.1.0")
+            for bad in (["success"], {"value": "success"}):
+                steps = failed_tag_steps()
+                steps[index]["conclusion"] = bad
+                tag["steps"] = steps
+                with self.subTest(step=missing["name"], conclusion=bad), self.assertRaisesRegex(KitError, missing["name"]):
+                    workflow.recover(fixture.root, "0.1.0")
 
     def test_recovery_rejects_unverified_or_incomplete_attempts(self):
         fixture = self._recovery_fixture()
