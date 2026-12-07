@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-07
+
 ### Fixed
 
 - Generated README links to docs, parity, Rust lint evidence and Rust bundled-data notices
