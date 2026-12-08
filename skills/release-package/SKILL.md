@@ -62,7 +62,9 @@ review for a first release and for 1.0.
 Run `scripts/kit release` to see the proposed version and changelog. On the release branch,
 run `scripts/kit release --apply` to update the manifests and changelog. Review the draft,
 including **Breaking:** markers and before-and-after migration examples for breaking changes.
-It also updates the supported-versions table in `SECURITY.md`. When the release starts a new minor or
+The first release draft omits ordinary `fix:` commits but still lists breaking fixes under Changed.
+A `Changelog: skip` trailer omits a commit from any release draft without changing the version calculation.
+The apply step also updates the supported-versions table in `SECURITY.md`. When the release starts a new minor or
 major line, set the previous line's end date by hand (the `versioning` skill).
 In the same pull request:
 

@@ -47,12 +47,13 @@ def _draft(root: Path, tag: str | None, *, crate_path: Path | None = None) -> tu
     breaking = feature = False
     if not git(["rev-parse", "--verify", "HEAD"], root, check=False):
         return groups, breaking, feature
-    args = ["log", "-z", "--format=%B"]
+    args = ["log", "-z", "--format=%B%x00%(trailers:key=Changelog,valueonly,unfold)"]
     if tag:
         args.append(f"{tag}..HEAD")
     if crate_path is not None:
         args += ["--", crate_path.relative_to(root).as_posix()]
-    for message in git(args, root).split("\0"):
+    fields = git(args, root).split("\0")
+    for message, trailers in zip(fields[::2], fields[1::2]):
         subject, _, body = message.strip().partition("\n")
         header = HEADLINE.fullmatch(subject)
         is_breaking = bool((header and header[3]) or BREAKING_FOOTER.search(body))
@@ -61,7 +62,14 @@ def _draft(root: Path, tag: str | None, *, crate_path: Path | None = None) -> tu
         kind, scope, _, description = header.groups() if header else ("", "", "", subject)
         breaking |= is_breaking
         feature |= kind == "feat"
-        if kind in {"security", "sec"} or scope == "security":
+        # A draft opt-out does not change version or migration requirements.
+        if "skip" in (value.strip() for value in trailers.splitlines()):
+            continue
+        if not tag and kind == "fix":
+            if not is_breaking:
+                continue
+            group = "Changed"
+        elif kind in {"security", "sec"} or scope == "security":
             group = "Security"
         elif kind in {"deprecate", "deprecated"}:
             group = "Deprecated"

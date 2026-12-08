@@ -69,6 +69,18 @@ class IndependentRelease(PackageTestCase):
             out.getvalue().splitlines(),
         )
 
+    def test_siblings_tag_does_not_make_a_crates_first_release_include_fixes(self):
+        commit(self.root)
+        git(["tag", TAG], self.root)
+        (self.second / "src/lib.rs").write_text("// A fix before the first release.\n")
+        commit(self.root, "fix: correct the icon names")
+        (self.second / "src/lib.rs").write_text("// A feature for the first release.\n")
+        commit(self.root, "feat: add new icons")
+        with patch.object(ci, "required_bump", return_value=None), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(release.main(self.root, False, None, SECOND), 0)
+        self.assertIn("### Added\n\n- add new icons", out.getvalue())
+        self.assertNotIn("correct the icon names", out.getvalue())
+
     def test_inherited_member_version_is_refused(self):
         replace(self.first, "Cargo.toml", 'version = "0.1.0"', "version.workspace = true")
         with self.assertRaisesRegex(KitError, "explicit independent version"):

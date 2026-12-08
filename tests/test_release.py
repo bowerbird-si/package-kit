@@ -66,6 +66,35 @@ class ReleaseTests(GeneratedTestCase):
         self.assertIn("- **Breaking:** use the new interface", changelog)
         self.assertIn("### Fixed\n\n- **Breaking:** validate input", changelog)
 
+    def test_first_release_lists_features_and_breaking_fixes_but_not_ordinary_fixes(self):
+        root = self.generate()
+        self.commit(root, "chore: scaffold")
+        self.commit_after_edit(root, "fix: correct input handling")
+        self.commit_after_edit(root, "feat: add a helper")
+        self.commit_after_edit(root, "fix!: reject ambiguous input")
+        with patch.object(ci, "required_bump", return_value=None), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(release.main(root, apply=False, target=None), 0)
+        draft = out.getvalue()
+        self.assertIn("### Added", draft)
+        self.assertIn("- add a helper", draft)
+        self.assertIn("### Changed\n\n- **Breaking:** reject ambiguous input", draft)
+        self.assertNotIn("### Fixed", draft)
+        self.assertNotIn("correct input handling", draft)
+
+    def test_changelog_skip_trailer_omits_entries_without_hiding_version_signals(self):
+        root = self.generate()
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v1.0.0"], root)
+        self.commit_after_edit(root, "feat!: internal migration\n\nChangelog: skip\nRefs: #1")
+        self.commit_after_edit(root, "fix: document the setting\n\nChangelog: skip\nis a trailer users can add.")
+        for tag in (None, "v1.0.0"):
+            with self.subTest(tag=tag):
+                draft, breaking, feature = release._draft(root, tag)
+                self.assertTrue(breaking)
+                self.assertTrue(feature)
+                self.assertNotIn("Added", draft)
+                self.assertEqual(draft.get("Fixed"), ["- document the setting"] if tag else None)
+
     def test_first_release_replaces_only_the_scaffold_row(self):
         root = self.generate()
         policy = root / "SECURITY.md"

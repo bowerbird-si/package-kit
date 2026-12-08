@@ -5,9 +5,14 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Commit messages can use a `Changelog: skip` trailer to leave that commit out of the release draft.
+
 ### Fixed
 
 - Public GitHub API reads use a signed-in `gh` session if the anonymous quota is exhausted.
+- First release drafts leave out ordinary pre-release fixes and still flag breaking changes.
 
 ## [0.3.11] - 2026-12-08
 
