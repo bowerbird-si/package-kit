@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-08
+
 ### Fixed
 
 - `kit release --apply` updates the supported-versions table in `SECURITY.md` for new release lines,
