@@ -488,13 +488,15 @@ class FindabilityTests(PackageTestCase):
 
                 metadata = dict(description=cfg.description, homepage=f"https://oss.bowerbird.si/{cfg.slug}/",
                                 topics=ctx["topics"].split())
-                with patch.object(oss_check, "_github", side_effect=[metadata, {"enabled": True}]):
+                with patch.object(release_setup, "GitHub") as github:
+                    github.return_value.side_effect = [metadata, {"enabled": True}]
                     report = oss_check.Report()
                     oss_check.check_github(root, cfg, report)
                     self.assertEqual(report.findings, [])
 
                 metadata["topics"] = [t for t in metadata["topics"] if t != topic]
-                with patch.object(oss_check, "_github", side_effect=[metadata, {"enabled": True}]):
+                with patch.object(release_setup, "GitHub") as github:
+                    github.return_value.side_effect = [metadata, {"enabled": True}]
                     report = oss_check.Report()
                     oss_check.check_github(root, cfg, report)
                     self.assertEqual([f.message for f in report.errors],

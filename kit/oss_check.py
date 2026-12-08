@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fnmatch
 import glob
+import http.client
 import json
 import os
 import re
@@ -19,7 +20,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import config, licences, names, parity
+from . import config, licences, names, parity, release_setup
 from .util import KIT_ROOT, KitError, git, kit_commit, tracked_files
 
 DISCLAIMER = "Community package, not affiliated with Laravel."
@@ -968,16 +969,6 @@ def check_docs(root: Path, cfg: config.KitToml, r: Report, network: bool) -> Non
         r.error("docs", problem)
 
 
-def _github(path: str):
-    req = urllib.request.Request(f"https://api.github.com/{path}",
-                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "bowerbird-kit"})
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.load(resp)
-
-
 DOCS_CATALOGUE = "https://raw.githubusercontent.com/bowerbird-si/docs/main/packages.toml"
 
 
@@ -1002,16 +993,18 @@ def check_listing(root: Path, cfg: config.KitToml, r: Report) -> None:
 
 
 def check_github(root: Path, cfg: config.KitToml, r: Report) -> None:
+    repo = f"bowerbird-si/{cfg.name}"
+    api = release_setup.GitHub(repo, root, public=True)
     try:
-        data = _github(f"repos/bowerbird-si/{cfg.name}")
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            r.warn("github", f"bowerbird-si/{cfg.name} is not public yet; repository metadata not checked")
-        else:
-            r.warn("github", f"GitHub API: {error}")
+        data = api("")
+    except (KitError, ValueError) as error:
+        r.warn("github", f"GitHub API: {error}")
         return
-    except (urllib.error.URLError, TimeoutError) as error:
+    except (OSError, http.client.HTTPException) as error:
         r.warn("github", f"GitHub API unreachable: {error}")
+        return
+    if data is None or data.get("private"):
+        r.warn("github", f"{repo} is not public yet; repository metadata not checked")
         return
     if not data.get("description"):
         r.error("github", "set the repository description (the crate or module description)")
@@ -1026,8 +1019,10 @@ def check_github(root: Path, cfg: config.KitToml, r: Report) -> None:
     if missing:
         r.error("github", f"add the repository topics {', '.join(sorted(missing))} (and the package's domain)")
     try:
-        reporting = _github(f"repos/bowerbird-si/{cfg.name}/private-vulnerability-reporting")
-    except (urllib.error.URLError, TimeoutError, ValueError) as error:
+        reporting = api("private-vulnerability-reporting")
+        if reporting is None:
+            raise KitError("HTTP 404 (not found)")
+    except (KitError, OSError, http.client.HTTPException, ValueError) as error:
         r.warn("github", f"could not read the private vulnerability reporting setting: {error}")
         return
     if not reporting.get("enabled"):

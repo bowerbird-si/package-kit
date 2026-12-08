@@ -81,12 +81,13 @@ def _http_error(method, url, error):
     return HTTPStatusError(f"{method} {url}: HTTP {error.code}{detail}", error.code, rate_limited), wait
 
 
-def request_json(url, *, method="GET", body=None, token=None):
+def request_json(url, *, method="GET", body=None, token=None, gh_fallback=None):
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json", "Cache-Control": "no-cache"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     if body is not None:
         headers["Content-Type"] = "application/json"
+    gh_failed = False
     for attempt in range(RATE_LIMIT_RETRIES + 1):
         request = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
                                          method=method, headers=headers)
@@ -97,7 +98,16 @@ def request_json(url, *, method="GET", body=None, token=None):
             if error.code == 404 and method == "GET":
                 return None
             failure, wait = _http_error(method, url, error)
+            if failure.rate_limited and method == "GET" and gh_fallback and not gh_failed:
+                try:
+                    return gh_fallback()
+                except (KitError, OSError, ValueError):
+                    # Keep anonymous retries and their error when gh cannot make the read.
+                    gh_failed = True
             if not failure.rate_limited or method != "GET" or attempt == RATE_LIMIT_RETRIES:
+                if failure.rate_limited and gh_failed:
+                    raise HTTPStatusError(f"{failure}; install gh if needed and run gh auth login",
+                                          failure.code, failure.rate_limited) from error
                 raise failure from error
             wait = min(max(wait, 1), RATE_LIMIT_WAIT)
             print(f"{failure}; retrying in {wait}s", flush=True)
@@ -134,9 +144,17 @@ class GitHub:
                 if error.rate_limited or error.code not in (401, 403):
                     raise
                 # The token may lack a permission this public read needs; the data is public anyway.
+        if self.public and method == "GET" and not self.read_token:
+            return request_json(url, method=method, body=body, token=None,
+                                gh_fallback=lambda: self._gh_api(endpoint, method, body, public_fallback=True))
         if self.token or self.public:
             return request_json(url, method=method, body=body, token=self.token)
+        return self._gh_api(endpoint, method, body)
+
+    def _gh_api(self, endpoint, method, body, *, public_fallback=False):
         command = ["gh", "api", endpoint, "--method", method]
+        if public_fallback:
+            command += ["--hostname", "github.com"]
         if body is not None:
             reply = subprocess.run([*command, "--input", "-"], cwd=self.root, input=json.dumps(body),
                                    text=True, capture_output=True, env=self.child_env)

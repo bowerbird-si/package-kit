@@ -5,6 +5,10 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Public GitHub API reads use a signed-in `gh` session if the anonymous quota is exhausted.
+
 ## [0.3.11] - 2026-12-08
 
 ### Fixed

@@ -1182,7 +1182,8 @@ class WorkflowTests(GeneratedTestCase):
         binary_dir.mkdir()
         (binary_dir / "git").symlink_to(shutil.which("git"))
         args = Namespace(commit=head, target="0.1.0", artifacts=self.scratch / "archive")
-        def github(url, *, method, body, token):
+        def github(url, *, method, body, token, gh_fallback):
+            self.assertTrue(callable(gh_fallback))
             self.assertIsNone(token)
             self.assertEqual(method, "GET")
             if url.endswith("/git/ref/tags/v0.1.0"):
@@ -1812,6 +1813,66 @@ class GitHubReadTests(unittest.TestCase):
                           side_effect=self.http_error(403, "Forbidden")):
             with self.assertRaisesRegex(KitError, "HTTP 403"):
                 list(api.pages(endpoint, "attestations", allow_missing_first_page=True))
+
+    def test_public_read_uses_anonymous_api_when_available(self):
+        stream = io.BytesIO(b'{"name": "release"}')
+        stream.status = 200
+        with patch.dict(os.environ, {}, clear=True), \
+             patch.object(release_setup.urllib.request, "urlopen", return_value=stream) as fetch, \
+             patch.object(release_setup, "run") as run:
+            self.assertEqual(release_setup.GitHub("bowerbird-si/x", None, public=True)("environments/release"),
+                             {"name": "release"})
+        self.assertIsNone(fetch.call_args.args[0].get_header("Authorization"))
+        run.assert_not_called()
+
+    def test_public_read_tries_gh_before_sleeping_on_anonymous_rate_limit(self):
+        env = {"PATH": "/usr/bin:/bin"}
+        for code in (403, 429):
+            with self.subTest(code=code), patch.dict(os.environ, {}, clear=True), \
+                 patch.object(release_setup.urllib.request, "urlopen",
+                              side_effect=self.http_error(code, "API rate limit exceeded")) as fetch, \
+                 patch.object(release_setup, "_sleep") as sleep, \
+                 patch.object(release_setup, "run", return_value=subprocess.CompletedProcess(
+                     [], 0, '{"name": "release"}', "")) as run:
+                api = release_setup.GitHub("bowerbird-si/x", None, public=True, child_env=env)
+                self.assertEqual(api("environments/release"), {"name": "release"})
+                fetch.assert_called_once()
+                self.assertIsNone(fetch.call_args.args[0].get_header("Authorization"))
+                run.assert_called_once_with(
+                    ["gh", "api", "repos/bowerbird-si/x/environments/release", "--method", "GET",
+                     "--hostname", "github.com"], None, env=env, capture=True, check=False, inherit_env=False)
+                sleep.assert_not_called()
+
+    def test_public_read_keeps_anonymous_retries_when_gh_is_unavailable(self):
+        def rate_limited(request, timeout):
+            raise self.http_error(403, "API rate limit exceeded", **{"retry-after": "5"})
+
+        for gh_error in (FileNotFoundError("gh"), None):
+            with self.subTest(gh_missing=gh_error is not None), patch.dict(os.environ, {}, clear=True), \
+                 patch.object(release_setup.urllib.request, "urlopen", side_effect=rate_limited), \
+                 patch.object(release_setup, "_sleep") as sleep, contextlib.redirect_stdout(io.StringIO()), \
+                 patch.object(release_setup, "run", side_effect=gh_error, return_value=subprocess.CompletedProcess(
+                     [], 4, "", "not logged in")) as run:
+                with self.assertRaisesRegex(release_setup.HTTPStatusError,
+                                            r"HTTP 403: API rate limit exceeded.*gh auth login") as caught:
+                    release_setup.GitHub("bowerbird-si/x", None, public=True)("environments/release")
+                self.assertTrue(caught.exception.rate_limited)
+                run.assert_called_once()
+                self.assertEqual(sleep.call_count, release_setup.RATE_LIMIT_RETRIES)
+
+    def test_public_read_uses_configured_token_without_gh(self):
+        for name in (util.READ_TOKEN_ENV, "GITHUB_TOKEN", "GH_TOKEN"):
+            stream = io.BytesIO(b'{"name": "release"}')
+            stream.status = 200
+            with self.subTest(name=name), patch.dict(os.environ, {name: "test-token"}, clear=True), \
+                 patch.object(util, "_read_token", ""), \
+                 patch.object(release_setup.urllib.request, "urlopen", return_value=stream) as fetch, \
+                 patch.object(release_setup, "run") as run:
+                self.assertEqual(release_setup.GitHub("bowerbird-si/x", None, public=True)("environments/release"),
+                                 {"name": "release"})
+                fetch.assert_called_once()
+                self.assertEqual(fetch.call_args.args[0].get_header("Authorization"), "Bearer test-token")
+                run.assert_not_called()
 
     def test_public_read_falls_back_to_anonymous_when_the_token_lacks_access(self):
         calls = []
