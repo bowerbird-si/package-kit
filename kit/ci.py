@@ -425,6 +425,17 @@ def _gofmt(root: Path) -> None:
         raise KitError("gofmt found unformatted files:\n" + "\n".join(unformatted))
 
 
+def _go_test_386(root: Path) -> None:
+    host = run(["go", "env", "GOHOSTARCH"], root, capture=True).stdout.strip()
+    env = {"GOARCH": "386", "CGO_ENABLED": "0"}
+    if host in {"amd64", "386"}:
+        run(["go", "test", "./..."], root, env=env)
+        return
+    # Vet checks the 386 build, including test sources, without executing a 386 binary.
+    run(["go", "vet", "./..."], root, env=env)
+    raise SkipStep("386 build checked with go vet. The 386 tests run on x86 hosts and in CI.")
+
+
 def _go_minimum(root: Path) -> None:
     # Ask modern Go to resolve/download the exact toolchain. Call its own binary
     # with GOTOOLCHAIN=local so a later go.mod or go.work cannot switch compilers.
@@ -573,6 +584,7 @@ def _steps(root: Path, cfg: config.KitToml) -> dict:
             "vet": ("Check Go code with go vet", lambda: run(["go", "vet", "./..."], root)),
             "tidy": ("Check that go.mod and go.sum are tidy", lambda: run(["go", "mod", "tidy", "-diff"], root)),
             "test": ("Run Go tests with the race detector", lambda: run(["go", "test", "-race", "./..."], root)),
+            "test-386": ("Run Go tests on 32-bit GOARCH=386", lambda: _go_test_386(root)),
             "minimum": ("Vet and test with the exact minimum Go version", lambda: _go_minimum(root)),
             "staticcheck": ("Lint Go code with Staticcheck", lambda: _go_tool(STATICCHECK, root, "./...")),
             "govulncheck": ("Check Go dependencies for reachable vulnerabilities", lambda: _go_tool(

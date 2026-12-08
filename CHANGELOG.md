@@ -5,6 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Go packages now run 32-bit tests in the `kit ci test-386` step. To opt out, set
+  `test-386 = "Reason for skipping."` under `[ci.skip]` in `kit.toml`.
+
 ## [0.3.12] - 2026-12-08
 
 ### Added

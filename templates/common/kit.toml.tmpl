@@ -44,3 +44,6 @@ run_examples = []               # examples to run, not just build
 
 [ci.skip]
 # step = "Why this step doesn't apply, in a sentence."
+{{#go}}
+# test-386 = "A dependency can't build for 32-bit GOARCH=386."
+{{/go}}

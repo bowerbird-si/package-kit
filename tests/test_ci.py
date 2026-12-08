@@ -8,7 +8,7 @@ import unittest
 import urllib.error
 from argparse import Namespace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from kit import ci, go_proxy, new
 from kit.util import KitError, git
@@ -48,8 +48,8 @@ class GeneratedTestCase(unittest.TestCase):
 class CITests(GeneratedTestCase):
     def test_list_rust_port_and_go_original(self):
         for language, kind, expected, absent in [
-            ("rust", "port", ["clippy", "msrv", "deny", "parity"], ["gofmt", "minimum"]),
-            ("go", "original", ["gofmt", "minimum", "staticcheck"], ["clippy", "parity"]),
+            ("rust", "port", ["clippy", "msrv", "deny", "parity"], ["gofmt", "minimum", "test-386"]),
+            ("go", "original", ["gofmt", "minimum", "staticcheck", "test-386"], ["clippy", "parity"]),
         ]:
             with self.subTest(language=language):
                 root = self.generate(language, kind)
@@ -59,6 +59,39 @@ class CITests(GeneratedTestCase):
                 self.assertTrue(set(expected + ["readme", "oss-check"]) <= set(names))
                 self.assertTrue(set(absent).isdisjoint(names))
                 run.assert_not_called()
+
+    def test_go_test_386_runs_on_x86(self):
+        root = self.generate()
+        for arch in ("amd64", "386"):
+            with self.subTest(arch=arch), patch.object(ci, "run") as run:
+                run.return_value.stdout = f"{arch}\n"
+                self.assertEqual(ci.main(root, ["test-386"], list_only=False), 0)
+                self.assertEqual(run.call_args_list, [
+                    call(["go", "env", "GOHOSTARCH"], root, capture=True),
+                    call(["go", "test", "./..."], root, env={"GOARCH": "386", "CGO_ENABLED": "0"}),
+                ])
+
+    def test_go_test_386_vets_on_arm64_without_running_tests(self):
+        root = self.generate()
+        with patch.object(ci, "run") as run, contextlib.redirect_stdout(io.StringIO()) as output:
+            run.return_value.stdout = "arm64\n"
+            self.assertEqual(ci.main(root, ["test-386"], list_only=False), 0)
+        self.assertEqual(run.call_args_list, [
+            call(["go", "env", "GOHOSTARCH"], root, capture=True),
+            call(["go", "vet", "./..."], root, env={"GOARCH": "386", "CGO_ENABLED": "0"}),
+        ])
+        self.assertIn("SKIP  test-386", output.getvalue())
+        self.assertIn("The 386 tests run on x86 hosts and in CI.", output.getvalue())
+
+    def test_go_test_386_accepts_configured_skip(self):
+        root = self.generate()
+        with (root / "kit.toml").open("a") as file:
+            file.write('test-386 = "A dependency does not build for 386."\n')
+        with patch.object(ci, "run") as run, contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(ci.main(root, ["test-386"], list_only=False), 0)
+        run.assert_not_called()
+        self.assertIn("SKIP  test-386", output.getvalue())
+        self.assertIn("A dependency does not build for 386.", output.getvalue())
 
     def test_skip_reason_and_continue_after_failure(self):
         root = self.generate()

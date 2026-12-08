@@ -39,6 +39,10 @@ In a package, `scripts/kit` runs the kit at the commit `kit.toml` pins:
 | `scripts/kit release` | Proposes the next version and drafts the changelog |
 | `scripts/kit bench`, `scripts/kit social` | Benchmarks with their method; the social preview image |
 
+For Go packages, `scripts/kit ci test-386` runs the tests with `GOARCH=386` and cgo disabled
+on x86 hosts. On other hosts it checks the 386 build with `go vet` and skips running the tests.
+If a package cannot build for 386, set `test-386` under `[ci.skip]` with a sentence explaining why.
+
 To move a package to a newer kit, run `scripts/kit upgrade --to kit-vX.Y.Z` from the package.
 You can also pass a full commit SHA. The wrapper fetches the target from the official kit repository
 and runs the upgrade in a fresh temporary checkout, bypassing the cache used for ordinary commands.
