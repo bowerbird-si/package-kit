@@ -411,13 +411,16 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
     policy = None
     dated = stats.RELEASE_RE.search(original)
     previous = base or (dated[1] if dated else None)
-    if previous is None or security_policy.minor_line(previous) != security_policy.minor_line(proposed):
+    line = security_policy.minor_line(proposed)
+    new_line = previous is None or security_policy.minor_line(previous) != line
+    if new_line:
         security = root / "SECURITY.md"
         if security.is_symlink():
             raise KitError("SECURITY.md must be a regular file inside the package, not a symlink")
-        if security.is_file():
+        # An independent workspace has one shared policy, not one table per crate.
+        if security.is_file() and (not crate_name or (previous is None and not stats.crate_releases(root))):
             before = security.read_bytes().decode("utf-8")
-            after = security_policy.prepare(before, proposed)
+            after = security_policy.prepare(before, proposed, prepend=not crate_name)
             if after != before:
                 policy = after
 
@@ -435,6 +438,9 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
         if previous is not None:
             print(f"  Set the support end date for {security_policy.minor_line(previous)} "
                   "in the release PR (see the versioning skill).")
+    elif crate_name and new_line:
+        print(f"SECURITY.md lists supported lines for the package; update it by hand if "
+              f"{crate_name} {line} changes support.")
     if updates and (root / "Cargo.lock").is_file():
         print("  Cargo.lock (workspace package versions)")
 

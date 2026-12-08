@@ -95,6 +95,21 @@ class ReleaseTests(GeneratedTestCase):
         self.assertEqual(policy.read_bytes(), before)
         self.assertNotIn("SECURITY.md", out.getvalue())
 
+    def test_release_fills_an_empty_supported_versions_table(self):
+        root = self.generate()
+        policy = root / "SECURITY.md"
+        header = b"| Version | Supported until |\r\n| --- | --- |"
+        row = b"\r\n| 1.2.x | until the next minor release |"
+        changelog = root / "CHANGELOG.md"
+        original_changelog = changelog.read_bytes()
+        for suffix in (b"\r\n\r\n## Reporting\r\n", b""):
+            with self.subTest(suffix=suffix):
+                policy.write_bytes(header + suffix)
+                changelog.write_bytes(original_changelog)
+                with patch.object(ci, "required_bump", return_value=None), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(release.main(root, apply=True, target="1.2.0"), 0)
+                self.assertEqual(policy.read_bytes(), header + row + suffix)
+
     def test_new_release_line_inserts_row_and_prints_reminder(self):
         root = self.generate()
         policy = root / "SECURITY.md"

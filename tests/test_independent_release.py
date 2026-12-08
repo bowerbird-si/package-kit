@@ -58,6 +58,17 @@ class IndependentRelease(PackageTestCase):
         self.assertIn("| 0.1.x | until the next minor release |", (self.root / "SECURITY.md").read_text())
         self.assertEqual(crate_policy.read_text(), "Crate-local notes.\n")
 
+        policy = self.root / "SECURITY.md"
+        policy_before = policy.read_bytes()
+        with patch.object(ci, "required_bump", return_value=None), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(release.main(self.root, True, "0.4.0", SECOND), 0)
+        self.assertIn("## [0.4.0]", (self.second / "CHANGELOG.md").read_text())
+        self.assertEqual(policy.read_bytes(), policy_before)
+        self.assertIn(
+            f"SECURITY.md lists supported lines for the package; update it by hand if {SECOND} 0.4.x changes support.",
+            out.getvalue().splitlines(),
+        )
+
     def test_inherited_member_version_is_refused(self):
         replace(self.first, "Cargo.toml", 'version = "0.1.0"', "version.workspace = true")
         with self.assertRaisesRegex(KitError, "explicit independent version"):

@@ -48,16 +48,18 @@ def versions(text: str) -> list[str]:
     return [version for _, version in _rows(lines, *table)] if table else []
 
 
-def prepare(text: str, target: str) -> str:
-    """Replace the scaffold row or prepend a new line to an existing support table."""
+def _ending(line: str) -> str:
+    return line[len(line.rstrip("\r\n")):]
+
+
+def prepare(text: str, target: str, *, prepend: bool = True) -> str:
+    """Initialize a support table, optionally adding a line alongside existing ones."""
     lines = text.splitlines(keepends=True)
     table = _table(lines)
     if table is None:
         return text
     start, columns = table
     rows = list(_rows(lines, start, columns))
-    if not rows:
-        return text
     line = minor_line(target)
     row = support_row(line)
     if columns == 3:
@@ -68,9 +70,12 @@ def prepare(text: str, target: str) -> str:
         for index in reversed(placeholders):
             original = lines.pop(index)
             if not listed:
-                lines.insert(index, row + original[len(original.rstrip("\r\n")):])
+                lines.insert(index, row + _ending(original))
                 listed = True
-    elif not listed:
-        newline = "\r\n" if lines[start - 1].endswith("\r\n") else "\n"
-        lines.insert(start, row + newline)
+    elif not listed and (prepend or not rows):
+        if ending := _ending(lines[start - 1]):
+            lines.insert(start, row + ending)
+        else:
+            # The delimiter is the last line and has no final newline.
+            lines.insert(start, (_ending(lines[start - 2]) or "\n") + row)
     return "".join(lines)
