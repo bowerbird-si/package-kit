@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.12] - 2026-12-08
+
 ### Added
 
 - Commit messages can use a `Changelog: skip` trailer to leave that commit out of the release draft.
