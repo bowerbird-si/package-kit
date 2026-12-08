@@ -5,6 +5,10 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Release jobs retry artifact downloads that return HTTP 404 while GitHub makes newly uploaded artifacts available.
+
 ## [0.3.10] - 2026-12-08
 
 ### Fixed

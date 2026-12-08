@@ -158,19 +158,29 @@ class GitHub:
                 raise KitError("GitHub authentication is required to download release artifacts")
             token = result.stdout.strip()
         endpoint = f"https://api.github.com/repos/{self.repo}/actions/artifacts/{artifact_id}/zip"
-        request = urllib.request.Request(endpoint, headers={"User-Agent": USER_AGENT})
-        # The API redirects to a signed storage URL. Keep the GitHub token on the first request.
-        request.add_unredirected_header("Authorization", f"Bearer {token}")
-        try:
-            with urllib.request.urlopen(request, timeout=30) as reply:
-                remaining = limit
-                while chunk := reply.read(min(64 * 1024, remaining + 1)):
-                    remaining -= len(chunk)
-                    if remaining < 0:
-                        raise KitError("GitHub release artifact exceeds the download size limit")
-                    destination.write(chunk)
-        except urllib.error.HTTPError as error:
-            raise KitError(f"could not download GitHub artifact {artifact_id}: HTTP {error.code}") from error
+        # A newly uploaded artifact may not be visible on the first read.
+        for delay in (1, 2, 4, 8, 15, None):
+            destination.seek(0)
+            destination.truncate()
+            request = urllib.request.Request(endpoint, headers={"User-Agent": USER_AGENT})
+            # The API redirects to a signed storage URL. Keep the GitHub token on the first request.
+            request.add_unredirected_header("Authorization", f"Bearer {token}")
+            try:
+                with urllib.request.urlopen(request, timeout=30) as reply:
+                    remaining = limit
+                    while chunk := reply.read(min(64 * 1024, remaining + 1)):
+                        remaining -= len(chunk)
+                        if remaining < 0:
+                            raise KitError("GitHub release artifact exceeds the download size limit")
+                        destination.write(chunk)
+                return
+            except urllib.error.HTTPError as error:
+                failure = f"could not download GitHub artifact {artifact_id}: HTTP {error.code}"
+                if error.code != 404 or delay is None:
+                    raise KitError(failure) from error
+                error.close()
+                print(f"{failure}; retrying in {delay}s", flush=True)
+                _sleep(delay)
 
     def upload_release_asset(self, release_id, path):
         if not self.token:

@@ -1649,6 +1649,72 @@ class ActionsAllowlistTests(unittest.TestCase):
                 self.assertFalse(release_setup.report_actions(FakeGitHub(), root, "bowerbird-si/x"))
             self.assertIn("unchecked", out.getvalue())
 
+class GitHubArtifactDownloadTests(unittest.TestCase):
+    URL = "https://api.github.com/repos/example/demo/actions/artifacts/7/zip"
+
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}))
+        self.api = release_setup.GitHub("example/demo", None)
+        self.destination = self.enterContext(io.BytesIO())
+        self.open_url = self.enterContext(patch.object(release_setup.urllib.request, "urlopen"))
+        self.sleep = self.enterContext(patch.object(release_setup, "_sleep"))
+        self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def http_error(self, code):
+        return urllib.error.HTTPError(self.URL, code, "", {}, io.BytesIO())
+
+    def test_artifact_download_retries_404_and_discards_partial_bytes(self):
+        self.destination.write(b"previous contents")
+        partial = Mock()
+        partial.read.side_effect = [b"incomplete download", self.http_error(404)]
+        replies = iter([self.http_error(404), contextlib.nullcontext(partial), io.BytesIO(b"archive")])
+
+        def fetch(request, *, timeout):
+            self.assertEqual(self.destination.getvalue(), b"")
+            self.assertEqual(self.destination.tell(), 0)
+            self.assertEqual(request.full_url, self.URL)
+            self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
+            redirected = release_setup.urllib.request.HTTPRedirectHandler().redirect_request(
+                request, None, 303, "See Other", {}, "https://storage.example/zip")
+            self.assertFalse(redirected.has_header("Authorization"))
+            reply = next(replies)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        self.open_url.side_effect = fetch
+        self.api.download_artifact(7, self.destination, 32)
+        self.assertEqual(self.destination.getvalue(), b"archive")
+        self.assertEqual(self.open_url.call_count, 3)
+        self.assertEqual([call.args for call in self.sleep.call_args_list], [(1,), (2,)])
+        self.assertEqual(self.output.getvalue().splitlines(), [
+            "could not download GitHub artifact 7: HTTP 404; retrying in 1s",
+            "could not download GitHub artifact 7: HTTP 404; retrying in 2s",
+        ])
+
+    def test_artifact_download_stops_after_six_404s(self):
+        self.open_url.side_effect = [self.http_error(404) for _ in range(6)]
+        with self.assertRaisesRegex(KitError, "^could not download GitHub artifact 7: HTTP 404$"):
+            self.api.download_artifact(7, self.destination, 32)
+        self.assertEqual(self.open_url.call_count, 6)
+        self.assertEqual([call.args for call in self.sleep.call_args_list], [(1,), (2,), (4,), (8,), (15,)])
+
+    def test_artifact_download_does_not_retry_500(self):
+        self.open_url.side_effect = self.http_error(500)
+        with self.assertRaisesRegex(KitError, "^could not download GitHub artifact 7: HTTP 500$"):
+            self.api.download_artifact(7, self.destination, 32)
+        self.open_url.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_artifact_download_enforces_size_limit_after_retry(self):
+        self.open_url.side_effect = [self.http_error(404), io.BytesIO(b"archive")]
+        with self.assertRaisesRegex(KitError, "GitHub release artifact exceeds the download size limit"):
+            self.api.download_artifact(7, self.destination, 6)
+        self.assertEqual(self.open_url.call_count, 2)
+        self.sleep.assert_called_once_with(1)
+        self.assertEqual(self.destination.getvalue(), b"")
+
+
 class GitHubReadTests(unittest.TestCase):
     URL = "https://api.github.com/repos/bowerbird-si/x/environments/release"
 
