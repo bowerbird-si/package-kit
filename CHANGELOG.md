@@ -5,6 +5,10 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `kit release --apply` refreshes secondary Cargo lockfiles that also pin older published versions of the same crates.
+
 ## [0.3.9] - 2026-12-08
 
 ### Fixed

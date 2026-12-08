@@ -1,6 +1,9 @@
 import contextlib
 import io
+import os
+import shutil
 import tomllib
+import unittest
 from unittest.mock import patch
 
 from kit import ci, release
@@ -273,5 +276,123 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 
         with patch.object(ci, "required_bump", return_value="patch"), patch.object(release, "run", side_effect=record):
             self.assertEqual(release.main(root, apply=True, target=None), 0)
-        self.assertIn(["cargo", "update", "--manifest-path", str(fuzz / "Cargo.toml"), "-p", "laravel-rust-demo"],
+        self.assertIn(["cargo", "update", "--manifest-path", str(fuzz / "Cargo.toml"), "-p", "laravel-rust-demo@0.1.0"],
                       calls)
+
+    def oxblade_workspaces(self):
+        root = self.scratch
+        git(["init", "-q"], root)
+        differential = root / "differential"
+        for directory in (root, differential):
+            (directory / "src").mkdir(parents=True)
+            (directory / "src/lib.rs").touch()
+        (root / "Cargo.toml").write_text('''[package]
+name = "oxblade"
+version = "0.3.4"
+edition = "2021"
+''')
+        (differential / "Cargo.toml").write_text('''[package]
+name = "differential"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+published = { package = "oxblade", version = "=0.3.3" }
+oxblade = { path = ".." }
+
+[workspace]
+''')
+        return root, differential
+
+    def test_release_targets_only_the_locked_path_version(self):
+        root, differential = self.oxblade_workspaces()
+        manifest = root / "Cargo.toml"
+        lock = differential / "Cargo.lock"
+        published = '''[[package]]
+name = "oxblade"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+'''
+        path = '''[[package]]
+name = "oxblade"
+version = "0.3.4"
+'''
+        lock.write_text(f"version = 4\n\n{published}\n{path}")
+        git(["add", "--", "differential/Cargo.lock"], root)
+        updated = manifest.read_text().replace("0.3.4", "0.3.5")
+
+        with patch.object(release, "run") as run:
+            release._write_release(root, {manifest: updated}, root / "CHANGELOG.md", "Release notes")
+        run.assert_called_once_with(["cargo", "update", "--manifest-path", str(differential / "Cargo.toml"),
+                                     "-p", "oxblade@0.3.4"], root)
+        self.assertIn(published, lock.read_text())
+
+    def test_release_rejects_non_unique_path_specs_before_writing(self):
+        root, differential = self.oxblade_workspaces()
+        manifest = root / "Cargo.toml"
+        before = manifest.read_text()
+        lock = differential / "Cargo.lock"
+        path = '[[package]]\nname = "oxblade"\nversion = "0.3.4"\n'
+        for extra, error in (
+            (path, r"multiple path entries for oxblade@0\.3\.4"),
+            (path + 'source = "registry+https://github.com/rust-lang/crates.io-index"\n',
+             r"cannot uniquely select path entry oxblade@0\.3\.4"),
+        ):
+            with self.subTest(extra=extra):
+                lock.write_text(f"version = 4\n\n{path}\n{extra}")
+                git(["add", "--", "differential/Cargo.lock"], root)
+                with patch.object(release, "run") as run:
+                    with self.assertRaisesRegex(KitError, f"differential/Cargo.lock: {error}"):
+                        release._write_release(root, {manifest: before.replace("0.3.4", "0.3.5")},
+                                               root / "CHANGELOG.md", "Release notes")
+                run.assert_not_called()
+                self.assertEqual(manifest.read_text(), before)
+                self.assertFalse((root / "CHANGELOG.md").exists())
+
+    @unittest.skipUnless(shutil.which("cargo"), "Cargo is needed for the offline lockfile update")
+    def test_release_refreshes_real_lockfile_without_moving_published_copy(self):
+        root, differential = self.oxblade_workspaces()
+        manifest = root / "Cargo.toml"
+        vendored = root / "vendor/oxblade"
+        (vendored / "src").mkdir(parents=True)
+        (vendored / "src/lib.rs").touch()
+        (vendored / "Cargo.toml").write_text(manifest.read_text().replace("0.3.4", "0.3.3"))
+        (vendored / ".cargo-checksum.json").write_text('{"files": {}, "package": null}')
+        (root / ".cargo").mkdir()
+        (root / ".cargo/config.toml").write_text('''[source.crates-io]
+replace-with = "vendored"
+
+[source.vendored]
+directory = "vendor"
+''')
+        manifest_args = ["--manifest-path", str(differential / "Cargo.toml")]
+        lock = differential / "Cargo.lock"
+
+        def oxblade_entries():
+            return {p.get("source"): p for p in tomllib.loads(lock.read_text())["package"] if p["name"] == "oxblade"}
+
+        with patch.dict(os.environ, {"CARGO_NET_OFFLINE": "true", "CARGO_HOME": str(root / "cargo-home")}):
+            release.run(["cargo", "generate-lockfile", *manifest_args], root)
+            git(["add", "--", "differential/Cargo.lock"], root)
+            before = oxblade_entries()
+            source = "registry+https://github.com/rust-lang/crates.io-index"
+            self.assertEqual(before[source]["version"], "0.3.3")
+            self.assertEqual(before[None]["version"], "0.3.4")
+
+            # Cargo looks up -p in the old lockfile even after the manifest bump.
+            original = manifest.read_text()
+            updated = original.replace("0.3.4", "0.3.5")
+            manifest.write_text(updated)
+            ambiguous = release.run(["cargo", "update", *manifest_args, "-p", "oxblade"], root,
+                                    capture=True, check=False)
+            self.assertNotEqual(ambiguous.returncode, 0)
+            self.assertRegex(ambiguous.stderr, r"specification [`']oxblade[`'] is ambiguous")
+            manifest.write_text(original)
+
+            release._write_release(root, {manifest: updated}, root / "CHANGELOG.md", "Release notes")
+            after = oxblade_entries()
+            self.assertEqual(after[source], before[source])
+            self.assertEqual(after[None]["version"], "0.3.5")
+            release.run(["cargo", "metadata", "--locked", "--format-version", "1", *manifest_args], root,
+                        capture=True)

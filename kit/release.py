@@ -293,7 +293,7 @@ def _rust_files(root: Path, target: str, crate_name: str | None = None) -> dict[
     return updates
 
 
-def _other_locks(root: Path) -> list[tuple[Path, list[str]]]:
+def _other_locks(root: Path) -> list[tuple[Path, list[tuple[str, str]]]]:
     """Lockfiles of separate Cargo workspaces (such as `fuzz/`) that pin this workspace's crates by path."""
     _, members = oss_check.cargo_manifests(root)
     local = {manifest["package"]["name"] for _, manifest in members}
@@ -308,9 +308,20 @@ def _other_locks(root: Path) -> list[tuple[Path, list[str]]]:
             packages = tomllib.loads(lock.read_text()).get("package", [])
         except tomllib.TOMLDecodeError as error:
             raise KitError(f"{rel}: {error}") from error
-        names = sorted({p.get("name") for p in packages if p.get("name") in local and "source" not in p})
-        if names:
-            found.append((lock, names))
+        sourced = {(p["name"], p["version"]) for p in packages if p.get("name") in local and "source" in p}
+        path_packages = set()
+        for p in packages:
+            if p.get("name") not in local or "source" in p:
+                continue
+            name, version = p["name"], p["version"]
+            if (name, version) in path_packages:
+                raise KitError(f"{rel}: multiple path entries for {name}@{version}")
+            if (name, version) in sourced:
+                raise KitError(f"{rel}: cannot uniquely select path entry {name}@{version}; "
+                               "a non-path entry has the same name and version")
+            path_packages.add((name, version))
+        if path_packages:
+            found.append((lock, sorted(path_packages)))
     return found
 
 
@@ -336,10 +347,10 @@ def _write_release(root: Path, updates: dict[Path, str], changelog: Path, text: 
             security.write_text(policy, encoding="utf-8", newline="")
         if refresh_lock:
             run(["cargo", "update", "--workspace"], root)
-        for other, names in other_locks:
-            # Only this workspace's crates move; everything else in that lockfile stays pinned.
+        for other, packages in other_locks:
+            # Match the pre-bump path entries, not any published versions of the same crates.
             run(["cargo", "update", "--manifest-path", str(other.parent / "Cargo.toml"),
-                 *[arg for name in names for arg in ("-p", name)]], root)
+                 *[arg for name, version in packages for arg in ("-p", f"{name}@{version}")]], root)
         writing_changelog = True
         changelog.write_text(text)
     except (OSError, KitError, KeyboardInterrupt):
