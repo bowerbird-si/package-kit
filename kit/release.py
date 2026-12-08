@@ -8,7 +8,7 @@ import tomllib
 from collections import defaultdict
 from pathlib import Path
 
-from . import ci, config, oss_check
+from . import ci, config, oss_check, security_policy
 from .util import KitError, git, run, tracked_files
 
 GROUPS = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
@@ -314,7 +314,8 @@ def _other_locks(root: Path) -> list[tuple[Path, list[str]]]:
     return found
 
 
-def _write_release(root: Path, updates: dict[Path, str], changelog: Path, text: str) -> None:
+def _write_release(root: Path, updates: dict[Path, str], changelog: Path, text: str,
+                   policy: str | None = None) -> None:
     lock = root / "Cargo.lock"
     other_locks = _other_locks(root) if updates else []
     originals = {path: path.read_bytes() for path in updates}
@@ -324,10 +325,15 @@ def _write_release(root: Path, updates: dict[Path, str], changelog: Path, text: 
     refresh_lock = bool(updates) and lock.is_file()
     if refresh_lock:
         originals[lock] = lock.read_bytes()
+    security = root / "SECURITY.md"
+    if policy is not None:
+        originals[security] = security.read_bytes()
     writing_changelog = False
     try:
         for path, contents in updates.items():
             path.write_text(contents)
+        if policy is not None:
+            security.write_text(policy, encoding="utf-8", newline="")
         if refresh_lock:
             run(["cargo", "update", "--workspace"], root)
         for other, names in other_locks:
@@ -352,7 +358,7 @@ def main(root: Path, apply: bool, target: str | None, crate_name: str | None = N
 
 
 def _release(root: Path, apply: bool, target: str | None, crate_name: str | None = None) -> int:
-    from . import release_target
+    from . import release_target, stats
     cfg = config.load(root)
     member = release_target.member(root, cfg, crate_name)
     prefix = f"{crate_name}/" if crate_name else ""
@@ -402,6 +408,19 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
 
     entry, contents = _changelog(original, proposed, draft)
     updates = _rust_files(root, proposed, crate_name) if cfg.language == "rust" else {}
+    policy = None
+    dated = stats.RELEASE_RE.search(original)
+    previous = base or (dated[1] if dated else None)
+    if previous is None or security_policy.minor_line(previous) != security_policy.minor_line(proposed):
+        security = root / "SECURITY.md"
+        if security.is_symlink():
+            raise KitError("SECURITY.md must be a regular file inside the package, not a symlink")
+        if security.is_file():
+            before = security.read_bytes().decode("utf-8")
+            after = security_policy.prepare(before, proposed)
+            if after != before:
+                policy = after
+
     print(f"Release {prefix}v{proposed}" + (f" (from v{base})" if base else " (first release)"))
     print("\n" + entry)
     if breaking:
@@ -411,6 +430,11 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
     print(f"  {changelog.relative_to(root)}")
     for path in updates:
         print(f"  {path.relative_to(root)} (package versions and inter-crate dependencies)")
+    if policy is not None:
+        print("  SECURITY.md (supported versions)")
+        if previous is not None:
+            print(f"  Set the support end date for {security_policy.minor_line(previous)} "
+                  "in the release PR (see the versioning skill).")
     if updates and (root / "Cargo.lock").is_file():
         print("  Cargo.lock (workspace package versions)")
 
@@ -428,6 +452,6 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
     selector = f" -f crate={crate_name}" if crate_name else ""
     print(f"  gh workflow run release.yml --ref main -f version={proposed}{selector}")
     if apply:
-        _write_release(root, updates, changelog, contents)
+        _write_release(root, updates, changelog, contents, policy)
         print("\nApplied the release plan.")
     return 0

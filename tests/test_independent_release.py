@@ -45,6 +45,7 @@ class IndependentRelease(PackageTestCase):
 
     def test_independent_release_does_not_change_other_versions_or_changelogs(self):
         second_before = (self.second / "Cargo.toml").read_bytes()
+        crate_policy = put(self.first, "SECURITY.md", "Crate-local notes.\n")
         root_before = (self.root / "Cargo.toml").read_bytes()
         with patch.object(ci, "required_bump", return_value=None), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(release.main(self.root, True, "0.1.1", FIRST), 0)
@@ -54,6 +55,8 @@ class IndependentRelease(PackageTestCase):
         self.assertNotIn("## [0.1.1]", (self.root / "CHANGELOG.md").read_text())
         self.assertEqual((self.second / "Cargo.toml").read_bytes(), second_before)
         self.assertEqual((self.root / "Cargo.toml").read_bytes(), root_before)
+        self.assertIn("| 0.1.x | until the next minor release |", (self.root / "SECURITY.md").read_text())
+        self.assertEqual(crate_policy.read_text(), "Crate-local notes.\n")
 
     def test_inherited_member_version_is_refused(self):
         replace(self.first, "Cargo.toml", 'version = "0.1.0"', "version.workspace = true")

@@ -826,6 +826,21 @@ def check_agents(root: Path, cfg: config.KitToml, r: Report) -> None:
         r.warn("security", "security-sensitive packages need design/threat-model.md before a release")
 
 
+def check_security_policy(root: Path, r: Report) -> None:
+    from . import security_policy, stats
+
+    path = root / "SECURITY.md"
+    if not path.is_file():
+        return  # The layout check reports a missing file.
+    if not (release := stats.latest_release(root)):
+        return
+    versions = security_policy.versions(path.read_text(encoding="utf-8"))
+    if not versions or any(version.lower() == "unreleased" for version in versions):
+        row = security_policy.support_row(security_policy.minor_line(release["version"]))
+        problem = "still lists unreleased" if versions else "has no version rows"
+        r.error("security", f"the supported-versions table {problem}; use `{row}`", "SECURITY.md")
+
+
 def check_vendored(root: Path, cfg: config.KitToml, r: Report) -> None:
     """The vendored skills equal the kit's skills at the pinned commit (not the latest kit)."""
     pinned = cfg.kit_commit
@@ -1035,6 +1050,7 @@ def run_checks(root: Path, network: bool = False, rev_range: str | None = None) 
     check_app(root, cfg, r)
     check_workflows(root, cfg, r)
     check_agents(root, cfg, r)
+    check_security_policy(root, r)
     check_vendored(root, cfg, r)
     check_parity(root, cfg, r, network)
     check_generated(root, cfg, r, network)

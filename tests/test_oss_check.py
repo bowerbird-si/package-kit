@@ -346,6 +346,43 @@ class LayoutTests(Checks):
         self.assertFinding(errors, "skills", "readme/extra.md is not in the pinned kit")
 
 
+class SecurityPolicyTests(Checks):
+    def setUp(self):
+        super().setUp()
+        self.root, _ = self.package("go", "original")
+
+    def test_unreleased_scaffold_passes_even_with_a_tag(self):
+        replace(self.root, "docs/index.md", "Generate demo values.",
+                "Generate demo values with a compact helper for Go applications.")
+        commit(self.root)
+        git(["tag", "v0.1.0"], self.root)
+        self.assertEqual(oss_check.run_checks(self.root).errors, [])
+
+    def test_released_package_needs_a_version_row_even_without_a_tag(self):
+        put(self.root, "CHANGELOG.md", "## [Unreleased]\n\n## [1.2.3] - 2026-12-01\n")
+        policy = self.root / "SECURITY.md"
+        text = policy.read_text()
+        for row in ("| unreleased | — |", "|unreleased| –|", "| unreleased| - |", "",
+                    "| 1.2.x | Current |\n| unreleased | — |"):
+            with self.subTest(row=row):
+                policy.write_text(text.replace("| unreleased | — |", row))
+                errors = oss_check.run_checks(self.root).errors
+                self.assertFinding(errors, "security", r"\| 1\.2\.x \| until the next minor release \|", "SECURITY.md")
+
+    def test_released_package_accepts_a_custom_support_table(self):
+        put(self.root, "CHANGELOG.md", "## [1.2.3] - 2026-12-01\n")
+        put(self.root, "SECURITY.md", "# Security policy\n\n## Supported versions\n\n"
+            "| Version | Support | Supported until |\n| --- | --- | --- |\n| 1.2.x | Active | — |\n")
+        self.assertFalse([f for f in oss_check.run_checks(self.root).errors if f.rule == "security"])
+
+    def test_missing_policy_is_reported_by_layout(self):
+        put(self.root, "CHANGELOG.md", "## [1.2.3] - 2026-12-01\n")
+        (self.root / "SECURITY.md").unlink()
+        errors = oss_check.run_checks(self.root).errors
+        self.assertFinding(errors, "layout", r"SECURITY\.md is missing")
+        self.assertFalse([f for f in errors if f.rule == "security"])
+
+
 class AiAttributionTests(unittest.TestCase):
     def test_ai_trailers_and_generated_lines_fail(self):
         for line in ["Co-Authored-By: Claude Opus 5.5 <agent@example.com>",

@@ -63,6 +63,92 @@ class ReleaseTests(GeneratedTestCase):
         self.assertIn("- **Breaking:** use the new interface", changelog)
         self.assertIn("### Fixed\n\n- **Breaking:** validate input", changelog)
 
+    def test_first_release_replaces_only_the_scaffold_row(self):
+        root = self.generate()
+        policy = root / "SECURITY.md"
+        scaffold = policy.read_text()
+        unrelated = "\n## Examples\n\n| Label | Value |\n| --- | --- |\n| unreleased | — |\n"
+        for dash in ("—", "–", "-"):
+            with self.subTest(dash=dash):
+                placeholder = f"  |  unreleased  |{dash} |  "
+                before = scaffold.replace("| unreleased | — |", placeholder) + unrelated
+                policy.write_bytes(before.replace("\n", "\r\n").encode())
+                changelog = root / "CHANGELOG.md"
+                original_changelog = changelog.read_bytes()
+                with patch.object(ci, "required_bump", return_value=None):
+                    self.assertEqual(release.main(root, apply=False, target="1.2.0"), 0)
+                    self.assertEqual(policy.read_bytes(), before.replace("\n", "\r\n").encode())
+                    self.assertEqual(release.main(root, apply=True, target="1.2.0"), 0)
+                expected = before.replace(placeholder, "| 1.2.x | until the next minor release |")
+                self.assertEqual(policy.read_bytes(), expected.replace("\n", "\r\n").encode())
+                changelog.write_bytes(original_changelog)
+
+    def test_patch_does_not_change_the_policy(self):
+        root = self.generate()
+        policy = root / "SECURITY.md"
+        policy.write_text(policy.read_text().replace("| unreleased | — |", "| 0.1.x | Current release |"))
+        before = policy.read_bytes()
+        # A dated release already prepared in the changelog counts even without a tag.
+        (root / "CHANGELOG.md").write_text("# Changelog\n\n## [0.1.0] - 2026-12-01\n")
+        with patch.object(ci, "required_bump", return_value=None), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(release.main(root, apply=True, target="0.1.1"), 0)
+        self.assertEqual(policy.read_bytes(), before)
+        self.assertNotIn("SECURITY.md", out.getvalue())
+
+    def test_new_release_line_inserts_row_and_prints_reminder(self):
+        root = self.generate()
+        policy = root / "SECURITY.md"
+        old_rows = "| 0.2.x | until the next minor release |\n| 0.1.x | 2026-12-31 |"
+        before = policy.read_text().replace("| unreleased | — |", old_rows)
+        policy.write_text(before)
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v0.2.4"], root)
+        with patch.object(ci, "required_bump", return_value="patch"), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(release.main(root, apply=True, target="0.3.0"), 0)
+        updated_rows = "| 0.3.x | until the next minor release |\n" + old_rows
+        self.assertEqual(policy.read_text(), before.replace(old_rows, updated_rows))
+        self.assertIn("Set the support end date for 0.2.x", out.getvalue())
+
+    def test_no_policy_is_not_created(self):
+        root = self.generate()
+        policy = root / "SECURITY.md"
+        policy.unlink()
+        with patch.object(ci, "required_bump", return_value=None):
+            self.assertEqual(release.main(root, apply=True, target=None), 0)
+        self.assertFalse(policy.exists())
+        self.assertIn("## [0.1.0] - ", (root / "CHANGELOG.md").read_text())
+
+    def test_symlinked_policy_is_rejected(self):
+        root = self.generate()
+        policy = root / "SECURITY.md"
+        outside = self.scratch / "outside.md"
+        policy.rename(outside)
+        before = outside.read_bytes()
+        policy.symlink_to(outside)
+        with patch.object(ci, "required_bump", return_value=None):
+            with self.assertRaisesRegex(KitError, r"SECURITY\.md .*symlink"):
+                release.main(root, apply=True, target=None)
+        self.assertTrue(policy.is_symlink())
+        self.assertEqual(outside.read_bytes(), before)
+
+    def test_failed_release_rolls_back_policy_and_other_files(self):
+        root = self.generate("rust")
+        lock = root / "Cargo.lock"
+        lock.write_text("version = 4\n")
+        paths = {root / name: (root / name).read_bytes()
+                 for name in ("Cargo.toml", "Cargo.lock", "CHANGELOG.md", "SECURITY.md")}
+
+        def fail_update(*_args):
+            self.assertIn("| 0.2.x | until the next minor release |", (root / "SECURITY.md").read_text())
+            self.assertIn('version = "0.2.0"', (root / "Cargo.toml").read_text())
+            lock.write_text("partially updated")
+            raise KitError("cargo update failed")
+
+        with patch.object(ci, "required_bump", return_value=None), patch.object(release, "run", fail_update):
+            with self.assertRaisesRegex(KitError, "cargo update failed"):
+                release.main(root, apply=True, target="0.2.0")
+        self.assertEqual({path: path.read_bytes() for path in paths}, paths)
+
     def test_rust_release_updates_workspace_and_local_requirements(self):
         root = self.generate("rust")
         self.commit(root, "chore: scaffold")
