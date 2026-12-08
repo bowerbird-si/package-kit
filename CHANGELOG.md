@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.13] - 2026-12-08
+
 ### Added
 
 - Go packages now run 32-bit tests in the `kit ci test-386` step. To opt out, set
