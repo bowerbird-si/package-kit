@@ -8,7 +8,7 @@ import tomllib
 from collections import defaultdict
 from pathlib import Path
 
-from . import ci, config, oss_check, security_policy
+from . import ci, config, installs, oss_check, security_policy
 from .util import KitError, git, run, tracked_files
 
 GROUPS = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
@@ -334,10 +334,11 @@ def _other_locks(root: Path) -> list[tuple[Path, list[tuple[str, str]]]]:
 
 
 def _write_release(root: Path, updates: dict[Path, str], changelog: Path, text: str,
-                   policy: str | None = None) -> None:
+                   policy: str | None = None, *, doc_updates: dict[Path, str] | None = None) -> None:
+    doc_updates = doc_updates or {}
     lock = root / "Cargo.lock"
     other_locks = _other_locks(root) if updates else []
-    originals = {path: path.read_bytes() for path in updates}
+    originals = {path: path.read_bytes() for path in (*updates, *doc_updates)}
     originals.update({path: path.read_bytes() for path, _ in other_locks})
     if changelog.is_file():
         originals[changelog] = changelog.read_bytes()
@@ -359,6 +360,8 @@ def _write_release(root: Path, updates: dict[Path, str], changelog: Path, text: 
             # Match the pre-bump path entries, not any published versions of the same crates.
             run(["cargo", "update", "--manifest-path", str(other.parent / "Cargo.toml"),
                  *[arg for name, version in packages for arg in ("-p", f"{name}@{version}")]], root)
+        for path, contents in doc_updates.items():
+            path.write_text(contents, encoding="utf-8", newline="")
         writing_changelog = True
         changelog.write_text(text)
     except (OSError, KitError, KeyboardInterrupt):
@@ -389,9 +392,9 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
         if not modules:
             raise KitError("no go.mod files found")
         prefixes = [ci.go_tag_prefix(root, module) for module in modules]
-        tags = [(tag, tag[len(prefix) + 1:]) for prefix in dict.fromkeys(prefixes)
-                if (tag := ci.latest_tag(root, prefix))]
-        tag, base = max(tags, key=lambda pair: _version(pair[1]), default=(None, None))
+        tags = {prefix: tag for prefix in dict.fromkeys(prefixes) if (tag := ci.latest_tag(root, prefix))}
+        baselines = ((tag, tag[len(prefix) + 1:]) for prefix, tag in tags.items())
+        tag, base = max(baselines, key=lambda pair: _version(pair[1]), default=(None, None))
         initial = "0.1.0"
     elif member:
         tag = ci.latest_tag(root, prefix)
@@ -430,6 +433,17 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
     policy = None
     dated = stats.RELEASE_RE.search(original)
     previous = base or (dated[1] if dated else None)
+    artifacts = []
+    if modules and (tags or not dated):
+        paths = installs.go_paths(cfg.name, modules)
+        artifacts = [paths[module] for module, tag_prefix in zip(modules, prefixes)
+                     if module in paths and tag_prefix not in tags]
+    elif cfg.language == "rust" and previous is None:
+        artifacts = [crate_name] if crate_name else [
+            m["package"]["name"] for _, m in members if oss_check.publishable(m)
+        ]
+    doc_updates = installs.release_updates(root, cfg.language, artifacts, cfg.name, proposed)
+
     line = security_policy.minor_line(proposed)
     new_line = previous is None or security_policy.minor_line(previous) != line
     if new_line:
@@ -452,6 +466,8 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
     print(f"  {changelog.relative_to(root)}")
     for path in updates:
         print(f"  {path.relative_to(root)} (package versions and inter-crate dependencies)")
+    for path in doc_updates:
+        print(f"  {path.relative_to(root)} (registry installs)")
     if policy is not None:
         print("  SECURITY.md (supported versions)")
         if previous is not None:
@@ -477,6 +493,6 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
     selector = f" -f crate={crate_name}" if crate_name else ""
     print(f"  gh workflow run release.yml --ref main -f version={proposed}{selector}")
     if apply:
-        _write_release(root, updates, changelog, contents, policy)
+        _write_release(root, updates, changelog, contents, policy, doc_updates=doc_updates)
         print("\nApplied the release plan.")
     return 0

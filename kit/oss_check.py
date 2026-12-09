@@ -955,6 +955,42 @@ def check_generated(root: Path, cfg: config.KitToml, r: Report, network: bool = 
         r.error("readme", f"the generated `{section}` section is stale; run `scripts/kit readme`", "README.md")
 
 
+def check_installs(root: Path, cfg: config.KitToml, r: Report) -> None:
+    from . import ci, installs, stats
+
+    if cfg.independent_crates:
+        versions = {name: row["version"] for name, row in stats.crate_releases(root).items()}
+    elif release := stats.latest_release(root):
+        if cfg.language == "rust":
+            _, members = cargo_manifests(root)
+            artifacts = [m["package"]["name"] for _, m in members if publishable(m)]
+        else:
+            artifacts = installs.go_paths(cfg.name, ci.go_modules(root)).values()
+        versions = dict.fromkeys(artifacts, release["version"])
+    else:
+        return
+    if not versions:
+        return
+
+    home = root / "docs/home.toml"
+    if home.is_file():
+        try:
+            install = tomllib.loads(home.read_text(encoding="utf-8")).get("install")
+        except (ValueError, OSError) as error:
+            r.error("install", f"could not read install metadata: {error}", "docs/home.toml")
+        else:
+            if isinstance(install, str):
+                for name, version in versions.items():
+                    for line in installs.stale(install, cfg.language, name, version):
+                        r.error("install", f"{name} is released, use `{line}`", "docs/home.toml")
+    readme = root / "README.md"
+    if readme.is_file():
+        body = readme.read_text(encoding="utf-8")
+        for name, version in versions.items():
+            for line in installs.stale(body, cfg.language, name, version):
+                r.warn("install", f"{name} is released, use `{line}`", "README.md")
+
+
 def check_docs(root: Path, cfg: config.KitToml, r: Report, network: bool) -> None:
     from . import docs_validator
     try:
@@ -1049,6 +1085,7 @@ def run_checks(root: Path, network: bool = False, rev_range: str | None = None) 
     check_vendored(root, cfg, r)
     check_parity(root, cfg, r, network)
     check_generated(root, cfg, r, network)
+    check_installs(root, cfg, r)
     check_docs(root, cfg, r, network)
     if rev_range:
         check_commits(root, r, rev_range)
