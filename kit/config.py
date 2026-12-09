@@ -28,7 +28,7 @@ KNOWN = {
     "package": {"name", "slug", "language", "kind", "description", "status", "maintenance",
                 "security_sensitive", "trust_line", "used_in_bowerbird", "laravel", "independent_crates", "license"},
     "app": {"bin", "binaries", "image", "targets"},
-    "ci": {"services", "env", "skip", "run_examples"},
+    "ci": {"services", "env", "skip", "run_examples", "test_386_exclude"},
     "oss_check": {"third_party", "allow_emails"},
     "readme": {"listed", "parity_badge", "scorecard_badge", "twin", "related"},
     "lifecycle": {"last_supported_framework", "successor", "security_reports"},
@@ -72,6 +72,7 @@ class KitToml:
     env: dict[str, str] = field(default_factory=dict)
     skip: dict[str, str] = field(default_factory=dict)
     run_examples: list[str] = field(default_factory=list)
+    test_386_exclude: list[str] = field(default_factory=list)
     third_party: list[str] = field(default_factory=list)
     allow_emails: list[str] = field(default_factory=list)
     lifecycle: dict[str, str] = field(default_factory=dict)
@@ -153,6 +154,29 @@ def _related(settings: dict, own_name: str, twin: str | None) -> tuple[RelatedPa
             raise KitError(f"{where} why must not contain a link")
         related.append(RelatedPackage(name, why))
     return tuple(related)
+
+
+def _test_386_exclude(ci: dict, language: str) -> list[str]:
+    where = "kit.toml [ci] test_386_exclude"
+    if "test_386_exclude" not in ci:
+        return []
+    if language != "go":
+        raise KitError(f"{where} is only for Go packages")
+    patterns = _type(ci["test_386_exclude"], list, where)
+    seen = set()
+    for pattern in patterns:
+        _type(pattern, str, f"{where} entry")
+        parts = pattern.removeprefix("./").split("/")
+        if parts[-1] == "...":
+            parts.pop()
+        if (not pattern.startswith("./") or re.search(r"[\s\\:\x00-\x1f\x7f]", pattern)
+                or any(not part or ".." in part for part in parts)):
+            raise KitError(f"{where} {pattern!r}: use a module-relative Go package pattern "
+                           "starting with ./, with ... only as the final component and no ..")
+        if pattern in seen:
+            raise KitError(f"{where}: duplicate pattern {pattern!r}")
+        seen.add(pattern)
+    return patterns
 
 
 def load(root: Path) -> KitToml:
@@ -267,6 +291,7 @@ def parse(path: Path, text: str) -> KitToml:
         readme_twin=twin, related=_related(readme, name, twin or _automatic_twin(name, language)),
         services=services, env={str(k): str(v) for k, v in env.items()}, skip=skip,
         run_examples=_type(ci.get("run_examples", []), list, "kit.toml [ci] run_examples"),
+        test_386_exclude=_test_386_exclude(ci, language),
         third_party=_type(oss.get("third_party", []), list, "kit.toml [oss_check] third_party"),
         allow_emails=_type(oss.get("allow_emails", []), list, "kit.toml [oss_check] allow_emails"),
         lifecycle={str(k): str(v) for k, v in lifecycle.items()},

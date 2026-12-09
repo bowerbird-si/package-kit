@@ -38,6 +38,9 @@ scorecard_badge = false         # true once an OpenSSF Scorecard report is publi
 [ci]
 services = []                   # postgres, redis, mysql: started by `kit ci` in CI
 run_examples = []               # examples to run, not just build
+{{#go}}
+# test_386_exclude = ["./pagination/..."]  # packages that can't build for 386
+{{/go}}
 
 [ci.env]
 # TEST_DATABASE_URL = "{postgres_url}"

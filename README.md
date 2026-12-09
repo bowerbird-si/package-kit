@@ -41,7 +41,12 @@ In a package, `scripts/kit` runs the kit at the commit `kit.toml` pins:
 
 For Go packages, `scripts/kit ci test-386` runs the tests with `GOARCH=386` and cgo disabled
 on x86 hosts. On other hosts it checks the 386 build with `go vet` and skips running the tests.
-If a package cannot build for 386, set `test-386` under `[ci.skip]` with a sentence explaining why.
+If only part of the module cannot build for 386, set `[ci] test_386_exclude` to a list of
+module-relative package patterns such as `["./pagination/...", "./adapter"]`. Start each pattern
+with `./` and add `/...` to include subpackages. The step resolves the patterns on the host
+architecture and tests or vets the remaining packages on 386. Each pattern must match at least
+one package. Excluded packages can still be built if a remaining package imports them. To skip
+the entire step, set `test-386` under `[ci.skip]` with a sentence explaining why.
 
 To move a package to a newer kit, run `scripts/kit upgrade --to kit-vX.Y.Z` from the package.
 You can also pass a full commit SHA. The wrapper fetches the target from the official kit repository
@@ -83,6 +88,7 @@ scorecard_badge = false  # once an OpenSSF Scorecard report is published
 [ci]
 services = []            # postgres, redis, mysql: started by kit ci in CI
 run_examples = []        # examples to run, not just build
+# test_386_exclude = ["./pagination/..."]  # Go only, omit these packages from test-386
 
 [ci.env]                 # environment for tests; {postgres_url}, {redis_url}, {mysql_url} expand
 [ci.skip]                # step = "the reason, in a sentence"

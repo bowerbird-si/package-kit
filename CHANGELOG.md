@@ -5,6 +5,10 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Go modules can exclude individual packages from `kit ci test-386` with `[ci] test_386_exclude`.
+
 ## [0.3.13] - 2026-12-08
 
 ### Added

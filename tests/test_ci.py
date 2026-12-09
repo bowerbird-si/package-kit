@@ -10,7 +10,7 @@ from argparse import Namespace
 from pathlib import Path
 from unittest.mock import call, patch
 
-from kit import ci, go_proxy, new
+from kit import ci, config, go_proxy, new
 from kit.util import KitError, git
 
 
@@ -46,6 +46,10 @@ class GeneratedTestCase(unittest.TestCase):
 
 
 class CITests(GeneratedTestCase):
+    def exclude_386(self, root, value):
+        path = root / "kit.toml"
+        path.write_text(path.read_text().replace("[ci]\n", f"[ci]\ntest_386_exclude = {value}\n", 1))
+
     def test_list_rust_port_and_go_original(self):
         for language, kind, expected, absent in [
             ("rust", "port", ["clippy", "msrv", "deny", "parity"], ["gofmt", "minimum", "test-386"]),
@@ -83,8 +87,91 @@ class CITests(GeneratedTestCase):
         self.assertIn("SKIP  test-386", output.getvalue())
         self.assertIn("The 386 tests run on x86 hosts and in CI.", output.getvalue())
 
+    def test_test_386_exclude_validates_go_patterns(self):
+        root = self.generate()
+        settings = (root / "kit.toml").read_text()
+        self.assertIn('# test_386_exclude = ["./pagination/..."]', settings)
+        cases = [
+            ('"./adapter"', "must be a list"),
+            ('[1]', "must be a str"),
+            ('["adapter"]', "module-relative"),
+            ('["/adapter"]', "module-relative"),
+            ('["C:/adapter"]', "module-relative"),
+            ('[".//adapter"]', "module-relative"),
+            ('["./"]', "module-relative"),
+            ('["./a/../adapter"]', "module-relative"),
+            ('["./a/.../adapter"]', "module-relative"),
+            ('["./adapter..."]', "module-relative"),
+            ('["./adapter", "./adapter"]', "duplicate pattern"),
+        ]
+        for value, error in cases:
+            with self.subTest(value=value):
+                (root / "kit.toml").write_text(settings)
+                self.exclude_386(root, value)
+                with self.assertRaisesRegex(KitError, f"test_386_exclude.*{error}"):
+                    config.load(root)
+
+    def test_test_386_exclude_is_go_only(self):
+        root = self.generate("rust")
+        self.assertNotIn("test_386_exclude", (root / "kit.toml").read_text())
+        self.exclude_386(root, "[]")
+        with self.assertRaisesRegex(KitError, "test_386_exclude is only for Go packages"):
+            config.load(root)
+
+    def test_go_test_386_excludes_packages_on_x86_and_arm64(self):
+        root = self.generate()
+        self.exclude_386(root, '["./pagination/...", "./adapter"]')
+        for arch, command, status in (("amd64", "test", "PASS"), ("arm64", "vet", "SKIP")):
+            with self.subTest(arch=arch), patch.object(ci, "run") as run, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                run.side_effect = [
+                    subprocess.CompletedProcess([], 0, stdout) for stdout in (
+                        f"{arch}\n",
+                        "example.test/mod\nexample.test/mod/adapter\nexample.test/mod/pagination\n"
+                        "example.test/mod/pagination/internal\nexample.test/mod/other\n",
+                        "example.test/mod/pagination\nexample.test/mod/pagination/internal\n",
+                        "example.test/mod/adapter\n",
+                        "",
+                    )
+                ]
+                self.assertEqual(ci.main(root, ["test-386"], list_only=False), 0)
+                host_env = {"GOARCH": arch}
+                self.assertEqual(run.call_args_list, [
+                    call(["go", "env", "GOHOSTARCH"], root, capture=True),
+                    call(["go", "list", "./..."], root, env=host_env, capture=True),
+                    call(["go", "list", "-e", "./pagination/..."], root, env=host_env, capture=True),
+                    call(["go", "list", "-e", "./adapter"], root, env=host_env, capture=True),
+                    call(["go", command, "example.test/mod", "example.test/mod/other"], root,
+                         env={"GOARCH": "386", "CGO_ENABLED": "0"}),
+                ])
+                self.assertIn(
+                    "Excluded from test-386: example.test/mod/adapter, example.test/mod/pagination, "
+                    "example.test/mod/pagination/internal", output.getvalue())
+                self.assertIn(f"{status}  test-386", output.getvalue())
+
+    def test_go_test_386_rejects_stale_patterns_and_excluding_everything(self):
+        root = self.generate()
+        settings = (root / "kit.toml").read_text()
+        for pattern, matches, error in [
+            ("./missing", "./missing\n", "test_386_exclude ./missing matches no package; remove it"),
+            ("./missing/...", "", "test_386_exclude ./missing/... matches no package; remove it"),
+            ("./...", "example.test/mod\n", "use [ci.skip] test-386 instead"),
+        ]:
+            with self.subTest(pattern=pattern), patch.object(ci, "run") as run, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                (root / "kit.toml").write_text(settings)
+                self.exclude_386(root, json.dumps([pattern]))
+                run.side_effect = [
+                    subprocess.CompletedProcess([], 0, stdout)
+                    for stdout in ("amd64\n", "example.test/mod\n", matches)
+                ]
+                self.assertEqual(ci.main(root, ["test-386"], list_only=False), 1)
+                self.assertIn(error, output.getvalue())
+                self.assertEqual(run.call_count, 3)
+
     def test_go_test_386_accepts_configured_skip(self):
         root = self.generate()
+        self.exclude_386(root, '["./missing"]')
         with (root / "kit.toml").open("a") as file:
             file.write('test-386 = "A dependency does not build for 386."\n')
         with patch.object(ci, "run") as run, contextlib.redirect_stdout(io.StringIO()) as output:

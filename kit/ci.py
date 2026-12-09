@@ -425,14 +425,33 @@ def _gofmt(root: Path) -> None:
         raise KitError("gofmt found unformatted files:\n" + "\n".join(unformatted))
 
 
-def _go_test_386(root: Path) -> None:
+def _go_test_386(root: Path, exclude: list[str]) -> None:
     host = run(["go", "env", "GOHOSTARCH"], root, capture=True).stdout.strip()
+    # Without exclusions, keep discovery on 386 so 386-only packages are tested too.
+    packages = ["./..."]
+    if exclude:
+        host_env = {"GOARCH": host}
+        discovered = run(["go", "list", "./..."], root, env=host_env, capture=True).stdout.splitlines()
+        module_packages = set(discovered)
+        excluded = set()
+        for pattern in exclude:
+            # With -e, a missing literal path yields a placeholder instead of an
+            # error. Only import paths from the successful module listing count.
+            matches = run(["go", "list", "-e", pattern], root, env=host_env, capture=True).stdout.splitlines()
+            matched = module_packages.intersection(matches)
+            if not matched:
+                raise KitError(f"test_386_exclude {pattern} matches no package; remove it")
+            excluded.update(matched)
+        packages = [package for package in discovered if package not in excluded]
+        print("Excluded from test-386: " + ", ".join(sorted(excluded)), flush=True)
+        if not packages:
+            raise KitError("test_386_exclude excludes every package; use [ci.skip] test-386 instead")
     env = {"GOARCH": "386", "CGO_ENABLED": "0"}
     if host in {"amd64", "386"}:
-        run(["go", "test", "./..."], root, env=env)
+        run(["go", "test", *packages], root, env=env)
         return
     # Vet checks the 386 build, including test sources, without executing a 386 binary.
-    run(["go", "vet", "./..."], root, env=env)
+    run(["go", "vet", *packages], root, env=env)
     raise SkipStep("386 build checked with go vet. The 386 tests run on x86 hosts and in CI.")
 
 
@@ -584,7 +603,7 @@ def _steps(root: Path, cfg: config.KitToml) -> dict:
             "vet": ("Check Go code with go vet", lambda: run(["go", "vet", "./..."], root)),
             "tidy": ("Check that go.mod and go.sum are tidy", lambda: run(["go", "mod", "tidy", "-diff"], root)),
             "test": ("Run Go tests with the race detector", lambda: run(["go", "test", "-race", "./..."], root)),
-            "test-386": ("Run Go tests on 32-bit GOARCH=386", lambda: _go_test_386(root)),
+            "test-386": ("Run Go tests on 32-bit GOARCH=386", lambda: _go_test_386(root, cfg.test_386_exclude)),
             "minimum": ("Vet and test with the exact minimum Go version", lambda: _go_minimum(root)),
             "staticcheck": ("Lint Go code with Staticcheck", lambda: _go_tool(STATICCHECK, root, "./...")),
             "govulncheck": ("Check Go dependencies for reachable vulnerabilities", lambda: _go_tool(
