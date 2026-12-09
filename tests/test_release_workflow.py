@@ -1736,8 +1736,9 @@ class GitHubReadTests(unittest.TestCase):
             self.assertEqual(util.claim_read_token(), "read-token")
             self.assertNotIn(util.READ_TOKEN_ENV, os.environ)
             self.assertEqual(release_setup.GitHub("bowerbird-si/x", None, public=True).read_token, "read-token")
-            self.assertNotIn("read-token", subprocess.run([sys.executable, "-c", "import os; print(os.environ)"],
-                                                          capture_output=True, text=True).stdout)
+            child = subprocess.run([sys.executable, "-c",
+                                    "import os, sys; sys.exit(sys.argv[1] in os.environ)", util.READ_TOKEN_ENV])
+            self.assertEqual(child.returncode, 0)
 
     def test_release_asset_upload_uses_in_process_api_by_release_id(self):
         with tempfile.TemporaryDirectory() as temp:
