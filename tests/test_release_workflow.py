@@ -1537,9 +1537,11 @@ class WorkflowTests(GeneratedTestCase):
             self.assertNotIn("actions/download-artifact@", original)
             verify_job = original.split("\n  verify:\n", 1)[1].split("\n  tag:\n", 1)[0]
             self.assertIn("    permissions:\n      contents: read\n", verify_job)
-            self.assertEqual(verify_job.count("GH_TOKEN: ${{ github.token }}"), 1)
+            self.assertEqual(verify_job.count("KIT_GITHUB_READ_TOKEN: ${{ github.token }}"), 1)
+            self.assertNotIn("GH_TOKEN:", verify_job)
+            self.assertNotIn("GITHUB_TOKEN:", verify_job)
             verify_step = verify_job.split("- name: Verify the release\n", 1)[1].split("\n      - name: ", 1)[0]
-            self.assertIn("          GH_TOKEN: ${{ github.token }}\n", verify_step)
+            self.assertIn("          KIT_GITHUB_READ_TOKEN: ${{ github.token }}\n", verify_step)
             for step in original.split("\n      - name: ")[1:]:
                 if "kit/bin/kit" in step:
                     self.assertTrue(

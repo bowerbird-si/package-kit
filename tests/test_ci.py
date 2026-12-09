@@ -3,6 +3,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 import urllib.error
@@ -11,7 +12,7 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 from kit import ci, config, go_proxy, new
-from kit.util import KitError, git
+from kit.util import KIT_ROOT, KitError, git
 
 
 class GeneratedTestCase(unittest.TestCase):
@@ -46,6 +47,25 @@ class GeneratedTestCase(unittest.TestCase):
 
 
 class CITests(GeneratedTestCase):
+    def test_test_process_does_not_inherit_the_read_token(self):
+        root = self.generate("rust")
+        # Exercise the real CLI and subprocess path without requiring a Rust toolchain.
+        cargo = self.scratch / "cargo"
+        cargo.write_text(
+            "#!/bin/sh\n"
+            '[ "$1" = test ] || exit 1\n'
+            '[ -z "${KIT_GITHUB_READ_TOKEN+x}${GH_TOKEN+x}${GITHUB_TOKEN+x}" ] || exit 1\n'
+            'printf "package test ran without a GitHub token\\n"\n'
+        )
+        cargo.chmod(0o755)
+        env = {key: value for key, value in os.environ.items() if key not in {"GH_TOKEN", "GITHUB_TOKEN"}}
+        env.update(PATH=f"{self.scratch}{os.pathsep}{os.defpath}", KIT_GITHUB_READ_TOKEN="test-read-token")
+        result = subprocess.run([sys.executable, "-I", str(KIT_ROOT / "bin/kit"),
+                                 "--root", str(root), "ci", "test"],
+                                env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("package test ran without a GitHub token\n", result.stdout)
+
     def exclude_386(self, root, value):
         path = root / "kit.toml"
         path.write_text(path.read_text().replace("[ci]\n", f"[ci]\ntest_386_exclude = {value}\n", 1))

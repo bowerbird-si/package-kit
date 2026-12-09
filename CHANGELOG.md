@@ -5,6 +5,10 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Release verification and PR CI pass the GitHub read token so package builds and tests do not inherit it.
+
 ## [0.3.14] - 2026-12-09
 
 ### Added

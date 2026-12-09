@@ -57,7 +57,7 @@ jobs:
       - name: Verify the release
         id: verify
         env:
-          GH_TOKEN: ${{ github.token }}
+          KIT_GITHUB_READ_TOKEN: ${{ github.token }}
           GOPROXY: https://proxy.golang.org
         run: |
           python3 -I kit/bin/kit --root package release verify --version "$VERSION"

@@ -79,7 +79,7 @@ jobs:
 
       - name: kit ci
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          KIT_GITHUB_READ_TOKEN: ${{ github.token }}
           KIT_ARTIFACTS_DIR: ${{ runner.temp }}/kit-artifacts
         run: python3 .bowerbird-kit/bin/kit --root "$PACKAGE" ci
 
