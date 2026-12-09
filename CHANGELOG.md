@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.16] - 2026-12-09
+
 ### Fixed
 
 - First releases switch the package's own git install snippets to registry installs. `oss-check`
