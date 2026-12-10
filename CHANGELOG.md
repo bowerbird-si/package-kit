@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.18] - 2026-12-10
+
 ### Fixed
 
 - Check crates.io manifest limits before tagging, suggest publishable port keywords, and show bootstrap upload rejection details.
