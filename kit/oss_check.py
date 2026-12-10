@@ -1008,7 +1008,17 @@ def check_docs(root: Path, cfg: config.KitToml, r: Report, network: bool) -> Non
 DOCS_CATALOGUE = "https://raw.githubusercontent.com/bowerbird-si/docs/main/packages.toml"
 
 
-def check_listing(root: Path, cfg: config.KitToml, r: Report) -> None:
+def check_released_listing(root: Path, r: Report) -> bool:
+    from . import readme, stats
+
+    if readme._readme_flags(root).get("listed") is False and stats.latest_release(root):
+        r.warn("listing", "the package is released but `[readme] listed = false`; "
+                          "set it to true so the docs site can list it", "kit.toml")
+        return True
+    return False
+
+
+def check_listing(root: Path, cfg: config.KitToml, r: Report, *, warned_unlisted: bool = False) -> None:
     """Warn when the docs catalogue lists the package but kit.toml says `listed = false` (or the reverse)."""
     try:
         req = urllib.request.Request(DOCS_CATALOGUE, headers={"User-Agent": "bowerbird-kit"})
@@ -1017,6 +1027,8 @@ def check_listing(root: Path, cfg: config.KitToml, r: Report) -> None:
     except (urllib.error.URLError, TimeoutError, ValueError, tomllib.TOMLDecodeError) as error:
         r.warn("listing", f"could not read the docs catalogue: {error}")
         return
+    if warned_unlisted:
+        return  # The local warning already tells the maintainer to set listed = true.
     slugs = {p.get("slug") for p in catalogue.get("package", []) if isinstance(p, dict)}
     from . import readme as readme_mod
     listed = readme_mod.listed(root)
@@ -1086,12 +1098,13 @@ def run_checks(root: Path, network: bool = False, rev_range: str | None = None) 
     check_parity(root, cfg, r, network)
     check_generated(root, cfg, r, network)
     check_installs(root, cfg, r)
+    warned_unlisted = check_released_listing(root, r)
     check_docs(root, cfg, r, network)
     if rev_range:
         check_commits(root, r, rev_range)
     if network:
         check_github(root, cfg, r)
-        check_listing(root, cfg, r)
+        check_listing(root, cfg, r, warned_unlisted=warned_unlisted)
     return r
 
 

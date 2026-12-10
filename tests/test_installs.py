@@ -43,7 +43,12 @@ class InstallTests(PackageTestCase):
         page = put(root, "docs/guide/example.md", f'{CRATE} = {{ git = "{REPO}.git", branch = "main" }}\n')
         metadata = home(root, f'{CRATE} = {{ branch = "main", git = "{REPO}" }}')
         contributor = put(root, "CONTRIBUTING.md", unchanged + GIT_INSTALL)
+        settings = root / "kit.toml"
+        before = settings.read_bytes().replace(b"\n", b"\r\n")
+        settings.write_bytes(before)
         plan = self.apply(root, "0.3.4")
+        self.assertIn("kit.toml ([readme] listed = true)", plan)
+        self.assertEqual(settings.read_bytes(), before.replace(b"listed = false", b"listed = true", 1))
         self.assertEqual(readme.read_text(), f"cargo add {CRATE}\n{unchanged}")
         self.assertEqual(page.read_text(), f'{CRATE} = "0.3"\n')
         self.assertEqual(tomllib.loads(metadata.read_text())["install"], f'{CRATE} = "0.3"')
@@ -67,13 +72,31 @@ class InstallTests(PackageTestCase):
         self.assertEqual(page.read_text(), f"go get {submodule}\n")
         self.assertEqual(tomllib.loads(metadata.read_text())["install"], f"go get {MODULE}")
 
+    def test_first_release_adds_missing_listing_key(self):
+        for table_present in (True, False):
+            with self.subTest(table_present=table_present):
+                root, _ = self.package("go" if table_present else "rust", "original")
+                settings = root / "kit.toml"
+                original = settings.read_text()
+                if table_present:
+                    before = original.replace(next(line for line in original.splitlines(keepends=True)
+                                                   if line.startswith("listed = ")), "")
+                    after = before.replace("[readme]\n", "[readme]\nlisted = true\n")
+                else:
+                    start, end = original.index("[readme]"), original.index("[ci]")
+                    before = original[:start] + original[end:]
+                    after = before.replace("[ci]\n", "[readme]\nlisted = true\n\n[ci]\n")
+                settings.write_text(before)
+                self.assertIn("kit.toml ([readme] listed = true)", self.apply(root))
+                self.assertEqual(settings.read_text(), after)
+
     def test_later_release_does_not_change_any_install_files(self):
         root, _ = self.package("rust", "original")
         readme = put(root, "README.md", GIT_INSTALL)
         page = put(root, "docs/guide/example.md", GIT_INSTALL)
         metadata = home(root, GIT_INSTALL)
         put(root, "CHANGELOG.md", DATED)
-        before = {path: path.read_bytes() for path in (readme, page, metadata)}
+        before = {path: path.read_bytes() for path in (readme, page, metadata, root / "kit.toml")}
         for tag in (None, "v0.2.3"):
             with self.subTest(tag=tag):
                 if tag:
@@ -81,6 +104,7 @@ class InstallTests(PackageTestCase):
                     git(["tag", tag], root)
                 plan = self.apply(root, "0.2.4" if not tag else "0.2.5")
                 self.assertNotIn("(registry installs)", plan)
+                self.assertNotIn("kit.toml ([readme] listed = true)", plan)
                 self.assertEqual({path: path.read_bytes() for path in before}, before)
 
     def test_new_go_module_in_a_released_package_rewrites_only_its_install(self):
@@ -103,13 +127,36 @@ class InstallTests(PackageTestCase):
         sibling_install = f"cargo add sibling --git {REPO}"
         readme = put(root, "README.md", f"{GIT_INSTALL}\n{sibling_install}\n")
         metadata = home(root, sibling_install)
-        self.apply(root, crate=CRATE)
+        self.assertIn("kit.toml ([readme] listed = true)", self.apply(root, crate=CRATE))
+        settings = root / "kit.toml"
+        self.assertIs(tomllib.loads(settings.read_text())["readme"]["listed"], True)
         self.assertEqual(readme.read_text(), f"cargo add {CRATE}\n{sibling_install}\n")
         self.assertEqual(tomllib.loads(metadata.read_text())["install"], sibling_install)
         self.assertEqual(self.findings(root), [])
         home(root, GIT_INSTALL)
         self.assertEqual([f.message for f in self.findings(root)],
                          [f"{CRATE} is released, use `cargo add {CRATE}`"])
+
+        replace(root, "kit.toml", "listed = true", "listed = false")
+        before = settings.read_bytes()
+        plan = self.apply(root, crate="sibling")
+        self.assertNotIn("kit.toml ([readme] listed = true)", plan)
+        self.assertEqual(settings.read_bytes(), before)
+        self.assertIn("cargo add sibling\n", readme.read_text())
+
+    def test_release_refuses_symlinked_kit_toml_before_any_write(self):
+        root, _ = self.package("rust", "original")
+        changelog = root / "CHANGELOG.md"
+        before = changelog.read_bytes()
+        settings = root / "kit.toml"
+        contents = settings.read_bytes()
+        outside = settings.rename(self.scratch / "kit.toml")
+        settings.symlink_to(outside)
+        with self.assertRaisesRegex(KitError, "kit.toml must not be a symlink"):
+            self.apply(root)
+        self.assertEqual(changelog.read_bytes(), before)
+        self.assertTrue(settings.is_symlink())
+        self.assertEqual(outside.read_bytes(), contents)
 
     def test_first_release_refuses_symlinked_home_before_any_write(self):
         root, _ = self.package("rust", "original")
@@ -124,17 +171,19 @@ class InstallTests(PackageTestCase):
         self.assertEqual(readme.read_text(), GIT_INSTALL)
         self.assertIn(GIT_INSTALL, outside.read_text())
 
-    def test_changelog_write_failure_rolls_back_documentation_and_policy(self):
+    def test_changelog_write_failure_rolls_back_documentation_policy_and_listing(self):
         root, _ = self.package("rust", "original")
         readme = put(root, "README.md", GIT_INSTALL)
         metadata = home(root, GIT_INSTALL)
         changelog = root / "CHANGELOG.md"
         policy = root / "SECURITY.md"
-        before = {path: path.read_bytes() for path in (readme, metadata, changelog, policy)}
+        settings = root / "kit.toml"
+        before = {path: path.read_bytes() for path in (readme, metadata, changelog, policy, settings)}
         write_text = Path.write_text
 
         def fail_changelog(path, *args, **kwargs):
             if path == changelog:
+                self.assertIs(tomllib.loads(settings.read_text())["readme"]["listed"], True)
                 raise OSError("test changelog write failure")
             return write_text(path, *args, **kwargs)
 

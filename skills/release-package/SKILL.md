@@ -66,12 +66,11 @@ A first release's draft leaves out `fix:` commits, which fixed unreleased work; 
 under Changed. A `Changelog: skip` trailer leaves a commit out of any draft without changing the version.
 The command also updates the supported-versions table in `SECURITY.md`. When the release starts a new
 minor or major line, set the previous line's end date by hand (the `versioning` skill).
+`kit release --apply` also sets `[readme] listed = true` at the first release.
 In the same pull request:
 
 - set `[package] status` to `alpha`, `beta` or `stable` for the first release. The dated changelog
   section triggers the `oss-check` requirement.
-- set `[readme] listed = true` if the package's listing on the docs site is approved, so the tagged
-  commit is one the site can list.
 - run `scripts/kit readme`.
 
 Open a pull request titled `chore(release): vX.Y.Z`. Fast-forward it to `main` after CI passes.

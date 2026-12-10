@@ -1,3 +1,4 @@
+import io
 import re
 import unittest
 import os
@@ -26,6 +27,34 @@ class Checks(PackageTestCase):
     def assertFinding(self, findings, rule, pattern, where=None):
         matching = [f for f in findings if f.rule == rule and (where is None or f.where == where)]
         self.assertRegex("\n".join(f.message for f in matching), pattern, [str(f) for f in findings])
+
+
+class ListingTests(PackageTestCase):
+    def test_released_unlisted_warning_and_catalogue_deduplication(self):
+        root, cfg = self.package("rust", "original")
+        catalogue = f'[[package]]\nslug = "{cfg.slug}"\n'.encode()
+
+        def findings(network=False):
+            with (patch.object(oss_check, "check_github"),
+                  patch.object(oss_check, "check_docs"),
+                  patch.object(oss_check, "check_generated"),
+                  patch.object(oss_check.urllib.request, "urlopen", return_value=io.BytesIO(catalogue))):
+                report = oss_check.run_checks(root, network=network)
+            return [f for f in report.findings if f.rule == "listing"]
+
+        self.assertEqual(findings(), [])
+        self.assertIn("the docs site lists this package", findings(network=True)[0].message)
+        put(root, "CHANGELOG.md", "## [0.1.0] - 2026-12-01\n")
+        for network in (False, True):
+            with self.subTest(network=network):
+                self.assertEqual([(f.warning, f.where, f.message) for f in findings(network)], [
+                    (True, "kit.toml", "the package is released but `[readme] listed = false`; "
+                                       "set it to true so the docs site can list it"),
+                ])
+        replace(root, "kit.toml", "listed = false", "listed = true")
+        self.assertEqual(findings(network=True), [])
+        catalogue = b""
+        self.assertIn("the docs catalogue doesn't list this package yet", findings(network=True)[0].message)
 
 
 class PrivacyTests(Checks):

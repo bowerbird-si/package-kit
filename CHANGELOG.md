@@ -5,6 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- First releases set `[readme] listed = true` so the docs site can list the package. `oss-check` warns
+  when a released package still sets it to false.
+
 ## [0.3.16] - 2026-12-09
 
 ### Fixed

@@ -333,6 +333,46 @@ def _other_locks(root: Path) -> list[tuple[Path, list[tuple[str, str]]]]:
     return found
 
 
+def _listing_update(path: Path) -> str | None:
+    """Set the listing flag without reformatting the package's TOML."""
+    text = path.read_bytes().decode("utf-8")
+    expected = tomllib.loads(text)
+    readme = expected.setdefault("readme", {})
+    listed = readme.get("listed")
+    if listed is True:
+        return None
+    readme["listed"] = True
+
+    if listed is False:
+        # Validate each candidate so a lookalike line inside a multiline string is never edited.
+        for match in re.finditer(r"""(?m)^[ \t]*(?:listed|"listed"|'listed')[ \t]*=[ \t]*(false)(?=[ \t]*(?:#|\r?$))""", text):
+            candidate = text[:match.start(1)] + "true" + text[match.end(1):]
+            if tomllib.loads(candidate) == expected:
+                return candidate
+    elif listed is None:
+        newline = "\r\n" if "\r\n" in text else "\n"
+        header = re.search(r"""(?m)^[ \t]*\[[ \t]*(?:readme|"readme"|'readme')[ \t]*\][ \t]*(?:#[^\r\n]*)?(\r?\n|$)""", text)
+        if header:
+            at = header.end()
+            candidate = text[:at] + ("" if header[1] else newline) + "listed = true" + newline + text[at:]
+        else:
+            # The template puts [readme] before [ci].
+            next_section = re.search(r"(?m)^[ \t]*\[\[?[ \t]*(?:readme\.|ci(?:\.|[ \t]*\]))", text)
+            at = next_section.start() if next_section else len(text)
+            before = text[:at]
+            if before and not before.endswith(newline * 2):
+                before += newline if before.endswith(newline) else newline * 2
+            candidate = before + "[readme]" + newline + "listed = true" + newline
+            if at < len(text):
+                candidate += newline + text[at:]
+        try:
+            if tomllib.loads(candidate) == expected:
+                return candidate
+        except tomllib.TOMLDecodeError:
+            pass
+    raise KitError("kit.toml: could not set [readme] listed = true; use a [readme] table with a boolean listed key")
+
+
 def _write_release(root: Path, updates: dict[Path, str], changelog: Path, text: str,
                    policy: str | None = None, *, doc_updates: dict[Path, str] | None = None) -> None:
     doc_updates = doc_updates or {}
@@ -381,6 +421,8 @@ def main(root: Path, apply: bool, target: str | None, crate_name: str | None = N
 
 def _release(root: Path, apply: bool, target: str | None, crate_name: str | None = None) -> int:
     from . import release_target, stats
+    if (root / "kit.toml").is_symlink():
+        raise KitError("kit.toml must not be a symlink")
     cfg = config.load(root)
     member = release_target.member(root, cfg, crate_name)
     prefix = f"{crate_name}/" if crate_name else ""
@@ -443,6 +485,14 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
             m["package"]["name"] for _, m in members if oss_check.publishable(m)
         ]
     doc_updates = installs.release_updates(root, cfg.language, artifacts, cfg.name, proposed)
+    first_package_release = previous is None
+    if first_package_release and member:
+        _, workspace = oss_check.cargo_manifests(root)
+        first_package_release = not stats.crate_releases(root) and not any(
+            ci.latest_tag(root, m["package"]["name"] + "/")
+            for _, m in workspace if oss_check.publishable(m) and m["package"]["name"] != crate_name
+        )
+    listing = _listing_update(cfg.path) if first_package_release else None
 
     line = security_policy.minor_line(proposed)
     new_line = previous is None or security_policy.minor_line(previous) != line
@@ -468,6 +518,8 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
         print(f"  {path.relative_to(root)} (package versions and inter-crate dependencies)")
     for path in doc_updates:
         print(f"  {path.relative_to(root)} (registry installs)")
+    if listing is not None:
+        print("  kit.toml ([readme] listed = true)")
     if policy is not None:
         print("  SECURITY.md (supported versions)")
         if previous is not None:
@@ -493,6 +545,8 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
     selector = f" -f crate={crate_name}" if crate_name else ""
     print(f"  gh workflow run release.yml --ref main -f version={proposed}{selector}")
     if apply:
+        if listing is not None:
+            doc_updates[cfg.path] = listing
         _write_release(root, updates, changelog, contents, policy, doc_updates=doc_updates)
         print("\nApplied the release plan.")
     return 0
