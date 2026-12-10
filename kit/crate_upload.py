@@ -22,10 +22,10 @@ from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath
 
-from . import release_setup
+from . import crates_io, release_setup
 from .util import KitError
 
-NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+NAME = crates_io.NAME
 REGISTRY_INDEXES = ("https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
 KINDS = {"dependencies": "normal", "build-dependencies": "build", "dev-dependencies": "dev"}
 FIELDS = ("description", "documentation", "homepage", "repository", "license", "links", "rust-version")
@@ -35,7 +35,7 @@ MAX_BUNDLE = 50 * 1024**2
 MAX_TAR = 64 * 1024**2
 MAX_ENTRIES = 10_000
 MAX_MANIFEST = 256 * 1024
-MAX_README = 1024**2
+MAX_README = crates_io.MAX_METADATA_BYTES
 MAX_INDEX = 16 * 1024**2
 MAX_RESPONSE = 4 * 1024**2
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -199,6 +199,14 @@ def _metadata(data, name, version):
         }
 
 
+def _publish_json(fields, crate):
+    metadata = json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(metadata) > crates_io.MAX_METADATA_BYTES:
+        raise KitError(f"{crate}: upload metadata exceeds {crates_io.MAX_METADATA_BYTES} bytes; "
+                       "shorten the readme or other Cargo metadata")
+    return metadata
+
+
 def file_size(path):
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode):
@@ -233,7 +241,12 @@ class Archive:
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise KitError("invalid verified crate name")
         archive = cls(name, version, directory / f"{name}-{version}.crate", checksum)
-        deps = archive.payload()[1]["deps"]
+        _, fields = archive.payload()
+        deps = fields["deps"]
+        if len(deps) > crates_io.MAX_DEPENDENCIES:
+            raise KitError(f"{name}: dependencies has {len(deps)} entries; "
+                           f"keep at most {crates_io.MAX_DEPENDENCIES} for crates.io")
+        _publish_json(fields, name)
         return cls(name, version, archive.path, checksum, tuple(dep["name"] for dep in deps))
 
     def payload(self):
@@ -302,6 +315,21 @@ def _checksum(value):
 
 _NETWORK_ERRORS = (TimeoutError, ConnectionError, urllib.error.URLError, http.client.HTTPException)
 _TRANSIENT_ERRORS = _NETWORK_ERRORS + (ValueError, RecursionError)
+
+
+def _error_details(body, token):
+    errors = body.get("errors") if isinstance(body, dict) else None
+    if not isinstance(errors, list):
+        return ""
+    details = []
+    for entry in errors[:5]:
+        detail = entry.get("detail") if isinstance(entry, dict) else None
+        if isinstance(detail, str):
+            # Keep registry text on one line, limit it, and never echo the upload token.
+            detail = detail.replace(token, "[redacted]")
+            detail = "".join(char if char.isprintable() else " " for char in detail)
+            details.append(" ".join(detail.split())[:1000])
+    return "".join(f"; {detail}" for detail in details if detail)
 
 
 class Registry:
@@ -414,7 +442,7 @@ class Registry:
         if not token or not re.fullmatch(r"[A-Za-z0-9_-]{1,512}", token):
             raise KitError("invalid crates.io upload token")
         data, fields = archive.payload()
-        metadata = json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()
+        metadata = _publish_json(fields, archive.name)
         header = struct.pack("<I", len(metadata)) + metadata + struct.pack("<I", len(data))
         request = urllib.request.Request(f"{self.api}/api/v1/crates/new", method="PUT",
                                          data=(header, data), headers={
@@ -428,12 +456,19 @@ class Registry:
                 if not isinstance(result, dict):
                     raise ValueError("expected an upload response")
                 if result.get("errors"):
-                    raise KitError(f"crates.io rejected {archive.name}@{archive.version}")
+                    raise KitError(f"crates.io rejected {archive.name}@{archive.version}" + _error_details(result, token))
                 if not isinstance(result.get("warnings"), dict):
                     raise ValueError("missing upload warnings object")
         except urllib.error.HTTPError as error:
             if error.code < 500 and error.code not in {408, 429}:
-                raise KitError(f"crates.io upload for {archive.name}: HTTP {error.code}; see registry and retry") from error
+                with error:
+                    try:
+                        detail = _error_details(json.loads(_response_bytes(error, MAX_RESPONSE)), token)
+                    except _TRANSIENT_ERRORS:
+                        detail = ""
+                suffix = detail or "; see registry and retry"
+                raise KitError(f"crates.io upload for {archive.name}: HTTP {error.code}{suffix}") from error
+            error.close()
             print(f"Upload returned HTTP {error.code}; checking the index before any retry.")
         except _TRANSIENT_ERRORS:
             print("Upload response could not be confirmed; checking the index before any retry.")

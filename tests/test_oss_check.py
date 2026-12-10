@@ -1,10 +1,12 @@
 import io
+import json
 import re
 import unittest
 import os
 import shutil
 import subprocess
 import tomllib
+from pathlib import Path
 from unittest.mock import patch
 
 from kit import config, names, new, oss_check, parity, readme, release_setup
@@ -283,6 +285,73 @@ class RustTests(Checks):
             self.assertFinding(errors, "metadata", field, MANIFEST)
 
 
+class CratesIoMetadataTests(Checks):
+    def setUp(self):
+        super().setUp()
+        self.root, _ = self.package("rust", "original")
+        self.scaffold = (self.root / MANIFEST).read_text()
+
+    def set_field(self, field, value):
+        put(self.root, MANIFEST, re.sub(rf"(?m)^{field} = .*$",
+                                      lambda _: f"{field} = {json.dumps(value, ensure_ascii=False)}", self.scaffold))
+
+    def findings(self):
+        return [f for f in self.check(oss_check.check_manifest_metadata) if f.rule == "crates-io"]
+
+    def test_scaffold_and_five_supported_keywords_pass_but_six_fail(self):
+        self.assertEqual(self.findings(), [])
+        five = ["x" * 20, "3d", "C++", "a_b", "a-b"]
+        self.set_field("keywords", five)
+        self.assertEqual(self.findings(), [])
+        self.set_field("keywords", five + ["extra"])
+        self.assertFinding(self.findings(), "crates-io", r"laravel-rust-demo: `keywords`.*at most 5", MANIFEST)
+
+    def test_rejects_long_or_invalid_keyword(self):
+        for keyword, message in (("x" * 21, "at most 20"), ("vendor.name", "use only ASCII"),
+                                 ("_example", "start with an ASCII"), ("é", "start with an ASCII"),
+                                 ("", "start with an ASCII")):
+            with self.subTest(keyword=keyword):
+                self.set_field("keywords", [keyword])
+                self.assertFinding(self.findings(), "crates-io", rf"`keywords`.*{message}", MANIFEST)
+
+    def test_rejects_too_many_categories_and_unknown_slugs(self):
+        five = ["algorithms", "aerospace::drones", "development-tools", "web-programming", "encoding"]
+        self.set_field("categories", five)
+        self.assertEqual(self.findings(), [])
+        self.set_field("categories", five + ["accessibility"])
+        self.assertFinding(self.findings(), "crates-io", r"`categories`.*at most 5", MANIFEST)
+        self.set_field("categories", ["Web-programming"])
+        self.assertFinding(self.findings(), "crates-io", r"`categories`.*unknown slug 'Web-programming'", MANIFEST)
+
+    def test_inherited_metadata_is_checked_and_private_crates_are_skipped(self):
+        replace(self.root, "Cargo.toml", "[workspace.package]",
+                '[workspace.package]\nkeywords = ["too.long"]\ncategories = ["not-a-slug"]')
+        manifest = re.sub(r"(?m)^(keywords|categories) = .*$", r"\1.workspace = true", self.scaffold)
+        put(self.root, MANIFEST, manifest)
+        self.assertFinding(self.findings(), "crates-io", r"`keywords`.*too.long", MANIFEST)
+        self.assertFinding(self.findings(), "crates-io", r"`categories`.*not-a-slug", MANIFEST)
+        for setting in ("publish = false", "publish = []", "publish.workspace = true"):
+            with self.subTest(setting=setting):
+                if setting.endswith("true"):
+                    replace(self.root, "Cargo.toml", "[workspace.package]", "[workspace.package]\npublish = false")
+                put(self.root, MANIFEST, manifest.replace("[package]", f"[package]\n{setting}"))
+                self.assertEqual(self.findings(), [])
+
+    def test_description_limit_is_in_utf8_bytes(self):
+        self.set_field("description", "é" * 500)
+        self.assertEqual(self.findings(), [])
+        self.set_field("description", "é" * 500 + "x")
+        self.assertFinding(self.findings(), "crates-io", r"`description` is 1001 UTF-8 bytes.*1000", MANIFEST)
+
+    def test_readme_nul_and_metadata_budget(self):
+        readme = str(Path(MANIFEST).with_name("README.md"))
+        put(self.root, readme, "bad\0readme")
+        self.assertFinding(self.findings(), "crates-io", r"`readme` contains a NUL", MANIFEST)
+        # Escaped newlines take two bytes each in the JSON publish header.
+        put(self.root, readme, "\n" * 524288)
+        self.assertFinding(self.findings(), "crates-io", r"`readme`.*1048576-byte", MANIFEST)
+
+
 class WorkflowTests(Checks):
     def setUp(self):
         super().setUp()
@@ -548,8 +617,32 @@ class FindabilityTests(PackageTestCase):
                 manifest.write_text(re.sub(r"(?m)^keywords = .*$", f'keywords = ["laravel", "{keyword}"]', scaffold))
                 report = oss_check.Report()
                 oss_check.check_findability(root, cfg, report)
-                expected = ["add the PHP package's names to keywords (sampleapp, exampleorg)"] if keyword == "demo" else []
+                expected = ["use one of the PHP package's names in keywords (sampleapp, exampleorg)"] if keyword == "demo" else []
                 self.assertEqual([f.message for f in report.findings], expected)
+
+    def test_generated_keywords_and_warnings_share_the_registry_rules(self):
+        root = self.scratch / "laravel-rust-demo"
+        with patch.object(new, "packagist", return_value=UPSTREAM):
+            code, _, error = self.cli("new", root.name, "--lang", "rust", "--kind", "port", "--dir", str(root),
+                                      "--upstream", "7.example/string-blade-compiler@1.2.3")
+        self.assertEqual(code, 0, error)
+        cfg = config.load(root)
+        file = root / MANIFEST
+        scaffold = file.read_text()
+        self.assertEqual(tomllib.loads(scaffold)["package"]["keywords"],
+                         ["laravel", "demo", "string-blade-compile", "7-example"])
+        report = oss_check.Report()
+        oss_check.check_manifest_metadata(root, cfg, report)
+        oss_check.check_findability(root, cfg, report)
+        self.assertEqual(report.findings, [])
+
+        file.write_text(re.sub(r"(?m)^keywords = .*$",
+                               'keywords = ["laravel", "demo", "blade", "templates", "view"]', scaffold))
+        oss_check.check_findability(root, cfg, report)
+        self.assertEqual([f.message for f in report.findings], [
+            "replace a keyword with one of the PHP package's names (string-blade-compile, 7-example); "
+            "keep at most 5 keywords",
+        ])
 
     def test_generated_port_is_findable_and_gaps_warn(self):
         root, cfg = self.package()

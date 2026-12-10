@@ -50,7 +50,7 @@ rust-version = "1.99"
 
 
 @contextmanager
-def fake_registry(archives, *, existing=(), indexed=(), delayed=False, lost=False, retry_after=None):
+def fake_registry(archives, *, existing=(), indexed=(), delayed=False, lost=False, retry_after=None, rejection=None):
     by_index = {crate_upload.index_path(archive.name): archive for archive in archives}
     by_name = {archive.name: archive for archive in archives}
     known_names = set(existing)
@@ -106,6 +106,9 @@ def fake_registry(archives, *, existing=(), indexed=(), delayed=False, lost=Fals
             puts.append((self.path, self.headers["Authorization"], self.headers["Content-Type"], body))
             if any(dep["name"] in by_name and dep["name"] not in confirmed for dep in metadata["deps"]):
                 self.respond(409, {})
+                return
+            if rejection is not None:
+                self.respond(*rejection)
                 return
             uploaded.add(name)
             if lost:
@@ -187,6 +190,31 @@ extra = ["renamed?/feature-a"]
                 registry.publish(self.core, "test-token")
             self.assertEqual(len(puts), 1)
             self.assertGreaterEqual(queries.count(self.core.name), 3)
+
+    def test_registry_rejection_reports_details_without_echoing_token(self):
+        token = "test-token"
+        body = {"errors": [{"detail": "expected at most 5 keywords per crate"},
+                           {"detail": f"\n::warning:: token {token}"}]}
+        for status in (400, 200):
+            with self.subTest(status=status), fake_registry([self.core], rejection=(status, body)) as (registry, puts, _):
+                with self.assertRaisesRegex(KitError, "expected at most 5 keywords") as rejected:
+                    registry.publish(self.core, token)
+                self.assertNotIn(token, str(rejected.exception))
+                self.assertNotIn("\n", str(rejected.exception))
+                self.assertEqual(len(puts), 1)
+        with fake_registry([self.core], rejection=(400, {"errors": {"detail": "wrong shape"}})) as (registry, _, _):
+            with self.assertRaisesRegex(KitError, "HTTP 400; see registry and retry"):
+                registry.publish(self.core, token)
+
+    def test_archive_load_checks_full_upload_metadata_budget(self):
+        # The README's escaped JSON value fits alone. The upload header does not.
+        with self.assertRaisesRegex(KitError, "sample-large: upload metadata exceeds 1048576 bytes"):
+            make_archive(self.directory, "sample-large", readme="\n" * (524288 - 8))
+
+    def test_archive_load_checks_normalized_dependency_count(self):
+        deps = "\n".join(f'dep-{index} = "1"' for index in range(501))
+        with self.assertRaisesRegex(KitError, "sample-large: dependencies.*keep at most 500"):
+            make_archive(self.directory, "sample-large", f"[dependencies]\n{deps}\n")
 
     def test_index_honors_retry_after(self):
         with fake_registry([self.core], retry_after=2) as (registry, puts, _):

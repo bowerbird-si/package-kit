@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import parity, readme, skills
+from . import crates_io, parity, readme, skills
 from .util import KIT_ROOT, KitError, git, kit_commit, kit_dirty, kit_version
 
 TEMPLATES = KIT_ROOT / "templates"
@@ -120,9 +120,6 @@ def latest_go_patch(minor: str) -> str:
     return ""
 
 
-KEYWORD_RE = re.compile(r"[a-z][a-z0-9_-]{0,19}")
-
-
 def findability(ctx: dict, thing: str) -> None:
     """Keywords, the summary and the crate description that let people (and agents) find a port by its PHP name.
 
@@ -130,18 +127,13 @@ def findability(ctx: dict, thing: str) -> None:
     and the PHP vendor and package names (STANDARDS.md 16).
     """
     words = ["laravel"] if ctx["laravel"] else []
-    words.append(thing)
+    words.append(crates_io.keyword(thing))
     lead = ""
     if ctx["port"]:
-        vendor, _, short = parity.upstream_name(ctx["upstream_package"]).partition("/")
-        words += [short, vendor]
+        words += crates_io.upstream_keywords(parity.upstream_name(ctx["upstream_package"]))
         lead = f"{ctx['lang_name']} port of {ctx['upstream_package']}"
-    keywords = []
-    for word in words:
-        word = re.sub(r"[^a-z0-9_-]", "-", word.lower()).strip("-_")[:20]
-        if KEYWORD_RE.fullmatch(word) and word not in keywords:
-            keywords.append(word)
-    ctx["keywords"] = ", ".join(f'"{k}"' for k in keywords[:5])
+    keywords = list(dict.fromkeys(filter(None, words)))[:crates_io.MAX_KEYWORDS]
+    ctx["keywords"] = ", ".join(f'"{k}"' for k in keywords)
     rest = ctx["description"]
     if lead:
         # Render the prefix once, with the right form for plain text, Markdown or a Go package comment.
@@ -201,7 +193,6 @@ def context(args) -> dict:
         "crate": f"{name}-core" if app_port else name,
         "crate_ident": (name + ("-core" if app_port else "")).replace("-", "_"),
         "crate_description": description + (" Community package, not affiliated with Laravel." if laravel else ""),
-        "keywords": ", ".join(f'"{k}"' for k in (["laravel", thing] if laravel else [thing])[:5]),
         "categories": '"web-programming"',
         "module": f"github.com/bowerbird-si/{name}", "go_package": go_package, "go_version": DEFAULT_GO,
         "go_doc_sentence": f"is the {name} module. " + description,

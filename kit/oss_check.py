@@ -20,7 +20,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import config, licences, names, parity, release_setup
+from . import config, crates_io, licences, names, parity, release_setup
 from .util import KIT_ROOT, KitError, git, kit_commit, tracked_files
 
 DISCLAIMER = "Community package, not affiliated with Laravel."
@@ -559,18 +559,28 @@ def check_findability(root: Path, cfg: config.KitToml, r: Report) -> None:
     if cfg.language != "rust" or not (root / "Cargo.toml").is_file():
         return
     top, members = cargo_manifests(root)
-    vendor, _, short = parity.upstream_name(upstream).partition("/")
+    upstream_keywords = crates_io.upstream_keywords(parity.upstream_name(upstream))
     for path, m in members:
         if not publishable(m):
             continue
         rel = path.relative_to(root).as_posix()
-        keywords = {str(k).lower() for k in (_field(m, top, "keywords") or [])}
+        words = _field(m, top, "keywords")
+        words = words if isinstance(words, list) else []
+        keywords = {k.lower() for k in words if isinstance(k, str)}
+        slots = crates_io.MAX_KEYWORDS - len(words)
         if cfg.laravel and "laravel" not in keywords:
-            r.warn("findability", "add `laravel` to keywords", rel)
-        if upstream and not ({short, vendor} & keywords):
-            r.warn("findability", f"add the PHP package's names to keywords ({short}, {vendor})", rel)
-        desc = _field(m, top, "description") or ""
-        if upstream and not desc.startswith(f"{lang} port of {upstream}"):
+            message = ("add `laravel` to keywords" if slots > 0 else
+                       f"replace a keyword with `laravel` (keep at most {crates_io.MAX_KEYWORDS} keywords)")
+            r.warn("findability", message, rel)
+            slots -= 1
+        if upstream_keywords and not keywords.intersection(upstream_keywords):
+            names = ", ".join(upstream_keywords)
+            message = (f"use one of the PHP package's names in keywords ({names})" if slots > 0 else
+                       f"replace a keyword with one of the PHP package's names ({names}); "
+                       f"keep at most {crates_io.MAX_KEYWORDS} keywords")
+            r.warn("findability", message, rel)
+        desc = _field(m, top, "description")
+        if upstream and not (isinstance(desc, str) and desc.startswith(f"{lang} port of {upstream}")):
             r.warn("findability", f'start the description with "{lang} port of {upstream}: "', rel)
 
 
@@ -585,10 +595,80 @@ def crate_disclaimer_edit(manifest: dict, top: dict) -> tuple[str, str] | None:
     return table, f"{desc} {DISCLAIMER}".lstrip()
 
 
+def _check_crates_io(root: Path, path: Path, m: dict, top: dict, slugs: frozenset[str], r: Report) -> None:
+    crate = m["package"]["name"]
+    rel = path.relative_to(root).as_posix()
+
+    def error(field, message):
+        r.error("crates-io", f"{crate}: `{field}` {message}", rel)
+
+    if len(crate) > crates_io.MAX_NAME_LENGTH:
+        error("name", f"exceeds {crates_io.MAX_NAME_LENGTH} characters; shorten the crate name")
+    elif not crates_io.NAME.fullmatch(crate):
+        error("name", "must start with an ASCII letter; use only ASCII letters, digits, hyphens and underscores")
+    version = _field(m, top, "version")
+    if isinstance(version, str) and len(version) > crates_io.MAX_VERSION_LENGTH:
+        error("version", f"exceeds {crates_io.MAX_VERSION_LENGTH} characters; shorten the version")
+
+    for field, limit in (("keywords", crates_io.MAX_KEYWORDS), ("categories", crates_io.MAX_CATEGORIES)):
+        values = _field(m, top, field)
+        if values is None:
+            continue  # The kit's required metadata check reports missing fields.
+        if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+            error(field, "must be an array of strings")
+            continue
+        if len(values) > limit:
+            error(field, f"has {len(values)} entries; keep at most {limit} for crates.io")
+        for value in values:
+            if field == "categories":
+                if value not in slugs:
+                    error(field, f"contains unknown slug {value!r}; use a slug from https://crates.io/category_slugs")
+            elif len(value.encode("utf-8")) > crates_io.MAX_KEYWORD_LENGTH:
+                error(field, f"contains {value!r}; shorten it to at most {crates_io.MAX_KEYWORD_LENGTH} ASCII characters")
+            elif not crates_io.KEYWORD.fullmatch(value):
+                error(field, f"contains {value!r}; start with an ASCII letter or digit and use only "
+                             "ASCII letters, digits, hyphens, underscores and plus signs")
+
+    description = _field(m, top, "description")
+    if isinstance(description, str):
+        size = len(description.encode("utf-8"))
+        if size > crates_io.MAX_DESCRIPTION_BYTES:
+            error("description", f"is {size} UTF-8 bytes; shorten it to at most {crates_io.MAX_DESCRIPTION_BYTES}")
+    for field in ("description", "homepage", "documentation", "repository", "links", "readme"):
+        value = _field(m, top, field)
+        if isinstance(value, str) and "\0" in value:
+            error(field, "contains a NUL character; remove it")
+
+    readme = _field(m, top, "readme")
+    inherited = isinstance(m["package"].get("readme"), dict)
+    if readme is True or readme is None:
+        # Cargo discovers these names when readme is omitted or true.
+        base = root if inherited else path.parent
+        readme = next((name for name in ("README.md", "README.txt", "README") if (base / name).is_file()), None)
+    if not isinstance(readme, str) or not readme or "\0" in readme:
+        return
+    limit = crates_io.MAX_METADATA_BYTES
+    try:
+        source = ((root if inherited else path.parent) / readme).resolve()
+        if not source.is_relative_to(root.resolve()) or not source.is_file():
+            return  # Cargo and the archive check handle files we can't inspect here.
+        with source.open("rb") as file:
+            data = file.read(limit + 1)
+    except (OSError, RuntimeError):
+        return  # Defer unreadable paths to Cargo.
+    if b"\0" in data:
+        error("readme", "contains a NUL character; remove it from the README")
+    # There is no separate README size limit. Its JSON string must fit alongside the
+    # other publish fields. Check this lower bound here and the full JSON at Verify.
+    if len(data) > limit or len(json.dumps(data.decode("utf-8", errors="replace"), ensure_ascii=False).encode()) >= limit:
+        error("readme", f"cannot fit in the {limit}-byte upload metadata limit; shorten the README")
+
+
 def check_manifest_metadata(root: Path, cfg: config.KitToml, r: Report) -> None:
     if cfg.language != "rust":
         return
     top, members = cargo_manifests(root)
+    slugs = crates_io.category_slugs()
     want = {
         "homepage": f"https://oss.bowerbird.si/{cfg.slug}/",
         "repository": f"https://github.com/bowerbird-si/{cfg.name}",
@@ -601,6 +681,7 @@ def check_manifest_metadata(root: Path, cfg: config.KitToml, r: Report) -> None:
             r.error("metadata", "app-port crates must publish to crates.io", rel)
         if not publishable(m):
             continue
+        _check_crates_io(root, path, m, top, slugs, r)
         metadata = {**want}
         if not cfg.app or rust_lib(path, m):
             metadata["documentation"] = f"https://docs.rs/{crate}"
