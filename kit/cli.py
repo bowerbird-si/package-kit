@@ -3,6 +3,7 @@
     kit new <name> --lang rust|go --kind port|app-port|original [--upstream vendor/package@version] [--dir DIR]
     kit ci [STEP ...] [--list]                 run the package's checks (what CI runs)
     kit oss-check [--network] [--range A..B]   the standards checks
+    kit outdated [--json] [--strict]           compare Laravel requirements with the latest minor
     kit readme [--check]                       regenerate the README's generated sections
     kit parity regenerate|check|sync|badge     the PHP parity contract (ports)
     kit upgrade [--adopt --lang L --kind K]    move the package to this kit's commit
@@ -65,6 +66,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("oss-check", help="the standards checks")
     p.add_argument("--network", action="store_true", help="also run the checks that need the network")
     p.add_argument("--range", dest="rev_range", help="check commits in this range (A..B)")
+
+    p = sub.add_parser("outdated", help="compare Laravel requirements with the latest minor")
+    p.add_argument("--json", dest="as_json", action="store_true", help="print one JSON object")
+    p.add_argument("--strict", action="store_true", help="exit 1 when behind the latest minor")
 
     p = sub.add_parser("readme", help="regenerate the README's generated sections")
     p.add_argument("--check", action="store_true", help="fail if they are stale, change nothing")
@@ -156,6 +161,9 @@ def dispatch(args) -> int:
     if cmd == "oss-check":
         from . import oss_check
         return oss_check.main(root, network=args.network, rev_range=args.rev_range)
+    if cmd == "outdated":
+        from . import outdated
+        return outdated.main(root, as_json=args.as_json, strict=args.strict)
     if cmd == "ci":
         from . import ci
         return ci.main(root, args.steps, list_only=args.list)

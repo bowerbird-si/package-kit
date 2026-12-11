@@ -34,6 +34,7 @@ In a package, `scripts/kit` runs the kit at the commit `kit.toml` pins:
 | --- | --- |
 | `scripts/kit ci` | Every check CI runs; `--list` shows the steps, `scripts/kit ci <step>` runs one |
 | `scripts/kit oss-check` | The standards checks (licence, wording, badges, privacy, workflows, parity, skills) |
+| `scripts/kit outdated [--json] [--strict]` | Shows framework requirements and the latest stable minor; only `--strict` fails when behind |
 | `scripts/kit readme` | Regenerates the README's generated sections |
 | `scripts/kit parity regenerate`, `check`, `sync` | The PHP parity contract (ports) |
 | `scripts/kit release` | Proposes the next version and drafts the changelog |

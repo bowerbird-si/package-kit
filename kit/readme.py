@@ -103,7 +103,7 @@ def _rust_licence(root: Path, cfg: KitToml) -> tuple[str | None, list[tuple[str,
 
 
 def _go_info(root: Path) -> dict:
-    from .fleet import go_requirement
+    from .framework import go_requirement
     from .oss_check import go_module, go_version
     return {"module": go_module(root), "framework": go_requirement(root), "toolchain": go_version(root)}
 
@@ -327,7 +327,7 @@ def _locked_framework_versions(root: Path) -> list[str]:
 
 
 def _latest_tested(requirement: str, locked: list[str]) -> str | None:
-    from .fleet import requirement_matches
+    from .framework import requirement_matches
 
     try:
         for version in locked:

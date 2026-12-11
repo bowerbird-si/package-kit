@@ -5,6 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `kit outdated` reports framework minor freshness for Rust workspace crates and Go modules. It supports
+  JSON output and an opt-in strict exit code. Network-enabled `oss-check` warns when a requirement is behind.
+
 ### Changed
 
 - New Laravel package scaffolds show how to opt into Laravel for Rust 0.3 or Laravel for Go v0.3.0.

@@ -23,17 +23,15 @@ import urllib.request
 from pathlib import Path
 
 from . import config, go_proxy, oss_check
+from .framework import (GO_MODULE, MODULE_VERSION, RELEASE, go_latest, go_requirement,
+                        requirement_matches, rust_dependencies, rust_releases, version_tuple)
 from .util import KIT_REPO, KIT_ROOT, KitError
 
 ORG = "bowerbird-si"
 RUST_FRAMEWORK = "https://github.com/laravel/rust-framework"
 GO_FRAMEWORK = "https://github.com/laravel/go-framework"
-GO_MODULE = "go.laravel.com"
-CRATE_VERSIONS = "https://crates.io/api/v1/crates/laravel-rust/versions"
 ISSUES = f"/repos/{KIT_REPO}/issues"
 REPO = re.compile(r"bowerbird-si/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}\Z")
-RELEASE = re.compile(r"v?\d{1,9}\.\d{1,9}\.\d{1,9}\Z", re.ASCII)
-MODULE_VERSION = re.compile(r"v\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[a-zA-Z0-9.-]{1,120})?(?:\+incompatible)?\Z", re.ASCII)
 ADVISORY = re.compile(r"\b(?:RUSTSEC|GO)-\d{4}-\d{4,10}\b", re.ASCII)
 MARKER = re.compile(r"^<!-- fleet-key: ([a-zA-Z0-9:/_.+-]{1,200}) -->$", re.M)
 CASES = {"head", "latest", "lowest", "advisories"}
@@ -116,60 +114,9 @@ def discover(api: GitHub, packages: list[str] | None) -> list[dict]:
     return sorted(matrix, key=lambda row: row["repo"])
 
 
-def version_tuple(version: str) -> tuple[int, ...]:
-    return tuple(map(int, version.removeprefix("v").split(".")))
-
-
-def requirement_matches(requirement: str, release: str) -> bool:
-    """Match a stable release against Cargo's comma-separated version comparators."""
-    actual = version_tuple(release)
-    for part in requirement.split(","):
-        match = re.fullmatch(r"\s*(\^|~|>=|<=|>|<|=)?\s*(\d+(?:\.\d+){0,2})?(?:\.?([*xX]))?\s*", part)
-        if not match or not (match[2] or match[3]):
-            raise KitError(f"unsupported Cargo requirement: {requirement}")
-        operator = match[1] or "^"
-        prefix = version_tuple(match[2]) if match[2] else ()
-        if match[3] or operator == "=":
-            if actual[:len(prefix)] != prefix:
-                return False
-            continue
-        lower = prefix + (0,) * (3 - len(prefix))
-        if operator in {">", ">=", "<", "<="}:
-            compared = actual[:len(prefix)]
-            if not {">": compared > prefix, ">=": compared >= prefix,
-                    "<": compared < prefix, "<=": compared <= prefix}[operator]:
-                return False
-            continue
-        if operator == "~":
-            index = min(len(prefix) - 1, 1)
-        else:
-            index = next((i for i, number in enumerate(prefix) if number), len(prefix) - 1)
-        upper = lower[:index] + (lower[index] + 1,)
-        if actual < lower or actual[:len(upper)] >= upper:
-            return False
-    return True
-
-
 def rust_requirements(root: Path) -> set[str]:
-    top, members = oss_check.cargo_manifests(root)
-    workspace = top.get("workspace", {}).get("dependencies", {})
-    requirements = set()
-    for _, manifest in members:
-        for scope in [manifest, *manifest.get("target", {}).values()]:
-            for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-                for name, spec in scope.get(section, {}).items():
-                    if isinstance(spec, dict) and spec.get("workspace"):
-                        spec = workspace[name]
-                    if isinstance(spec, str):
-                        spec = {"version": spec}
-                    if spec.get("package", name) == "laravel-rust" and "version" in spec:
-                        requirements.add(spec["version"])
-    return requirements
-
-
-def rust_releases() -> list[str]:
-    return [entry["num"] for entry in request_json(CRATE_VERSIONS)["versions"]
-            if not entry["yanked"] and RELEASE.fullmatch(entry["num"])]
+    return {entry.version for entry in rust_dependencies(root)
+            if entry.dependency == "laravel-rust" and entry.version}
 
 
 def cargo_resolution(metadata: dict, expected: str, *, head: bool) -> tuple[bool, str]:
@@ -376,18 +323,6 @@ def check_rust_resolution(root: Path, env: dict, case: Case, precise: list[str])
     case.status = "pass"
 
 
-def go_requirement(root: Path) -> str:
-    contents = (root / "go.mod").read_text()
-    contents = re.sub(r"(?m)//.*$", "", contents)
-    blocks = re.findall(r"(?ms)^\s*require\s*\((.*?)\)", contents)
-    single = re.findall(r"(?m)^\s*require[ \t]+([^\n(]+)$", contents)
-    for block in [*blocks, *single]:
-        match = re.search(r"(?m)^\s*go\.laravel\.com[ \t]+(\S+)", block)
-        if match and MODULE_VERSION.fullmatch(match[1]):
-            return match[1]
-    return ""
-
-
 def go_minimum(root: Path, scratch: Path, env: dict, case: Case) -> tuple[str, dict]:
     minimum = oss_check.go_version(root)
     if not minimum:
@@ -416,8 +351,7 @@ def run_go(root: Path, scratch: Path, env: dict, case: Case, requirement: str, r
     if case.case == "head":
         case.framework_ref = requested = framework_head(GO_FRAMEWORK, root, env, case)
     elif case.case == "latest":
-        version = go_command([go, "list", "-m", "-json", f"{GO_MODULE}@latest"], scratch, env, capture=True)
-        case.framework_ref = requested = json.loads(version)["Version"]
+        case.framework_ref = requested = go_latest()
     else:
         listed = go_command([go, "list", "-m", "-versions", "-json", GO_MODULE], scratch, env, capture=True)
         minimum = version_tuple(re.split(r"[-+]", requirement, maxsplit=1)[0])

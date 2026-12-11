@@ -1158,6 +1158,15 @@ def check_github(root: Path, cfg: config.KitToml, r: Report) -> None:
         r.error("github", "turn on private vulnerability reporting (Settings, Security); SECURITY.md relies on it")
 
 
+def check_framework_freshness(root: Path, cfg: config.KitToml, r: Report) -> None:
+    from . import outdated
+
+    result = outdated.inspect(root, cfg.language)
+    for req in result.stale:
+        r.warn("framework", f"framework requirement {req.version} is behind the latest "
+               f"{outdated.FRAMEWORK_NAMES[cfg.language]} {result.latest}; see `kit outdated`", req.manifest)
+
+
 def run_checks(root: Path, network: bool = False, rev_range: str | None = None) -> Report:
     cfg = config.load(root)
     r = Report()
@@ -1184,6 +1193,7 @@ def run_checks(root: Path, network: bool = False, rev_range: str | None = None) 
     if rev_range:
         check_commits(root, r, rev_range)
     if network:
+        check_framework_freshness(root, cfg, r)
         check_github(root, cfg, r)
         check_listing(root, cfg, r, warned_unlisted=warned_unlisted)
     return r

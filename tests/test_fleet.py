@@ -138,14 +138,15 @@ class ResolutionTests(unittest.TestCase):
         result = json.dumps({"Path": fleet.GO_MODULE, "Version": version})
         url = f"{go_proxy.PROXY}/{fleet.GO_MODULE}/@v/{version}.mod"
         missing = fleet.CommandFailed(1, f"go: reading {url}: 404 Not Found")
-        with patch.object(fleet, "command", side_effect=[result, missing, "", result, ""]) as run, \
+        with patch.object(fleet, "go_latest", return_value=version), \
+             patch.object(fleet, "command", side_effect=[missing, "", result, ""]) as run, \
              patch.object(go_proxy.urllib.request, "urlopen",
                           return_value=contextlib.nullcontext(Namespace(status=200))) as lookup, \
              patch.object(go_proxy.time, "sleep") as sleep:
             fleet.run_go(Path("/package"), Path("/scratch"), {}, case, "v0.2.0", go_proxy.Retry())
         self.assertEqual(case.status, "pass")
         get = ["go", "get", f"{fleet.GO_MODULE}@{version}"]
-        self.assertEqual([call.args[0] for call in run.call_args_list[1:3]], [get, get])
+        self.assertEqual([call.args[0] for call in run.call_args_list[:2]], [get, get])
         lookup.assert_called_once()
         sleep.assert_called_once()
 
