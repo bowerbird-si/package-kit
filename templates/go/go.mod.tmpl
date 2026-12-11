@@ -5,3 +5,7 @@ go {{go_version}}
 
 toolchain {{go_toolchain}}
 {{/go_toolchain}}
+{{#laravel}}
+// When this module imports the framework, add:
+// require go.laravel.com {{go_framework_version}}
+{{/laravel}}

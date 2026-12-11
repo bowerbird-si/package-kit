@@ -3,7 +3,7 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from kit import config, docs_validator, names, new, oss_check, parity
+from kit import ci, config, docs_validator, names, new, oss_check, parity
 from kit.util import KitError, git
 
 from helpers import UPSTREAM, PackageTestCase, commit, put, replace
@@ -113,6 +113,17 @@ class GenerateTests(PackageTestCase):
         replace(root, manifest, "Generate demo values.", f"Generate demo values. {disclaimer}")
         self.assertEqual(missing(), set())
 
+    def test_framework_scaffolds_show_opt_in_requirements(self):
+        for lang, manifest, requirement in (
+            ("rust", "Cargo.toml", '# laravel-rust = { version = "0.3", default-features = false }'),
+            ("go", "go.mod", "// require go.laravel.com v0.3.0"),
+        ):
+            with self.subTest(lang=lang), patch.object(new, "latest_go_patch", return_value=""):
+                root, _ = self.package(lang, "original")
+                self.assertIn(requirement, (root / manifest).read_text().splitlines())
+                standalone, _ = self.package(lang, "port", "--no-laravel")
+                self.assertNotIn(requirement, (standalone / manifest).read_text().splitlines())
+
     def test_scaffolds_pass_offline_checks_after_initial_commit(self):
         for lang, kind in (("rust", "port"), ("go", "original")):
             with self.subTest(lang=lang, kind=kind):
@@ -120,10 +131,11 @@ class GenerateTests(PackageTestCase):
                 commit(root)
                 self.assertEqual(git(["status", "--porcelain"], root), "")
                 with patch.object(docs_validator, "validate", return_value=[]) as docs, \
-                     patch.object(names, "blocked", return_value=frozenset()):
-                    report = oss_check.run_checks(root, network=False)
+                     patch.object(names, "blocked", return_value=frozenset()), \
+                     patch.object(ci, "in_ci", return_value=False):
+                    code, output, error = self.cli("--root", str(root), "ci", "oss-check", "readme")
                 docs.assert_called_once_with(root, cfg, oss_check.DOCS_REPO, oss_check.DOCS_PIN, network=False)
-                self.assertEqual(report.errors, [], "\n".join(map(str, report.findings)))
+                self.assertEqual(code, 0, output + error)
                 self.assertEqual(os.readlink(root / ".claude/skills"), "../.agents/skills")
                 self.assertTrue((root / ".claude/skills").is_dir())
                 if lang == "rust":

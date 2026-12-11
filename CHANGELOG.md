@@ -5,6 +5,10 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- New Laravel package scaffolds show how to opt into Laravel for Rust 0.3 or Laravel for Go v0.3.0.
+
 ## [0.3.18] - 2026-12-10
 
 ### Fixed

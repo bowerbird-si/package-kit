@@ -26,6 +26,8 @@ TEMPLATES = KIT_ROOT / "templates"
 DEFAULT_PHP_IMAGE = ("dunglas/frankenphp:1.13.1-php8.4-bookworm"
                      "@sha256:433c1d21d37e256069cd65fbb475cc0d2f75240e49a20584712bbe155b033814")
 DEFAULT_GO = "1.27"
+DEFAULT_RUST_FRAMEWORK = "0.3"
+DEFAULT_GO_FRAMEWORK = "v0.3.0"
 EXECUTABLE = {"scripts/kit", "conformance/generate.sh"}
 SECTION_RE = re.compile(r"\{\{([#^])(\w+)\}\}(.*?)\{\{/\2\}\}", re.S)
 VAR_RE = re.compile(r"(?<!\$)\{\{(\w+)\}\}")
@@ -195,6 +197,7 @@ def context(args) -> dict:
         "crate_description": description + (" Community package, not affiliated with Laravel." if laravel else ""),
         "categories": '"web-programming"',
         "module": f"github.com/bowerbird-si/{name}", "go_package": go_package, "go_version": DEFAULT_GO,
+        "rust_framework_version": DEFAULT_RUST_FRAMEWORK, "go_framework_version": DEFAULT_GO_FRAMEWORK,
         "go_doc_sentence": f"is the {name} module. " + description,
         "php_image": DEFAULT_PHP_IMAGE, "php_version": "8.4",
     }

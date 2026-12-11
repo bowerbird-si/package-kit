@@ -199,11 +199,11 @@ Files in `docs/` whose name starts with `_` or `.` are drafts and are never publ
 
 - **Rust:** edition 2024; MSRV 1.99 unless the package raises it (a breaking change). The MSRV is set in
   `rust-version` and checked in CI. The framework dependency is
-  `laravel-rust = { version = "0.2", default-features = false }`: a range, never an exact pin. A
+  `laravel-rust = { version = "0.3", default-features = false }`: a range, never an exact pin. A
   framework-free core crate is preferred when the logic doesn't need the framework.
 - **Go:** the `go` directive in `go.mod` is the minimum Go version. CI tests it with
   `GOTOOLCHAIN=local`, so an automatic toolchain upgrade can't hide a failure. The framework
-  (`go.laravel.com`) is required at its current minor.
+  is required at its current minor when imported (`require go.laravel.com v0.3.0`).
 - The README's compatibility table lists, per crate or module, the lowest supported framework release,
   the latest tested release, and the MSRV or Go version. The central daily run ([14](#14-ci)) tests the
   lowest release on the minimum toolchain, the latest release, and the framework's head.
@@ -346,7 +346,7 @@ it.
   requirements; for Go, which gives `v0` no guarantee, it is our promise. From 1.0 on, the major is the
   breaking number, and Go module paths gain `/vN` for N ≥ 2.
 - **A package's version is its own,** not the framework's. Each release states the framework range it
-  supports, in the README's compatibility table and in the manifest (`laravel-rust = "0.2"`, never an
+  supports, in the README's compatibility table and in the manifest (`laravel-rust = "0.3"`, never an
   exact pin).
 - **Lockstep inside a repository.** All published crates of one repository (a core and its adapter)
   share one version number and release together; the bump is the largest any of them needs, and their
