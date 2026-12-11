@@ -270,16 +270,16 @@ class CompatibilityTests(PackageTestCase):
         put(root, "crates/laravel-rust-demo-core/src/lib.rs", "")
         replace(root, "Cargo.toml", "# laravel-rust = { version", "laravel-rust = { version")
         replace(root, RUST_MANIFEST, "[dependencies]\n", "[dependencies]\nlaravel-rust.workspace = true\n")
-        self.lock_framework(root, "0.2.3")
+        self.lock_framework(root, "0.3.0")
         self.assertEqual(readme.compatibility(root, cfg).splitlines(), [
             "| Crate | Framework | Lowest supported | Latest tested | MSRV |",
             "| --- | --- | --- | --- | --- |",
-            "| `laravel-rust-demo` | `laravel-rust` 0.2 | 0.2.0 | 0.2.3 | 1.99 |",
+            "| `laravel-rust-demo` | `laravel-rust` 0.3 | 0.3.0 | 0.3.0 | 1.99 |",
             "| `laravel-rust-demo-core` | none | — | — | 1.99 |",
         ])
         self.assertEqual(readme.compatibility_values(root, cfg), {
-            "framework": "laravel-rust 0.2",
-            "frameworks": {"laravel-rust-demo": "laravel-rust 0.2", "laravel-rust-demo-core": None},
+            "framework": "laravel-rust 0.3",
+            "frameworks": {"laravel-rust-demo": "laravel-rust 0.3", "laravel-rust-demo-core": None},
             "toolchain": {"rust": "1.99"},
             "artifacts": ["laravel-rust-demo", "laravel-rust-demo-core"],
         })
