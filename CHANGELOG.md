@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.19] - 2026-12-11
+
 ### Added
 
 - `kit outdated` reports framework minor freshness for Rust workspace crates and Go modules. It supports
