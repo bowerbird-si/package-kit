@@ -5,6 +5,13 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.20] - 2026-12-11
+
+### Fixed
+
+- The Rust release workflow's `verify` job gets 90 minutes, as Go's does. Multi-crate workspaces ran out of
+  the 60-minute cap after verifying, before uploading the verified artifacts.
+
 ## [0.3.19] - 2026-12-11
 
 ### Added
