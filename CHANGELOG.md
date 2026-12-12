@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.21] - 2026-12-12
+
 ### Fixed
 
 - Generate independent-implementation leads for Rust and Go, and report older "port of" wording with
