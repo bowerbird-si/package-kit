@@ -523,8 +523,8 @@ badges added to it. All badges use the same shields.io style.
   it. So, for a port:
   - the crate or module description, the `kit.toml` description, the README's first sentence and the
     docs index lead with "Rust port of `vendor/package`" (or "Go port of …"), and the description ends with
-    the disclaimer. Independent implementations lead with
-    `Independent Rust/Go implementation of the behaviour of <upstream>`;
+    the disclaimer. An independent implementation leads with "Independent Rust implementation of the
+    behaviour of `vendor/package`" (or "Independent Go implementation…") instead;
   - crates.io `keywords` (at most five) are `laravel`, the domain words and the PHP package's names (for
     `mews/captcha`: `captcha`, `mews`); `categories` are set;
   - GitHub topics are `laravel`, `laravel-rust` or `laravel-go`, `rust` or `go`, the domain words and the
