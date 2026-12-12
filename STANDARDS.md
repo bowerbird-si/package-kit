@@ -521,14 +521,16 @@ badges added to it. All badges use the same shields.io style.
   `https://oss.bowerbird.si`. Checked by `oss-check` when it can read the GitHub API.
 - **Findability.** People and agents search for the PHP package's name, and the crate names don't contain
   it. So, for a port:
-  - the crate or module description, the `kit.toml` description and the README's first sentence start
-    with "Rust port of `vendor/package`" (or "Go port of …"), and the description ends with the
-    disclaimer;
+  - the crate or module description, the `kit.toml` description, the README's first sentence and the
+    docs index lead with "Rust port of `vendor/package`" (or "Go port of …"), and the description ends with
+    the disclaimer. Independent implementations lead with
+    `Independent Rust/Go implementation of the behaviour of <upstream>`;
   - crates.io `keywords` (at most five) are `laravel`, the domain words and the PHP package's names (for
     `mews/captcha`: `captcha`, `mews`); `categories` are set;
   - GitHub topics are `laravel`, `laravel-rust` or `laravel-go`, `rust` or `go`, the domain words and the
     PHP package (`mews-captcha`).
-  `kit new` writes all of this, and `oss-check` warns when the keywords or first sentences lack it.
+  `kit new` writes all of this. `oss-check` warns about missing keywords or leads and fails if an
+  independent implementation uses `port of <upstream>` in these descriptions.
 - **Rust registry metadata:** `homepage` is the package's page on `https://oss.bowerbird.si`,
   `documentation` is its docs.rs page, `repository` is its GitHub repository; `description`, `keywords`,
   `categories`, `readme` and `rust-version` are set. **Go:** a package doc comment and the `go`

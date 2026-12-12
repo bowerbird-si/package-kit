@@ -122,6 +122,12 @@ def classify(expression: str) -> str:
     return "unknown" if tree is None else _kind(tree)
 
 
+def porting_kind(expression: str, porting: str = "") -> str:
+    """Apply a maintainer's decision for a licence the kit can't classify."""
+    kind = classify(expression)
+    return "independent" if kind == "unknown" and porting == "independent" else kind
+
+
 def chosen(expression: str) -> tuple[str, list[str]]:
     """The licence the port follows, as text, and every licence id whose notice NOTICE must keep.
 

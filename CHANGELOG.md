@@ -5,6 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Generate independent-implementation leads for Rust and Go, and report older "port of" wording with
+  the replacement in `oss-check`.
+
 ## [0.3.20] - 2026-12-11
 
 ### Fixed

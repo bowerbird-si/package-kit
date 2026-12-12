@@ -579,8 +579,8 @@ class FindabilityTests(PackageTestCase):
                 if package != "mews/captcha":
                     replace(root, "parity.toml", 'package = "mews/captcha"', f'package = "{package}"')
                     replace(root, "parity.toml", UPSTREAM["url"], f"https://{package}")
-                ctx = dict(laravel=True, port=True, lang="rust", lang_name="Rust", upstream_package=package,
-                           upstream_url=f"https://example.com/{package}", description="A port.")
+                ctx = dict(laravel=True, port=True, independent=False, lang="rust", lang_name="Rust",
+                           upstream_package=package, upstream_url=f"https://example.com/{package}", description="A port.")
                 new.findability(ctx, "demo")
                 self.assertEqual(ctx["topics"].split(), ["laravel", "laravel-rust", "rust", "demo", topic])
 
@@ -659,6 +659,38 @@ class FindabilityTests(PackageTestCase):
         self.assertIn("add `laravel` to keywords", messages)
         self.assertIn("PHP package's names", messages)
         self.assertIn("kit.toml description", messages)
+
+    def test_independent_wording_errors_name_every_description(self):
+        for lang, metadata, metadata_text in (
+            ("rust", MANIFEST, 'description = "A RuSt PORT OF mews/captcha for generating images."'),
+            ("go", "captcha.go", "/* Package demo is a \n Go PORT OF mews/captcha: generate images. */\npackage demo\n"),
+        ):
+            with self.subTest(lang=lang):
+                root, cfg = self.package(lang)
+                replace(root, "parity.toml", 'license = "MIT"',
+                        'license = "NOASSERTION"\nporting = "independent"')
+                if lang == "rust":
+                    path = root / metadata
+                    path.write_text(re.sub(r"(?m)^description = .*$", metadata_text, path.read_text()))
+                else:
+                    (root / "doc.go").unlink()
+                    put(root, metadata, metadata_text)
+                put(root, "README.md", "# Demo\n\nThis is a PORT OF [`Mews/Captcha`](https://example.com/upstream).\n")
+                put(root, "docs/index.md", "# Demo\n\nGenerate images. This is a port of `mews/captcha`.\n")
+                report = oss_check.Report()
+                oss_check.check_findability(root, cfg, report)
+                self.assertEqual({f.where for f in report.errors}, {"README.md", "docs/index.md", "kit.toml", metadata})
+                self.assertEqual(len(report.errors), 4)
+                for finding in report.errors:
+                    self.assertIn(f"independent {lang} implementation of the behaviour of", finding.message.lower())
+
+    def test_independent_wording_checks_only_the_readme_first_sentence(self):
+        root, cfg = self.package()
+        replace(root, "parity.toml", 'license = "MIT"', 'license = "GPL-2.0"')
+        put(root, "README.md", "# Demo\n\nGenerate images. This example mentions a port of [mews/captcha][upstream].\n")
+        report = oss_check.Report()
+        oss_check.check_findability(root, cfg, report)
+        self.assertNotIn("README.md", {f.where for f in report.errors})
 
 
 class UpstreamLicence(unittest.TestCase):

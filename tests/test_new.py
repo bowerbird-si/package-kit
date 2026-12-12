@@ -43,6 +43,9 @@ class GenerateTests(PackageTestCase):
                 else:
                     self.assertEqual((root / "doc.go").read_text().splitlines()[0],
                                      "// Package demo is a Go port of mews/captcha: generate demo values.")
+                report = oss_check.Report()
+                oss_check.check_findability(root, cfg, report)
+                self.assertEqual(report.findings, [])
 
     def test_port_scaffold_strips_leading_v_from_upstream_version(self):
         for label, args_version, info in (
@@ -55,6 +58,52 @@ class GenerateTests(PackageTestCase):
                                           "--dir", str(dest), "--upstream", f"mews/captcha@{args_version}")
                 self.assertEqual(code, 0, error)
                 self.assertEqual(parity.load(dest).version, "13.39.0")
+
+    def test_independent_port_descriptions(self):
+        for lang, description in (
+            ("rust", "rUST PORT OF CODELICIOUS/PHP-CODA-PARSER: Parse bank statements"),
+            ("go", "independent GO implementation of the behaviour of "
+                   "[`codelicious/php-coda-parser`](https://example.com/parser): Parse bank statements"),
+        ):
+            package = "codelicious/php-coda-parser"
+            info = {**UPSTREAM, "license": "GPL-2.0", "url": "https://example.com/parser"}
+            dest = self.scratch / f"demo-{lang}"
+            name = f"laravel-{lang}-demo"
+            with self.subTest(lang=lang), patch.object(new, "packagist", return_value=info), \
+                    patch.object(new, "latest_go_patch", return_value=""):
+                code, _, error = self.cli("new", name, "--lang", lang, "--kind", "port", "--dir", str(dest),
+                                          "--upstream", f"{package}@3.5.1", "--description", description)
+                self.assertEqual(code, 0, error)
+                prefix = f"Independent {lang.title()} implementation of the behaviour of"
+                cfg = config.load(dest)
+                self.assertEqual(cfg.description, f"{prefix} {package}: parse bank statements.")
+                lead = f"{prefix} [`{package}`]({info['url']}): parse bank statements."
+                for rel in ("README.md", "docs/index.md"):
+                    self.assertIn(lead, (dest / rel).read_text().splitlines())
+                if lang == "rust":
+                    manifest = tomllib.loads((dest / f"crates/{name}/Cargo.toml").read_text())
+                    self.assertEqual(manifest["package"]["description"], f"{cfg.description} {oss_check.DISCLAIMER}")
+                else:
+                    self.assertEqual((dest / "doc.go").read_text().splitlines()[0],
+                                     "// Package demo is an independent Go implementation of the behaviour of "
+                                     f"{package}: parse bank statements.")
+                report = oss_check.Report()
+                oss_check.check_findability(dest, cfg, report)
+                self.assertEqual(report.findings, [])
+
+    def test_adopting_an_unknown_licence_with_an_independent_decision(self):
+        with patch.dict(UPSTREAM, license="NOASSERTION"):
+            pending, cfg = self.package()
+        self.assertTrue(cfg.description.startswith("Rust port of mews/captcha: "))
+        root = self.scratch / "laravel-rust-demo"
+        pin = (pending / "parity.toml").read_text().replace('license = "NOASSERTION"',
+                                                            'license = "NOASSERTION"\nporting = "independent"')
+        put(root, "parity.toml", pin)
+        code, _, error = self.cli("--root", str(root), "upgrade", "--adopt", "--lang", "rust", "--kind", "port")
+        self.assertEqual(code, 0, error)
+        prefix = "Independent Rust implementation of the behaviour of"
+        self.assertTrue(config.load(root).description.startswith(f"{prefix} mews/captcha: "))
+        self.assertIn(f"{prefix} [`mews/captcha`]({UPSTREAM['url']}): ", (root / "docs/index.md").read_text())
 
     def test_rejects_bad_names_and_missing_or_invalid_upstream(self):
         dest = self.scratch / "invalid"

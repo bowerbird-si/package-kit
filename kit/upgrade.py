@@ -303,9 +303,7 @@ def _adopt(root: Path, args) -> int:
         # An existing parity.toml decides the licence texts, not the adopt flags.
         from . import licences, parity
         up = parity.load(root)
-        kind = licences.classify(up.license)
-        if kind == "unknown" and up.porting == "independent":
-            kind = "independent"
+        kind = licences.porting_kind(up.license, up.porting)
         ctx.update(kind="port", port=True, original=False, upstream_package=up.package,
                    upstream_version=up.version, upstream_commit=up.commit, upstream_license=up.license,
                    upstream_url=up.url, translate=kind == "translate", independent=kind == "independent",
@@ -313,6 +311,8 @@ def _adopt(root: Path, args) -> int:
                    licence_pending=kind == "unknown")
         follower = up.fixture_source not in ("", "self")
         ctx.update(follower=follower, owner=not follower, fixtures_source=up.fixture_source if follower else "")
+        thing = name.removeprefix(f"laravel-{args.lang}-") if ctx["laravel"] else name
+        new.findability(ctx, thing)
     if not ctx.get("follower") and args.kind == "port" and not (root / ctx["regen_command"]).is_file():
         print(f"! {ctx['regen_command']} doesn't exist: set [regenerate] command in parity.toml to the "
               "command that regenerates your fixtures")

@@ -471,12 +471,11 @@ def check_wording(root: Path, cfg: config.KitToml, r: Report) -> None:
                 r.error("wording", "no UTM parameters in links", f"{rel}:{number}")
 
 
-def _upstream(root: Path) -> str:
-    """The PHP package a port follows (vendor/package), or ""."""
+def _upstream(root: Path) -> parity.Parity | None:
     try:
-        return parity.load(root).package if (root / "parity.toml").is_file() else ""
+        return parity.load(root) if (root / "parity.toml").is_file() else None
     except KitError:
-        return ""
+        return None  # the parity check reports it
 
 
 def _section(text: str, heading: str) -> str:
@@ -489,15 +488,10 @@ NOTICE_PLACEHOLDER = "Copy the upstream LICENSE text here"
 
 def check_upstream_licence(root: Path, cfg: config.KitToml, r: Report) -> None:
     """A port follows its PHP package's licence rules: STANDARDS.md section 2 and the port-package skill."""
-    if not cfg.is_port or not (root / "parity.toml").is_file():
+    up = _upstream(root) if cfg.is_port else None
+    if up is None:
         return
-    try:
-        up = parity.load(root)
-    except KitError:
-        return  # the parity check reports it
-    kind = licences.classify(up.license)
-    if kind == "unknown" and up.porting == "independent":
-        kind = "independent"  # a maintainer's decision; the safe way to port any licence
+    kind = licences.porting_kind(up.license, up.porting)
     notice_path = root / "NOTICE"
     notice = notice_path.read_text() if notice_path.is_file() else ""
     # The upstream's block starts at the line naming it; the kit's own header above it doesn't count.
@@ -542,20 +536,68 @@ def check_upstream_licence(root: Path, cfg: config.KitToml, r: Report) -> None:
                 + (f" ({', '.join(missing)} missing)" if missing else ""), "NOTICE")
 
 
+def _markdown_intro(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    text = re.sub(r"(?s)<!-- kit:badges -->.*?<!-- /kit:badges -->|<!--.*?-->", "", path.read_text())
+    text = re.sub(r"(?m)^[ \t]{0,3}#{1,6}[ \t]+.*$", "", text)
+    return re.split(r"\n[ \t]*\n", text.strip(), maxsplit=1)[0]
+
+
+GO_PACKAGE_DOC_RE = re.compile(
+    r"(?ms)^(?P<comment>(?:[ \t]*//[^\n]*\n)+|[ \t]*/\*(?:(?!\*/).)*\*/[ \t]*\n)"
+    r"[ \t]*package[ \t]+(?P<package>\w+)"
+)
+
+
+def _go_package_docs(root: Path):
+    """Package comments on the module's root package, including comments outside doc.go."""
+    for path in sorted(root.glob("*.go")):
+        if path.name.startswith((".", "_")) or path.name.endswith("_test.go"):
+            continue
+        match = GO_PACKAGE_DOC_RE.search(path.read_text())
+        if match:
+            comment = match["comment"].strip()
+            if comment.startswith("/*"):
+                comment = comment[2:-2].strip()
+            lines = [re.sub(r"^\s*(?://|\*)?\s*", "", line) for line in comment.splitlines()]
+            description = "\n".join(lines).split("\n\n", 1)[0]
+            yield path.name, match["package"], description
+
+
 def check_findability(root: Path, cfg: config.KitToml, r: Report) -> None:
-    """Warnings: people (and agents) find a port by its PHP name, so it is in the keywords and first sentence."""
-    upstream = _upstream(root) if cfg.is_port else ""
+    """Check that the upstream is named in the lead and keywords, using wording that reflects the licence."""
+    up = _upstream(root) if cfg.is_port else None
+    upstream = up.package if up else ""
     lang = {"rust": "Rust", "go": "Go"}[cfg.language]
-    if upstream:
-        lead = f"{lang} port of"
-        if not cfg.description.startswith(f"{lead} {upstream}"):
-            r.warn("findability", f'start the kit.toml description with "{lead} {upstream}: "', "kit.toml")
+    independent = up is not None and licences.porting_kind(up.license, up.porting) == "independent"
+    prefix = parity.description_prefix(lang, independent)
+    lead = f"{prefix} {upstream}"
+    expected = parity.description_pattern(prefix, upstream)
+    old_wording = re.compile(r"\b" + parity.description_pattern("port of", upstream), re.I)
+
+    def check_description(value, where, label, replacement, starts_with=expected):
+        prose = " ".join(value.split()) if isinstance(value, str) else ""
+        if independent and old_wording.search(prose):
+            r.error("independent-wording", f'{label} uses "port of {upstream}". Start it with "{replacement}"', where)
+        elif starts_with is not None and not re.match(starts_with, prose):
+            r.warn("findability", f'start the {label} with "{replacement}"', where)
+
+    if up:
+        check_description(cfg.description, "kit.toml", "kit.toml description", lead + ": ")
+        markdown_lead = f"{prefix} [`{upstream}`]({up.url}): "
         readme = _readme_path(root)
         if readme is not None and readme.is_file():
-            body = re.sub(r"(?s)<!-- kit:badges -->.*?<!-- /kit:badges -->", "", readme.read_text())
-            paragraph = next((p.strip() for p in body.split("\n\n")[1:] if p.strip() and not p.startswith("#")), "")
-            if not re.match(rf"{lead} \[?`?{re.escape(upstream)}", paragraph):
-                r.warn("findability", f'start the README\'s first sentence with "{lead} `{upstream}`"', "README.md")
+            sentence = re.split(r"(?<=[.!?])\s+", _markdown_intro(readme), maxsplit=1)[0]
+            check_description(sentence, "README.md", "README's first sentence", markdown_lead)
+        if independent:
+            check_description(_markdown_intro(root / "docs/index.md"), "docs/index.md",
+                              "docs index's first paragraph", markdown_lead, starts_with=None)
+            if cfg.language == "go":
+                for path, package, description in _go_package_docs(root):
+                    go_prefix = f"Package {package} is an {prefix[0].lower()}{prefix[1:]}"
+                    check_description(description, path, "Go package doc comment", f"{go_prefix} {upstream}: ",
+                                      starts_with=parity.description_pattern(go_prefix, upstream))
     if cfg.language != "rust" or not (root / "Cargo.toml").is_file():
         return
     top, members = cargo_manifests(root)
@@ -579,9 +621,8 @@ def check_findability(root: Path, cfg: config.KitToml, r: Report) -> None:
                        f"replace a keyword with one of the PHP package's names ({names}); "
                        f"keep at most {crates_io.MAX_KEYWORDS} keywords")
             r.warn("findability", message, rel)
-        desc = _field(m, top, "description")
-        if upstream and not (isinstance(desc, str) and desc.startswith(f"{lang} port of {upstream}")):
-            r.warn("findability", f'start the description with "{lang} port of {upstream}: "', rel)
+        if upstream:
+            check_description(_field(m, top, "description"), rel, "crate description", lead + ": ")
 
 
 def crate_disclaimer_edit(manifest: dict, top: dict) -> tuple[str, str] | None:
@@ -1143,7 +1184,7 @@ def check_github(root: Path, cfg: config.KitToml, r: Report) -> None:
     wanted = set(REQUIRED_TOPICS[cfg.language]) if cfg.laravel else {cfg.language}
     upstream = _upstream(root)
     if upstream:
-        wanted.add(parity.upstream_topic(upstream))
+        wanted.add(parity.upstream_topic(upstream.package))
     missing = wanted - set(data.get("topics", []))
     if missing:
         r.error("github", f"add the repository topics {', '.join(sorted(missing))} (and the package's domain)")

@@ -125,31 +125,36 @@ def latest_go_patch(minor: str) -> str:
 def findability(ctx: dict, thing: str) -> None:
     """Keywords, the summary and the crate description that let people (and agents) find a port by its PHP name.
 
-    A port's summary starts with "Rust port of vendor/package: ", and its keywords hold `laravel`, the domain
-    and the PHP vendor and package names (STANDARDS.md 16).
+    A port's summary names the upstream, and its keywords hold `laravel`, the domain and the PHP vendor and
+    package names (STANDARDS.md 16).
     """
     words = ["laravel"] if ctx["laravel"] else []
     words.append(crates_io.keyword(thing))
-    lead = ""
+    rest = ctx["description"]
     if ctx["port"]:
-        words += crates_io.upstream_keywords(parity.upstream_name(ctx["upstream_package"]))
-        lead = f"{ctx['lang_name']} port of {ctx['upstream_package']}"
+        package = ctx["upstream_package"]
+        lang = ctx["lang_name"]
+        independent = ctx["independent"]
+        prefix = parity.description_prefix(lang, independent)
+        words += crates_io.upstream_keywords(parity.upstream_name(package))
+        # Accept either wording so a supplied description can be rendered with the correct prefix.
+        leads = "|".join(parity.description_pattern(parity.description_prefix(lang, mode), package)
+                         for mode in (False, True))
+        rest = re.sub(rf"^(?:{leads})(?=[:\s]|\.$)\s*:?\s*", "", rest, flags=re.IGNORECASE)
+        if len(rest) > 1 and rest[1].islower():
+            rest = rest[0].lower() + rest[1:]  # keep acronyms such as PHP
+        details = f": {rest}" if rest != "." else rest
+        ctx["summary"] = f"{prefix} {package}{details}"
+        ctx["readme_lead"] = f"{prefix} [`{package}`]({ctx['upstream_url']}){details}"
+        ctx["go_doc_sentence"] = ("is an " + ctx["summary"][0].lower() + ctx["summary"][1:]
+                                  if independent else "is a " + ctx["summary"])
+    else:
+        ctx["summary"] = ctx["readme_lead"] = rest
+        ctx["go_doc_sentence"] = f"is the {ctx['name']} module: {rest}"
     keywords = list(dict.fromkeys(filter(None, words)))[:crates_io.MAX_KEYWORDS]
     ctx["keywords"] = ", ".join(f'"{k}"' for k in keywords)
-    rest = ctx["description"]
-    if lead:
-        # Render the prefix once, with the right form for plain text, Markdown or a Go package comment.
-        rest = re.sub(rf"^{re.escape(lead)}(?=[:\s]|\.$)\s*:?\s*", "", rest, flags=re.IGNORECASE)
-        if len(rest) > 1 and rest[1].islower():
-            rest = rest[0].lower() + rest[1:]  # "…: self-hosted image captcha", keeping acronyms such as PHP
-    details = f": {rest}" if rest != "." else rest
-    ctx["summary"] = lead + details if lead else rest
-    ctx["readme_lead"] = (f"{ctx['lang_name']} port of [`{ctx['upstream_package']}`]({ctx['upstream_url']})"
-                          + details if lead else rest)
     ctx["crate_description"] = ctx["summary"] + (" Community package, not affiliated with Laravel."
                                                  if ctx["laravel"] else "")
-    ctx["go_doc_sentence"] = (f"is a Go port of {ctx['upstream_package']}{details}" if lead else
-                              f"is the {ctx['name']} module: {rest}")
     topics = ["laravel", f"laravel-{ctx['lang']}", ctx["lang"], thing] if ctx["laravel"] else [ctx["lang"], thing]
     if ctx["port"]:
         topics.append(parity.upstream_topic(ctx["upstream_package"]))
@@ -194,11 +199,9 @@ def context(args) -> dict:
         "toolchain_name": "Rust (with rustup)" if lang == "rust" else f"Go {DEFAULT_GO} or newer",
         "crate": f"{name}-core" if app_port else name,
         "crate_ident": (name + ("-core" if app_port else "")).replace("-", "_"),
-        "crate_description": description + (" Community package, not affiliated with Laravel." if laravel else ""),
         "categories": '"web-programming"',
         "module": f"github.com/bowerbird-si/{name}", "go_package": go_package, "go_version": DEFAULT_GO,
         "rust_framework_version": DEFAULT_RUST_FRAMEWORK, "go_framework_version": DEFAULT_GO_FRAMEWORK,
-        "go_doc_sentence": f"is the {name} module. " + description,
         "php_image": DEFAULT_PHP_IMAGE, "php_version": "8.4",
     }
     if ctx["port"]:

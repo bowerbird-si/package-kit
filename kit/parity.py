@@ -39,6 +39,19 @@ def upstream_topic(package: str) -> str:
     return re.sub(r"[^a-z0-9-]", "-", upstream_name(package))
 
 
+def description_prefix(language: str, independent: bool) -> str:
+    if independent:
+        return f"Independent {language} implementation of the behaviour of"
+    return f"{language} port of"
+
+
+def description_pattern(prefix: str, package: str) -> str:
+    """Match an upstream name in plain text, code spans or Markdown links."""
+    name = rf"`*{re.escape(package)}(?![\w/-]|\.[\w.-])`*"
+    link = rf"\[{name}\](?:\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\]\n]*\])?"
+    return rf"{re.escape(prefix)}\s+(?:{link}|{name})"
+
+
 @dataclass
 class Ability:
     id: str
