@@ -286,6 +286,8 @@ The `release-package` skill has the steps; versioning rules are in [15](#15-vers
   a submodule's tag carries its path (`adapter/v0.3.0`). For major version N ≥ 2 the module path and
   imports end in `/vN`. Before tagging, build a clean consumer against the candidate; after pushing the
   tags, build it again against each tagged module with no local replacements.
+  Every file in a Go module must have a path the Go module proxy accepts (for example, no path element
+  ending in `.`), and `kit ci` checks this by building the module zip.
   Anyone with write access to a Go package repository can publish a module version by
   creating a tag. Grant write access only to people trusted to release.
 - Release artifacts carry **GitHub artifact attestations** (build provenance). The GitHub release notes

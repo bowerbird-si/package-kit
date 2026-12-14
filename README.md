@@ -49,6 +49,9 @@ architecture and tests or vets the remaining packages on 386. Each pattern must 
 one package. Excluded packages can still be built if a remaining package imports them. To skip
 the entire step, set `test-386` under `[ci.skip]` with a sentence explaining why.
 
+`scripts/kit ci modzip` builds the zip for each Go module the kit would release, using committed files
+and the Go toolchain on `PATH`. It checks that the Go module proxy can package those files.
+
 To move a package to a newer kit, run `scripts/kit upgrade --to kit-vX.Y.Z` from the package.
 You can also pass a full commit SHA. The wrapper fetches the target from the official kit repository
 and runs the upgrade in a fresh temporary checkout, bypassing the cache used for ordinary commands.

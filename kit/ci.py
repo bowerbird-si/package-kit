@@ -49,23 +49,60 @@ def latest_tag(root: Path, prefix: str = "", *, exclude_version: str | None = No
     return None
 
 
+def _go_module_dir(name: str) -> bool:
+    return not name.startswith((".", "_")) and name not in {"vendor", "testdata"}
+
+
 def go_modules(root: Path) -> list[Path]:
     modules = []
     for directory, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")) and d not in {"vendor", "testdata"})
+        dirs[:] = sorted(d for d in dirs if _go_module_dir(d))
         if "go.mod" in files:
             modules.append(Path(directory))
     return modules
 
 
 def go_tag_prefix(root: Path, module: Path) -> str:
-    relative = module.relative_to(root)
+    return _go_tag_prefix(module.relative_to(root), oss_check.go_module(module).strip('"'))
+
+
+def _go_tag_prefix(relative: Path, module_path: str) -> str:
     # Go permits a physical vN directory for a major-version module. Its tag
     # prefix omits that component when the module path ends in the same suffix.
-    major = re.search(r"/(v[2-9]|v[1-9][0-9]+)$", oss_check.go_module(module).strip('"'))
+    major = re.search(r"/(v[2-9]|v[1-9][0-9]+)$", module_path)
     if relative.parts and major and relative.name == major[1]:
         relative = relative.parent
     return relative.as_posix() + "/" if relative.parts else ""
+
+
+def _go_modzip(root: Path) -> None:
+    if git(["status", "--porcelain", "--untracked-files=normal", "--", "."], root):
+        print("Working tree has changes. The module ZIP check covers committed files only.")
+    commit = git(["rev-parse", "--verify", "HEAD"], root)
+    repo_root = Path(git(["rev-parse", "--show-toplevel"], root))
+    repo_prefix = root.resolve().relative_to(repo_root)
+    modules = []
+    files = run(["git", "ls-tree", "-r", "--name-only", "-z", commit], root, capture=True).stdout
+    for file in files.split("\0"):
+        manifest = Path(file)
+        if manifest.name != "go.mod" or not all(map(_go_module_dir, manifest.parent.parts)):
+            continue
+        contents = git(["show", f"{commit}:./{file}"], root)
+        module = oss_check.go_module_path(contents).strip('"')
+        # GitHub paths use Go's built-in VCS mapping and need no HTTP discovery.
+        match = re.fullmatch(r"(github\.com/[\w.-]+/[\w.-]+)(/.*)?", module, re.ASCII)
+        if not match:
+            raise KitError(f"{manifest}: the module path must be a GitHub path to check the ZIP offline")
+        base = match[1]
+        subdir = _go_tag_prefix(repo_prefix / manifest.parent, module).rstrip("/")
+        major = re.search(r"/v(?:[2-9]|[1-9][0-9]+)$", module[len(base):])
+        expected = "/".join(part for part in (base, subdir) if part) + (major[0] if major else "")
+        if module != expected:
+            raise KitError(f"{manifest}: module path must be {expected} for its repository directory")
+        modules.append((f"https://{base}", module))
+    if not modules:
+        raise KitError("no committed Go modules found")
+    go_proxy.check_module_zips(repo_root, commit, modules)
 
 
 def event_range() -> str | None:
@@ -602,6 +639,7 @@ def _steps(root: Path, cfg: config.KitToml) -> dict:
             "gofmt": ("Check Go formatting outside vendor", lambda: _gofmt(root)),
             "vet": ("Check Go code with go vet", lambda: run(["go", "vet", "./..."], root)),
             "tidy": ("Check that go.mod and go.sum are tidy", lambda: run(["go", "mod", "tidy", "-diff"], root)),
+            "modzip": ("Check that the Go proxy can build the module zip", lambda: _go_modzip(root)),
             "test": ("Run Go tests with the race detector", lambda: run(["go", "test", "-race", "./..."], root)),
             "test-386": ("Run Go tests on 32-bit GOARCH=386", lambda: _go_test_386(root, cfg.test_386_exclude)),
             "minimum": ("Vet and test with the exact minimum Go version", lambda: _go_minimum(root)),

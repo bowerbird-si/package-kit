@@ -219,7 +219,11 @@ def go_version(root: Path) -> str:
 
 
 def go_module(root: Path) -> str:
-    m = re.search(r"(?m)^module\s+(\S+)", (root / "go.mod").read_text())
+    return go_module_path((root / "go.mod").read_text())
+
+
+def go_module_path(manifest: str) -> str:
+    m = re.search(r"(?m)^[ \t]*module[ \t]+(\S+)", manifest)
     return m.group(1) if m else ""
 
 

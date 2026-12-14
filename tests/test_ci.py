@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -72,8 +73,8 @@ class CITests(GeneratedTestCase):
 
     def test_list_rust_port_and_go_original(self):
         for language, kind, expected, absent in [
-            ("rust", "port", ["clippy", "msrv", "deny", "parity"], ["gofmt", "minimum", "test-386"]),
-            ("go", "original", ["gofmt", "minimum", "staticcheck", "test-386"], ["clippy", "parity"]),
+            ("rust", "port", ["clippy", "msrv", "deny", "parity"], ["gofmt", "minimum", "modzip", "test-386"]),
+            ("go", "original", ["gofmt", "minimum", "modzip", "staticcheck", "test-386"], ["clippy", "parity"]),
         ]:
             with self.subTest(language=language):
                 root = self.generate(language, kind)
@@ -83,6 +84,15 @@ class CITests(GeneratedTestCase):
                 self.assertTrue(set(expected + ["readme", "oss-check"]) <= set(names))
                 self.assertTrue(set(absent).isdisjoint(names))
                 run.assert_not_called()
+
+    def test_modzip_accepts_configured_skip(self):
+        root = self.generate()
+        with (root / "kit.toml").open("a") as file:
+            file.write('modzip = "This test covers explicit project skips."\n')
+        with patch.object(ci, "_go_modzip") as check, contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(ci.main(root, ["modzip"], list_only=False), 0)
+        check.assert_not_called()
+        self.assertIn("SKIP  modzip", output.getvalue())
 
     def test_go_test_386_runs_on_x86(self):
         root = self.generate()
@@ -292,3 +302,60 @@ class CITests(GeneratedTestCase):
             with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}):
                 self.assertEqual(ci.main(root, ["semver"], list_only=False), 0)
             self.assertEqual(ci.main(root, ["semver"], list_only=False), 1)
+
+
+@unittest.skipUnless(shutil.which("go"), "a Go toolchain is required to build the module zip")
+class GoModzipTests(GeneratedTestCase):
+    module = "github.com/bowerbird-si/laravel-go-demo"
+
+    def go_repo(self):
+        root = self.generate()
+        (root / "go.mod").write_text(f"module {self.module}\n\ngo 1.21\n")
+        self.commit(root, "chore: scaffold")
+        return root
+
+    def check_modzip(self, root, status):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            result = ci.main(root, ["modzip"], list_only=False)
+        self.assertEqual(result, status, output.getvalue())
+        return output.getvalue()
+
+    def bad_fixture(self, directory):
+        path = directory / "testdata" / "trailing.dot."
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("fixture\n")
+        return path
+
+    def test_clean_commit_passes_in_shallow_checkout(self):
+        root = self.go_repo()
+        clone = self.scratch / "shallow"
+        git(["clone", "--depth=1", root.as_uri(), str(clone)], root)
+        self.assertEqual(git(["rev-parse", "--is-shallow-repository"], clone), "true")
+        self.assertIn("PASS  modzip", self.check_modzip(clone, 0))
+
+    def test_go_reports_trailing_dot_in_committed_fixture(self):
+        root = self.go_repo()
+        self.bad_fixture(root)
+        self.commit(root, "test: add fixture")
+        output = self.check_modzip(root, 1)
+        self.assertIn('malformed file path "testdata/trailing.dot.": trailing dot in path element', output)
+
+    def test_nested_module_zip_is_checked_separately(self):
+        root = self.go_repo()
+        nested = root / "adapter"
+        nested.mkdir()
+        (nested / "go.mod").write_text(f'module "{self.module}/adapter"\n\ngo 1.21\n')
+        fixture = self.bad_fixture(nested)
+        self.commit(root, "test: add nested module")
+        fixture.unlink()
+        (nested / "go.mod").unlink()
+        output = self.check_modzip(root, 1)
+        self.assertIn(f"could not build the Go module ZIP for {self.module}/adapter@", output)
+        self.assertIn('malformed file path "testdata/trailing.dot.": trailing dot in path element', output)
+        self.assertNotIn(f"could not build the Go module ZIP for {self.module}@", output)
+
+    def test_uncommitted_fixture_is_ignored_with_a_note(self):
+        root = self.go_repo()
+        self.bad_fixture(root)
+        output = self.check_modzip(root, 0)
+        self.assertIn("covers committed files only", output)

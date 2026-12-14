@@ -5,6 +5,10 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `kit ci modzip` catches Go module zip errors in committed files before release.
+
 ## [0.3.21] - 2026-12-12
 
 ### Fixed

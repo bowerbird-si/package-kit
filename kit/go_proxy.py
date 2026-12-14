@@ -9,6 +9,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 from .util import KitError, run
@@ -120,30 +121,57 @@ def _tagged_go(root, commit, directory, go_env):
     return str(binary)
 
 
-def _tagged_module_sum(root, repo_url, ref, commit, coordinate, env):
-    # Let Go build and hash the module ZIP. It handles submodule boundaries,
-    # major-version directories and the inherited root LICENSE as the proxy does.
+@contextmanager
+def _local_source(root, ref, commit, env):
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         local_repo = directory / "source.git"
         git_env = dict(env, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="file")
         run(["git", "init", "--bare", str(local_repo)], directory, env=git_env, inherit_env=False, capture=True)
-        run(["git", "fetch", "--no-tags", root.resolve().as_uri(), f"{commit}:{ref}"], local_repo,
+        run(["git", "fetch", "--no-tags", "--update-shallow", root.resolve().as_uri(), f"{commit}:{ref}"], local_repo,
             env=git_env, inherit_env=False, capture=True)
         go_env = dict(git_env, HOME=temp, GOMODCACHE=str(directory / "modules"), GOENV="off",
-                      GOWORK="off", GOTOOLCHAIN="local", GOPROXY="direct", GOSUMDB="off", GOTELEMETRY="off",
-                      GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{local_repo.as_uri()}.insteadOf",
-                      GIT_CONFIG_VALUE_0=repo_url)
+                      GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local", GOPROXY="direct", GOSUMDB="off",
+                      GOTELEMETRY="off", GIT_CONFIG_COUNT="1",
+                      GIT_CONFIG_KEY_0=f"url.{local_repo.as_uri()}.insteadOf")
+        yield directory, go_env
+
+
+def _module_sum(go, directory, go_env, repo_url, commit, coordinate):
+    # Let Go build and hash the module ZIP. It handles submodule boundaries,
+    # major-version directories and the inherited root LICENSE as the proxy does.
+    result = run([go, "mod", "download", "-json", coordinate], directory,
+                 env=dict(go_env, GIT_CONFIG_VALUE_0=repo_url), inherit_env=False, capture=True, check=False)
+    if result.returncode:
+        try:
+            detail = json.loads(result.stdout).get("Error")
+        except ValueError:
+            detail = None
+        raise KitError(f"could not build the Go module ZIP for {coordinate} from {commit}: "
+                       f"{detail or result.stderr.strip() or result.stdout.strip()}")
+    checksum = json.loads(result.stdout).get("Sum", "")
+    if not re.fullmatch(r"h1:[A-Za-z0-9+/]{43}=", checksum):
+        raise KitError(f"Go did not return a module ZIP checksum for {coordinate} from {commit}")
+    return checksum
+
+
+def _tagged_module_sum(root, repo_url, ref, commit, coordinate, env):
+    with _local_source(root, ref, commit, env) as (directory, go_env):
         go = _tagged_go(root, commit, directory, go_env)
-        result = run([go, "mod", "download", "-json", coordinate], directory,
-                     env=go_env, inherit_env=False, capture=True, check=False)
-        if result.returncode:
-            raise KitError(f"could not build the Go module ZIP for {coordinate} from {commit}: "
-                           f"{result.stdout.strip() or result.stderr.strip()}")
-        checksum = json.loads(result.stdout).get("Sum", "")
-        if not re.fullmatch(r"h1:[A-Za-z0-9+/]{43}=", checksum):
-            raise KitError(f"Go did not return a module ZIP checksum for {coordinate} from {commit}")
-        return checksum
+        return _module_sum(go, directory, go_env, repo_url, commit, coordinate)
+
+
+def check_module_zips(root: Path, commit: str, modules: list[tuple[str, str]]) -> None:
+    errors = []
+    env = {"PATH": os.environ.get("PATH", os.defpath)}
+    with _local_source(root, "refs/heads/kit-modzip", commit, env) as (directory, go_env):
+        for repo_url, module in modules:
+            try:
+                _module_sum("go", directory, go_env, repo_url, commit, f"{module}@{commit}")
+            except KitError as error:
+                errors.append(str(error))
+    if errors:
+        raise KitError("\n".join(errors))
 
 
 def require_version(module, version, retry, *, root, repo, tag, commit, env):
