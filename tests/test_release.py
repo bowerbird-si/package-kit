@@ -2,11 +2,12 @@ import contextlib
 import io
 import os
 import shutil
+import subprocess
 import tomllib
 import unittest
 from unittest.mock import patch
 
-from kit import ci, release
+from kit import ci, go_proxy, release
 from kit.util import KitError, git
 from test_ci import GeneratedTestCase
 
@@ -31,7 +32,8 @@ class ReleaseTests(GeneratedTestCase):
         self.commit_after_edit(root, "feat: add a helper")
         changelog = root / "CHANGELOG.md"
         original = changelog.read_bytes()
-        with patch.object(ci, "required_bump", return_value="minor"):
+        with patch.object(go_proxy, "base_refusal", return_value=None), \
+             patch.object(ci, "required_bump", return_value="minor"):
             with self.assertRaisesRegex(KitError, "0.2.5 is below the required 0.3.0"):
                 release.main(root, apply=True, target="0.2.5")
         self.assertEqual(changelog.read_bytes(), original)
@@ -54,7 +56,8 @@ class ReleaseTests(GeneratedTestCase):
         self.commit_after_edit(root, "feat(api)!: use the new interface")
         self.commit_after_edit(root, "fix: validate input\n\nBREAKING CHANGE: the old input is rejected")
         before = manifest.read_bytes()
-        with patch.object(ci, "required_bump", return_value="patch"), contextlib.redirect_stdout(io.StringIO()) as out:
+        with patch.object(go_proxy, "base_refusal", return_value=None), \
+             patch.object(ci, "required_bump", return_value="patch"), contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(release.main(root, apply=True, target=None), 0)
         self.assertIn("adapter/v0.3.0", out.getvalue())
         self.assertIn("gh workflow run release.yml --ref main -f version=0.3.0", out.getvalue())
@@ -65,6 +68,25 @@ class ReleaseTests(GeneratedTestCase):
         self.assertIn("- The package scaffold.", changelog)
         self.assertIn("- **Breaking:** use the new interface", changelog)
         self.assertIn("### Fixed\n\n- **Breaking:** validate input", changelog)
+
+    def test_go_draft_and_semver_comparison_share_the_fallback_base(self):
+        root = self.generate()
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v0.2.3"], root)
+        self.commit_after_edit(root, "feat: add a helper")
+        git(["tag", "v0.2.4"], root)
+        manifest = root / "go.mod"
+        manifest.write_text(manifest.read_text() + "\nretract v0.2.4\n")
+        self.commit(root, "chore: retract v0.2.4")
+        report = subprocess.CompletedProcess([], 0, "", "")
+        with patch.object(go_proxy, "base_refusal", return_value=None) as lookup, \
+             patch.object(ci, "_go_tool", return_value=report) as compare, \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(release.main(root, apply=False, target="0.2.5"), 0)
+        self.assertIn("Release v0.2.5 (from v0.2.3)", out.getvalue())
+        self.assertIn("- add a helper", out.getvalue())
+        self.assertEqual(lookup.call_count, 1)
+        compare.assert_called_once_with(ci.GORELEASE, root, "-base=v0.2.3", capture=True)
 
     def test_first_release_lists_features_and_breaking_fixes_but_not_ordinary_fixes(self):
         root = self.generate()
@@ -150,7 +172,8 @@ class ReleaseTests(GeneratedTestCase):
         policy.write_text(before)
         self.commit(root, "chore: scaffold")
         git(["tag", "v0.2.4"], root)
-        with patch.object(ci, "required_bump", return_value="patch"), contextlib.redirect_stdout(io.StringIO()) as out:
+        with patch.object(go_proxy, "base_refusal", return_value=None), \
+             patch.object(ci, "required_bump", return_value="patch"), contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(release.main(root, apply=True, target="0.3.0"), 0)
         updated_rows = "| 0.3.x | until the next minor release |\n" + old_rows
         self.assertEqual(policy.read_text(), before.replace(old_rows, updated_rows))

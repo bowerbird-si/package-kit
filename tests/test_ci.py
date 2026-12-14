@@ -275,26 +275,9 @@ class CITests(GeneratedTestCase):
         self.commit(root, "chore: scaffold")
         git(["tag", "v0.1.0"], root)
         report = "# example.test/mod\n## incompatible changes\nExample: removed\n"
-        with patch.object(ci, "_go_tool", return_value=subprocess.CompletedProcess([], 0, report, "")):
+        with patch.object(go_proxy, "base_refusal", return_value=None), \
+             patch.object(ci, "_go_tool", return_value=subprocess.CompletedProcess([], 0, report, "")):
             self.assertEqual(ci.required_bump(root), "minor")
-
-    def test_go_baseline_retries_a_proxy_miss(self):
-        root = self.generate()
-        self.commit(root, "chore: scaffold")
-        git(["tag", "v0.1.0"], root)
-        module = "github.com/bowerbird-si/laravel-go-demo"
-        url = f"{go_proxy.PROXY}/{module}/@v/v0.1.0.info"
-        lookup = f"{go_proxy.SUMDB}/lookup/{module}@v0.1.0"
-        miss = subprocess.CompletedProcess([], 1, "", f"go: reading {url}: 404 Not Found")
-        success = subprocess.CompletedProcess([], 0, "## compatible changes\n", "")
-        with patch.object(ci, "_go_tool", side_effect=[miss, success]) as tool, \
-             patch.object(go_proxy.urllib.request, "urlopen",
-                          side_effect=urllib.error.HTTPError(lookup, 404, "", {}, None)) as fetch, \
-             patch.object(go_proxy.time, "sleep") as sleep:
-            self.assertEqual(ci.required_bump(root, exclude_version="0.1.1"), "patch")
-        self.assertEqual(tool.call_count, 2)
-        fetch.assert_called_once_with(lookup, timeout=10)
-        sleep.assert_called_once()
 
     def test_unavailable_semver_report_is_advisory_only_on_prs(self):
         root = self.generate()
@@ -302,6 +285,149 @@ class CITests(GeneratedTestCase):
             with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}):
                 self.assertEqual(ci.main(root, ["semver"], list_only=False), 0)
             self.assertEqual(ci.main(root, ["semver"], list_only=False), 1)
+
+
+class GoBaselineTests(GeneratedTestCase):
+    module_path = "github.com/bowerbird-si/laravel-go-demo"
+    success = subprocess.CompletedProcess([], 0, "", "")
+
+    def retract(self, root, module, directives):
+        manifest = module / "go.mod"
+        manifest.write_text(manifest.read_text() + "\n" + directives + "\n")
+        self.commit(root, "fix: retract a release")
+
+    def test_retracted_bad_tag_uses_first_release_path(self):
+        root = self.generate()
+        manifest = root / "go.mod"
+        fixed = manifest.read_text()
+        manifest.write_text(fixed.replace(self.module_path, self.module_path + "/wrong"))
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v0.1.0"], root)
+        manifest.write_text(fixed)
+        self.retract(root, root, "retract v0.1.0")
+        # Only the committed go.mod describes the release candidate.
+        manifest.write_text(fixed)
+        with patch.object(ci, "_go_tool") as compare, patch.object(go_proxy, "run") as download, \
+             patch.object(go_proxy, "Retry") as propagation, patch.object(go_proxy.time, "sleep") as sleep, \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertIsNone(ci.required_bump(root, exclude_version="0.1.1"))
+        compare.assert_not_called()
+        download.assert_not_called()
+        propagation.assert_not_called()
+        sleep.assert_not_called()
+        self.assertIn("first release: no baseline", out.getvalue())
+
+    def test_retracted_newest_tag_uses_older_base(self):
+        root = self.generate()
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v0.1.0"], root)
+        git(["tag", "v0.1.1"], root)
+        self.retract(root, root, "retract v0.1.1 // Contains an unusable release.")
+        with patch.object(go_proxy, "run", return_value=self.success) as download, \
+             patch.object(ci, "_go_tool", return_value=self.success) as compare:
+            self.assertEqual(ci.required_bump(root), "patch")
+        self.assertEqual(download.call_args.args[0][-1], f"{self.module_path}@v0.1.0")
+        self.assertEqual(download.call_count, 1)
+        compare.assert_called_once_with(ci.GORELEASE, root, "-base=v0.1.0", capture=True)
+
+    def test_permanently_refused_base_falls_back_with_proxy_message(self):
+        root = self.generate()
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v0.1.0"], root)
+        git(["tag", "v0.1.1"], root)
+        url = f"{go_proxy.PROXY}/{self.module_path}/@v/v0.1.1.zip"
+        for reason in (
+            f"{url}: 410 Gone",
+            f"{url}: 404 Not Found\nnot found: malformed module path",
+            f"{url}: 404 Not Found\nnot found: invalid version",
+            f"{url}: 404 Not Found\nnot found: zip contains invalid files",
+            f"{url}: 404 Not Found\nnot found: {self.module_path}@v0.1.1: unknown revision",
+            f"verifying {self.module_path}@v0.1.1: checksum mismatch",
+        ):
+            with self.subTest(reason=reason):
+                refusal = subprocess.CompletedProcess([], 1, json.dumps({"Error": reason}), "")
+                with patch.object(go_proxy, "run", side_effect=[refusal, self.success]) as download, \
+                     patch.object(ci, "_go_tool", return_value=self.success) as compare, \
+                     patch.object(go_proxy.time, "sleep") as sleep, \
+                     contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(ci.required_bump(root), "patch")
+                self.assertEqual([entry.args[0][-1] for entry in download.call_args_list],
+                                 [f"{self.module_path}@v0.1.1", f"{self.module_path}@v0.1.0"])
+                compare.assert_called_once_with(ci.GORELEASE, root, "-base=v0.1.0", capture=True)
+                sleep.assert_not_called()
+                self.assertIn("skipping Go base v0.1.1", out.getvalue())
+                self.assertIn(reason, out.getvalue())
+
+    def test_plain_zip_404_gets_a_short_retry(self):
+        root = self.generate()
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v0.1.0"], root)
+        url = f"{go_proxy.PROXY}/{self.module_path}/@v/v0.1.0.zip"
+        miss = subprocess.CompletedProcess([], 1, json.dumps({"Error": f"{url}: 404 Not Found"}), "")
+        with patch.object(go_proxy, "run", side_effect=[miss, self.success]) as download, \
+             patch.object(go_proxy.time, "sleep") as sleep, \
+             patch.object(ci, "_go_tool", return_value=self.success):
+            self.assertEqual(ci.required_bump(root), "patch")
+        self.assertEqual(download.call_count, 2)
+        sleep.assert_called_once_with(2)
+
+    def test_network_outage_fails_with_the_download_error(self):
+        root = self.generate()
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v0.1.0"], root)
+        git(["tag", "v0.1.1"], root)
+        for error in (subprocess.CompletedProcess([], 1, "", "dial tcp: connection refused"),
+                      subprocess.TimeoutExpired(["go", "mod", "download"], 30)):
+            with self.subTest(error=error):
+                outcome = {"side_effect": error} if isinstance(error, Exception) else {"return_value": error}
+                with patch.object(go_proxy, "run", **outcome) as download, \
+                     patch.object(go_proxy.time, "sleep") as sleep, patch.object(ci, "_go_tool") as compare:
+                    with self.assertRaisesRegex(KitError, "connection refused|timed out"):
+                        ci.required_bump(root)
+                self.assertEqual(download.call_count, 3)
+                for entry in download.call_args_list:
+                    self.assertEqual(entry.args[0][-1], f"{self.module_path}@v0.1.1")
+                    self.assertLessEqual(entry.kwargs["timeout"], 30)
+                self.assertEqual(sleep.call_args_list, [call(2), call(4)])
+                compare.assert_not_called()
+
+    def test_retract_parses_intervals_blocks_and_comments(self):
+        manifest = """
+module example.test/module
+// retract [v0.0.0, v2.0.0]
+retract [v0.1.0, v0.2.0] // including both endpoints
+retract(
+    v0.3.0
+    // v0.4.0
+    ["v0.5.0-rc.1", v0.6.0-rc.1] // does not include v0.6.0
+)
+"""
+        retractions = ci._go_retractions(manifest)
+        for version in ("v0.1.0", "v0.1.5", "v0.2.0", "v0.3.0", "v0.5.0"):
+            self.assertTrue(any(low <= ci._go_version_key(version) <= high for low, high in retractions), version)
+        for version in ("v0.0.9", "v0.2.1", "v0.4.0", "v0.6.0"):
+            self.assertFalse(any(low <= ci._go_version_key(version) <= high for low, high in retractions), version)
+
+    def test_nested_major_version_module_uses_its_own_retractions(self):
+        root = self.generate()
+        (root / "go.mod").write_text(f"module {self.module_path}/v2\n")
+        nested = root / "adapter" / "v2"
+        nested.mkdir(parents=True)
+        nested_path = f"{self.module_path}/adapter/v2"
+        (nested / "go.mod").write_text(f"module {nested_path}\n")
+        self.commit(root, "chore: scaffold")
+        for tag in ("v2.0.0", "v2.1.0", "adapter/v2.0.0", "adapter/v2.1.0"):
+            git(["tag", tag], root)
+        self.retract(root, nested, "retract v2.1.0")
+        with patch.object(go_proxy, "run", return_value=self.success) as download, \
+             patch.object(ci, "_go_tool", return_value=self.success) as compare:
+            self.assertEqual(ci.required_bump(root), "patch")
+        self.assertCountEqual([entry.args[0][-1] for entry in download.call_args_list],
+                              [f"{self.module_path}/v2@v2.1.0", f"{nested_path}@v2.0.0"])
+        self.assertCountEqual(compare.call_args_list, [
+            call(ci.GORELEASE, root, "-base=v2.1.0", capture=True),
+            call(ci.GORELEASE, nested, "-base=v2.0.0", capture=True),
+        ])
 
 
 @unittest.skipUnless(shutil.which("go"), "a Go toolchain is required to build the module zip")

@@ -224,18 +224,26 @@ class WorkflowTests(GeneratedTestCase):
         with self.assertRaisesRegex(KitError, "manifest versions"):
             workflow.crates(root, "0.2.0")
 
-    def test_required_bump_uses_prior_version_on_retry(self):
+    def test_required_bump_uses_prior_fetchable_version_on_retry(self):
         root = self.generate()
         self.commit(root, "feat: add the package")
-        git(["tag", "v0.2.4"], root)
+        git(["tag", "v0.2.3"], root)
         notes = root / "CHANGELOG.md"
-        notes.write_text("## [0.2.5] - 2026-12-04\n\n- **Breaking:** change the default.\n")
+        notes.write_text("## [0.2.4] - 2026-12-03\n\n- **Breaking:** change the default.\n")
+        self.commit(root, "fix!: change the default")
+        git(["tag", "v0.2.4"], root)
+        notes.write_text("## [0.2.5] - 2026-12-04\n\n- Improve the documentation.\n")
+        manifest = root / "go.mod"
+        manifest.write_text(manifest.read_text() + "\nretract v0.2.4\n")
         self.commit(root, "chore(release): v0.2.5")
         git(["tag", "v0.2.5"], root)
-        with patch.object(ci, "required_bump", return_value="patch") as bump:
+        report = subprocess.CompletedProcess([], 0, "", "")
+        with patch.object(go_proxy, "base_refusal", return_value=None) as lookup, \
+             patch.object(ci, "_go_tool", return_value=report) as compare:
             with self.assertRaisesRegex(KitError, "below the required 0.3.0"):
                 workflow._check_bump(root, "go", "0.2.5", [""], workflow.changelog_notes(root, "0.2.5"))
-        bump.assert_called_once_with(root, exclude_version="0.2.5")
+        self.assertEqual(lookup.call_count, 1)
+        compare.assert_called_once_with(ci.GORELEASE, root, "-base=v0.2.3", capture=True)
 
     def test_go_tags_and_major_version_directories(self):
         root = self.generate()

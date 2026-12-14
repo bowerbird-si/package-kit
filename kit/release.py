@@ -42,6 +42,11 @@ def _commit_bump(base: str, breaking: bool, feature: bool) -> str:
     return "minor" if major and feature else "patch"
 
 
+def _go_changelog_base(baselines: dict[Path, ci.GoBaseline]) -> tuple[str | None, str | None]:
+    candidates = ((baseline.tag, baseline.version[1:]) for baseline in baselines.values())
+    return max(candidates, key=lambda pair: _version(pair[1]), default=(None, None))
+
+
 def _draft(root: Path, tag: str | None, *, crate_path: Path | None = None) -> tuple[dict[str, list[str]], bool, bool]:
     groups = defaultdict(list)
     breaking = feature = False
@@ -434,9 +439,8 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
         if not modules:
             raise KitError("no go.mod files found")
         prefixes = [ci.go_tag_prefix(root, module) for module in modules]
-        tags = {prefix: tag for prefix in dict.fromkeys(prefixes) if (tag := ci.latest_tag(root, prefix))}
-        baselines = ((tag, tag[len(prefix) + 1:]) for prefix, tag in tags.items())
-        tag, base = max(baselines, key=lambda pair: _version(pair[1]), default=(None, None))
+        go_bases = ci.go_baselines(root)
+        tag, base = _go_changelog_base(go_bases)
         initial = "0.1.0"
     elif member:
         tag = ci.latest_tag(root, prefix)
@@ -456,7 +460,10 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
     unreleased = UNRELEASED.search(original)
     draft, breaking, feature = _draft(root, tag, crate_path=crate_path)
     breaking |= bool(unreleased and re.search(r"(?m)^\s*[-*] \*\*Breaking:\*\*", unreleased[1]))
-    api_bump = ci.required_bump(root, crate_name=crate_name)
+    if cfg.language == "go":
+        api_bump = ci.required_bump(root, go_bases=go_bases)
+    else:
+        api_bump = ci.required_bump(root, crate_name=crate_name)
     if not base and api_bump and cfg.language == "rust":
         base = max(ci.rust_registry_baselines(root, crate_name=crate_name).values(), key=_version, default=None)
     if base:
@@ -476,10 +483,9 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
     dated = stats.RELEASE_RE.search(original)
     previous = base or (dated[1] if dated else None)
     artifacts = []
-    if modules and (tags or not dated):
+    if modules and (go_bases or not dated):
         paths = installs.go_paths(cfg.name, modules)
-        artifacts = [paths[module] for module, tag_prefix in zip(modules, prefixes)
-                     if module in paths and tag_prefix not in tags]
+        artifacts = [paths[module] for module in modules if module in paths and module not in go_bases]
     elif cfg.language == "rust" and previous is None:
         artifacts = [crate_name] if crate_name else [
             m["package"]["name"] for _, m in members if oss_check.publishable(m)

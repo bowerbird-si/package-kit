@@ -139,18 +139,29 @@ def _require_current_main(api, head):
 
 
 def _check_bump(root, language, version, prefixes, notes, crate_name=None):
-    tags = []
-    for prefix in prefixes:
-        tag = ci.latest_tag(root, prefix)
-        if tag == f"{prefix}v{version}":
-            if git(["rev-parse", f"{tag}^{{commit}}"], root) != git(["rev-parse", "HEAD"], root):
-                raise KitError(f"{tag} already points to a different commit")
-            tag = ci.latest_tag(root, prefix, exclude_version=version)
-        if tag:
-            tags.append((tag, tag[len(prefix) + 1:]))
-    tag, base = max(tags, key=lambda pair: release._version(pair[1]), default=(None, None))
     selection = {"crate_name": crate_name} if crate_name else {}
-    api_bump = ci.required_bump(root, exclude_version=version, **selection)
+    if language == "go":
+        head = git(["rev-parse", "HEAD"], root)
+        for prefix in prefixes:
+            target = f"{prefix}v{version}"
+            tagged = git(["rev-parse", "--verify", f"refs/tags/{target}^{{commit}}"], root, check=False)
+            if tagged and tagged != head:
+                raise KitError(f"{target} already points to a different commit")
+        go_bases = ci.go_baselines(root, exclude_version=version)
+        tag, base = release._go_changelog_base(go_bases)
+        api_bump = ci.required_bump(root, exclude_version=version, go_bases=go_bases)
+    else:
+        tags = []
+        for prefix in prefixes:
+            tag = ci.latest_tag(root, prefix)
+            if tag == f"{prefix}v{version}":
+                if git(["rev-parse", f"{tag}^{{commit}}"], root) != git(["rev-parse", "HEAD"], root):
+                    raise KitError(f"{tag} already points to a different commit")
+                tag = ci.latest_tag(root, prefix, exclude_version=version)
+            if tag:
+                tags.append((tag, tag[len(prefix) + 1:]))
+        tag, base = max(tags, key=lambda pair: release._version(pair[1]), default=(None, None))
+        api_bump = ci.required_bump(root, exclude_version=version, **selection)
     if not base and language == "rust" and api_bump:
         base = max(ci.rust_registry_baselines(root, exclude_version=version, **selection).values(),
                    key=release._version, default=None)

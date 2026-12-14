@@ -5,7 +5,7 @@ import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
-from kit import ci, config, oss_check, release
+from kit import ci, config, go_proxy, oss_check, release
 from kit.util import KitError, git
 from helpers import PackageTestCase, commit, put, replace
 
@@ -115,7 +115,8 @@ class InstallTests(PackageTestCase):
         submodule = MODULE + "/adapter"
         put(root, "adapter/go.mod", f"module {submodule}\n")
         readme = put(root, "README.md", f"go get {MODULE}@main\ngo get {submodule}@main\n")
-        self.apply(root)
+        with patch.object(go_proxy, "base_refusal", return_value=None):
+            self.apply(root)
         self.assertEqual(readme.read_text(), f"go get {MODULE}@main\ngo get {submodule}\n")
 
     def test_independent_release_only_rewrites_and_checks_the_selected_crate(self):

@@ -17,8 +17,9 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import config, crate_upload, go_proxy, oss_check, parity, readme, release_setup
@@ -39,14 +40,17 @@ class SkipStep(KitError):
 
 def latest_tag(root: Path, prefix: str = "", *, exclude_version: str | None = None) -> str | None:
     """Highest stable version reachable from HEAD, ignoring tags on other branches."""
+    return next(_stable_tags(root, prefix, exclude_version), None)
+
+
+def _stable_tags(root: Path, prefix: str, exclude_version: str | None) -> Iterator[str]:
     if not git(["rev-parse", "--verify", "HEAD"], root, check=False):
-        return None
+        return
     tags = git(["tag", "--merged", "HEAD", "--list", f"{prefix}v*", "--sort=-version:refname"], root)
     for tag in tags.splitlines():
         version = tag[len(prefix) + 1:]
         if STABLE_VERSION.fullmatch(version) and version != exclude_version:
-            return tag
-    return None
+            yield tag
 
 
 def _go_module_dir(name: str) -> bool:
@@ -340,29 +344,109 @@ def _go_tool(tool: str, root: Path, *args: str, capture: bool = False):
                check=not capture, capture=capture)
 
 
-def _go_bump(root: Path, exclude_version: str | None = None) -> str | None:
-    bumps = []
-    retry = go_proxy.Retry()
-    for module in go_modules(root):
-        prefix = go_tag_prefix(root, module)
-        tag = latest_tag(root, prefix, exclude_version=exclude_version)
-        if not tag:
-            print(f"{module.relative_to(root)}: first release: no baseline")
+@dataclass(frozen=True)
+class GoBaseline:
+    tag: str
+    prefix: str
+    argument: str
+
+    @property
+    def version(self) -> str:
+        return self.tag[len(self.prefix):]
+
+
+_GoVersionKey = tuple[int, int, int, bool]
+
+
+def _go_version_key(version: str) -> _GoVersionKey:
+    # Only stable tags are compared to these endpoints, so we only need to
+    # distinguish a prerelease from the stable version of the same X.Y.Z.
+    match = re.fullmatch(r"v(\d+)(?:\.(\d+)(?:\.(\d+))?)?(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?",
+                         version.strip('"'))
+    if not match:
+        raise KitError(f"invalid Go retract version {version!r}")
+    return (int(match[1]), int(match[2] or 0), int(match[3] or 0), match[4] is None)
+
+
+def _go_retractions(manifest: str) -> list[tuple[_GoVersionKey, _GoVersionKey]]:
+    intervals = []
+    in_block = False
+    for line in manifest.splitlines():
+        line = line.partition("//")[0].strip()
+        if not line:
             continue
-        version = tag[len(prefix):]
-        old_manifest = (module / "go.mod").relative_to(root).as_posix()
-        original = git(["show", f"{tag}:{old_manifest}"], root, check=False)
-        if not original and re.fullmatch(r"v[0-9]+", module.name):
-            old_manifest = (module.parent / "go.mod").relative_to(root).as_posix()
-            original = git(["show", f"{tag}:{old_manifest}"], root, check=False)
-        old_module = re.search(r"(?m)^module[ \t]+([^\s]+)", original)
-        old_path = old_module[1].strip('"') if old_module else ""
-        module_path = oss_check.go_module(module).strip('"')
-        base = f"{old_path}@{version}" if old_path and old_path != module_path else version
-        result = retry.run(lambda: _go_tool(GORELEASE, module, f"-base={base}", capture=True))
+        if not in_block:
+            if not re.match(r"^retract(?:\s|\()", line):
+                continue
+            line = line.removeprefix("retract").strip()
+            if line == "(":
+                in_block = True
+                continue
+        elif line == ")":
+            in_block = False
+            continue
+        if interval := re.fullmatch(r"\[\s*([^,]+),([^\]]+)\]", line):
+            low, high = map(_go_version_key, (part.strip() for part in interval.groups()))
+        else:
+            low = high = _go_version_key(line)
+        intervals.append((low, high))
+    return intervals
+
+
+def go_baselines(root: Path, *, exclude_version: str | None = None) -> dict[Path, GoBaseline]:
+    """Select the newest fetchable, non-retracted stable tag for each committed module."""
+    if not git(["rev-parse", "--verify", "HEAD"], root, check=False):
+        return {}
+    files = git(["ls-tree", "-r", "--name-only", "-z", "HEAD"], root).split("\0")
+    baselines = {}
+    deadline = time.monotonic() + go_proxy.BASE_LOOKUP_SECONDS
+    for file in files:
+        manifest = Path(file)
+        if manifest.name != "go.mod" or not all(map(_go_module_dir, manifest.parent.parts)):
+            continue
+        contents = git(["show", f"HEAD:./{file}"], root)
+        module_path = oss_check.go_module_path(contents).strip('"')
+        prefix = _go_tag_prefix(manifest.parent, module_path)
+        retractions = _go_retractions(contents)
+        for tag in _stable_tags(root, prefix, exclude_version):
+            version = tag[len(prefix):]
+            key = _go_version_key(version)
+            if any(low <= key <= high for low, high in retractions):
+                continue
+            original = git(["show", f"{tag}:./{file}"], root, check=False)
+            if not original and re.fullmatch(r"v[0-9]+", manifest.parent.name):
+                old_manifest = manifest.parent.parent / "go.mod"
+                original = git(["show", f"{tag}:./{old_manifest.as_posix()}"], root, check=False)
+            old_path = oss_check.go_module_path(original).strip('"')
+            if old_path and old_path != module_path:
+                argument = f"{old_path}@{version}"
+            else:
+                argument = version
+                # gorelease adjusts the current path to the tag's major
+                # when the comparison has no explicit module path.
+                major = key[0]
+                if module_path.startswith("gopkg.in/"):
+                    old_path = re.sub(r"\.v[0-9]+(-unstable)?$", f".v{major}", module_path)
+                else:
+                    stem = re.sub(r"/v(?:[2-9]|[1-9][0-9]+)$", "", module_path)
+                    old_path = f"{stem}/v{major}" if major >= 2 else stem
+            if refusal := go_proxy.base_refusal(old_path, version, deadline):
+                print(f"{manifest.parent}: skipping Go base {tag}: {refusal}", flush=True)
+                continue
+            baselines[root / manifest.parent] = GoBaseline(tag, prefix, argument)
+            break
+        else:
+            print(f"{manifest.parent}: first release: no baseline")
+    return baselines
+
+
+def _go_bump(root: Path, baselines: dict[Path, GoBaseline]) -> str | None:
+    bumps = []
+    for module, baseline in baselines.items():
+        result = _go_tool(GORELEASE, module, f"-base={baseline.argument}", capture=True)
         print(result.stdout, end="")
         print(result.stderr, end="", file=sys.stderr)
-        changed_path = bool(old_path and old_path != module_path)
+        changed_path = "@" in baseline.argument
         breaking = changed_path or bool(re.search(r"(?m)^## incompatible changes$", result.stdout))
         feature = bool(re.search(r"(?m)^## compatible changes$", result.stdout))
         errors = re.search(r"(?m)^(?:# diagnostics|## errors in (?:base|release) version:)", result.stdout)
@@ -370,14 +454,15 @@ def _go_bump(root: Path, exclude_version: str | None = None) -> str | None:
                           or (changed_path and "Base module path is different from release." in result.stdout))
         if errors or (result.returncode and not (breaking and reported_break)):
             raise KitError(f"gorelease could not complete the comparison for {module.relative_to(root)}")
-        if version.startswith("v0."):
+        if baseline.version.startswith("v0."):
             bumps.append("minor" if breaking else "patch")
         else:
             bumps.append("major" if breaking else "minor" if feature else "patch")
     return max(bumps, key=BUMP_ORDER.__getitem__, default=None)
 
 
-def required_bump(root: Path, *, exclude_version: str | None = None, crate_name: str | None = None) -> str | None:
+def required_bump(root: Path, *, exclude_version: str | None = None, crate_name: str | None = None,
+                  go_bases: dict[Path, GoBaseline] | None = None) -> str | None:
     """Return the largest API bump required under the kit's 0.x policy."""
     cfg = config.load(root)
     try:
@@ -396,7 +481,9 @@ def required_bump(root: Path, *, exclude_version: str | None = None, crate_name:
         elif cfg.language == "rust":
             bump = _rust_bump(root, latest_tag(root, exclude_version=exclude_version), exclude_version)
         else:
-            bump = _go_bump(root, exclude_version)
+            if go_bases is None:
+                go_bases = go_baselines(root, exclude_version=exclude_version)
+            bump = _go_bump(root, go_bases)
     except (OSError, ValueError, KeyError, tarfile.TarError) as error:
         raise KitError(f"semver comparison failed: {error}") from error
     if bump:

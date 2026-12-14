@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import tempfile
 import time
 import urllib.error
@@ -71,6 +72,50 @@ class Retry:
             result = command()
             if result.returncode == 0 or not self.wait(result.stdout + "\n" + result.stderr):
                 return result
+
+
+BASE_LOOKUP_SECONDS = 110
+BASE_HTTP_ERROR = re.compile(r"https://(?:proxy|sum)\.golang\.org/\S+: (404|410)\b")
+BASE_INVALID = re.compile(r"\b(?:malformed|invalid|zip)\b|not found:.*unknown revision", re.IGNORECASE | re.DOTALL)
+
+
+def _base_refused(detail: str) -> bool:
+    if "checksum mismatch" in detail.lower():
+        return True
+    status = BASE_HTTP_ERROR.search(detail)
+    return bool(status and (status[1] == "410" or BASE_INVALID.search(detail[status.end():])))
+
+
+def base_refusal(module: str, version: str, deadline: float) -> str | None:
+    """Download a historical base. Return the Go error only for a permanent refusal."""
+    coordinate = f"{module}@{version}"
+    env = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off", "GOPROXY": PROXY,
+           "GONOPROXY": "none", "GONOSUMDB": "none", "GOSUMDB": "sum.golang.org"}
+    detail = "base lookup deadline expired"
+    with tempfile.TemporaryDirectory() as temp:
+        for attempt in range(3):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                result = run(["go", "mod", "download", "-json", "--", coordinate], Path(temp),
+                             env=env, capture=True, check=False, timeout=min(30, remaining))
+            except subprocess.TimeoutExpired as error:
+                detail = str(error)
+            else:
+                if result.returncode == 0:
+                    return None
+                try:
+                    record = json.loads(result.stdout)
+                except ValueError:
+                    record = {}
+                detail = (record.get("Error") if isinstance(record, dict) else None) or (
+                    result.stderr.strip() or result.stdout.strip() or f"Go exited with status {result.returncode}")
+                if _base_refused(detail):
+                    return detail
+            if attempt < 2:
+                time.sleep(max(0, min(2 ** (attempt + 1), deadline - time.monotonic())))
+    raise KitError(f"Go proxy could not fetch base {coordinate}: {detail}")
 
 
 def _fetch_version(url, retry, error_message):
