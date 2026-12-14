@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.23] - 2026-12-14
+
 ### Fixed
 
 - Go release checks skip retracted and permanently unfetchable base tags, and bound retries for older tags.
