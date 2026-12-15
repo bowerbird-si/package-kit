@@ -854,7 +854,9 @@ class IconDataLicence(Checks):
         text = self.original.replace('license.workspace = true', f'license = "{expression}"\n{extra}', 1)
         put(self.root, MANIFEST, text + f'\n[package.metadata.kit-icon-data]\nlicenses = {licences}\n')
         put(self.member, "NOTICE", "Pinned source and upstream notice\n")
-        for identifier in oss_check.ICON_ASSET_LICENCES:
+        for path in (self.member / "LICENSES").glob("*.txt"):
+            path.unlink()
+        for identifier in oss_check.ICON_ASSET_LICENCES.intersection(expression.split(" AND ")):
             put(self.member, f"LICENSES/{identifier}.txt", "Upstream licence and rights holder\n")
 
     def test_allowed_licences(self):
@@ -905,6 +907,93 @@ class IconDataLicence(Checks):
         with patch.object(oss_check.subprocess, "run", return_value=packaged):
             self.assertFinding(self.check(oss_check.check_licence, True), "archive",
                                "packaged crate lacks LICENSES/ISC.txt", MANIFEST)
+
+
+class BundledLicenceDeclarations(Checks):
+    def test_go_requires_the_expression_when_a_licence_text_is_present(self):
+        with patch.object(new, "latest_go_patch", return_value=""):
+            self.root, _ = self.package("go", "original")
+        check = oss_check.check_licence
+        self.assertEqual(self.check(check, False), [])
+        put(self.root, "LICENSES/Unicode-3.0.txt", "Example Unicode licence text")
+        put(self.root, "NOTICE", "IDNA data uses Unicode-3.0.\n")
+        self.assertFinding(self.check(check, False), "licence", "Unicode-3.0.*kit.toml.*MIT AND Unicode-3.0",
+                           "LICENSES/Unicode-3.0.txt")
+        replace(self.root, "kit.toml", "[package]", '[package]\nlicense = "MIT AND Unicode-3.0"')
+        self.assertEqual(self.check(check, False), [])
+
+    def test_rust_checks_each_crate_that_includes_the_licence(self):
+        self.root, _ = self.package("rust", "original")
+        self.assertEqual(self.check(oss_check.check_licence, False), [])
+        manifests = [MANIFEST, "crates/another/Cargo.toml"]
+        put(self.root, manifests[1], '[package]\nname = "another"\nlicense = "MIT"\n')
+        replace(self.root, MANIFEST, 'include = ["src/**"', 'include = ["src/**", "/LICENSES/**/*.txt"')
+        for manifest in manifests:
+            directory = (self.root / manifest).parent
+            put(directory, "LICENSES/Unicode-3.0.txt", "Example Unicode licence text")
+            put(directory, "NOTICE", "IDNA data uses Unicode-3.0.\n")
+        put(self.root, "crates/internal/Cargo.toml", '[package]\nname = "internal"\npublish = false\n')
+        errors = self.check(oss_check.check_licence, False)
+        self.assertEqual(len(errors), 2)
+        for manifest in manifests:
+            source = Path(manifest).with_name("LICENSES") / "Unicode-3.0.txt"
+            self.assertFinding(errors, "licence", f"{manifest}.*MIT AND Unicode-3.0", source.as_posix())
+        replace(self.root, "Cargo.toml", 'license = "MIT"', 'license = "MIT AND Unicode-3.0"')
+        self.assertEqual(len(self.check(oss_check.check_licence, False)), 1)
+        replace(self.root, manifests[1], 'license = "MIT"', 'license = "MIT AND Unicode-3.0"')
+        self.assertEqual(self.check(oss_check.check_licence, False), [])
+
+    def test_rust_root_only_licence_text_names_checked_crates(self):
+        self.root, _ = self.package("rust", "original")
+        other = "crates/another/Cargo.toml"
+        put(self.root, other, '[package]\nname = "another"\nlicense = "MIT"\n')
+        source = "LICENSES/Unicode-3.0.txt"
+        put(self.root, source, "Example Unicode licence text")
+        check = oss_check.check_licence
+        self.assertFinding(self.check(check, False), "licence",
+                           "publishable crates checked: another, laravel-rust-demo.*MIT AND Unicode-3.0", source)
+        replace(self.root, other, 'license = "MIT"', 'license = "MIT AND Unicode-3.0"')
+        self.assertFinding(self.check(check, False), "licence", "non-empty regular file",
+                           "crates/another/LICENSES/Unicode-3.0.txt")
+        put(self.root, "crates/another/LICENSES/Unicode-3.0.txt", "Example Unicode licence text")
+        put(self.root, "crates/another/NOTICE", "IDNA data uses Unicode-3.0.\n")
+        self.assertEqual(self.check(check, False), [])
+
+    def test_rust_inherited_license_file_identifies_the_shipping_crate(self):
+        self.root, _ = self.package("rust", "original")
+        replace(self.root, "Cargo.toml", 'license = "MIT"',
+                'license = "MIT"\nlicense-file = "LICENSES/Unicode-3.0.txt"')
+        put(self.root, "LICENSES/Unicode-3.0.txt", "Example Unicode licence text")
+        other = "crates/another/Cargo.toml"
+        put(self.root, other, '[package]\nname = "another"\nlicense = "MIT"\nlicense-file.workspace = true\n')
+        errors = self.check(oss_check.check_licence, False)
+        self.assertEqual(len(errors), 1)
+        self.assertFinding(errors, "licence", f"{other}.*remove `license-file`.*MIT AND Unicode-3.0",
+                           "LICENSES/Unicode-3.0.txt")
+
+    def test_notice_labels_require_both_a_text_and_a_declaration(self):
+        for lang, label in (("go", "License"), ("rust", "SPDX-License-Identifier")):
+            with self.subTest(lang=lang), patch.object(new, "latest_go_patch", return_value=""):
+                self.root, _ = self.package(lang, "original")
+                put(self.root, "NOTICE", f"Third-party code\n{label}: BSD-3-Clause\n"
+                                         "An incidental reference to Apache-2.0 in prose.\n")
+                errors = self.check(oss_check.check_licence, False)
+                self.assertEqual(len(errors), 2)
+                self.assertFinding(errors, "licence", "undeclared.*MIT AND BSD-3-Clause", "NOTICE")
+                self.assertFinding(errors, "licence", "non-empty regular file", "LICENSES/BSD-3-Clause.txt")
+
+    def test_independent_port_exempts_only_its_upstream_notice(self):
+        for lang in ("go", "rust"):
+            with self.subTest(lang=lang), patch.dict(UPSTREAM, license="GPL-3.0-only"), \
+                    patch.object(new, "latest_go_patch", return_value=""):
+                self.root, _ = self.package(lang, "port")
+                upstream_notice = (self.root / "NOTICE").read_text()
+                self.assertIn("Licence: GPL-3.0-only", upstream_notice)
+                self.assertEqual(self.check(oss_check.check_licence, False), [])
+                put(self.root, "NOTICE", upstream_notice + "\nThird-party code\nLicence: BSD-3-Clause\n")
+                errors = self.check(oss_check.check_licence, False)
+                self.assertEqual(len(errors), 2)
+                self.assertFinding(errors, "licence", "undeclared.*MIT AND BSD-3-Clause", "NOTICE")
 
 
 class GoBundledLicenceTests(PackageTestCase):

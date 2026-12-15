@@ -53,11 +53,13 @@ rest is checked in review.
 
 - Our code is MIT licensed: `LICENSE` at the repository root reads
   `Copyright (c) <year> Bowerbird SI`. Rust crates also say `license = "MIT"` and ship `LICENSE` in the
-  packaged crate; a Go module ships `LICENSE` at its root (Go has no licence field). Enforced by
-  `oss-check`. Generated Rust icon data crates have the narrow exception below.
+  packaged crate; a Go module ships `LICENSE` at its root. Enforced by `oss-check`.
 - The README credits every PHP package or project the package is based on, by name and link.
 - `NOTICE` (or `CREDITS.md`) keeps every third-party notice exactly as the upstream wrote it, upstream
-  rights holders included. Bundled assets (fonts, images, data) ship with their licence files.
+  rights holders included.
+- For bundled third-party material, record its notices in `NOTICE` and place each non-MIT licence text
+  in `LICENSES/<id>.txt`. Declare it as `MIT AND <id>` in the Go package's `kit.toml` or the
+  `Cargo.toml` of each crate shipping it, as enforced by `oss-check`.
 - Ported code and generated tables carry a provenance header: source, version and licence.
 - Nothing is ported from php-src, ICU or other C sources: implement from observable behaviour.
 - A port follows the licence of its PHP package, recorded in `parity.toml` (`[upstream] license`).
@@ -67,7 +69,7 @@ rest is checked in review.
   - Every other licence (Apache-2.0, GPL, LGPL, AGPL, MPL and similar): the port never copies,
     translates or adapts upstream code or data. It is an independent implementation, written from public
     specifications and from the PHP package's observed behaviour, and its README says so in a
-    `Provenance` section. The `port-package` skill has the process. This keeps every package plain MIT.
+    `Provenance` section. The `port-package` skill has the process.
   - A licence the kit can't classify: a maintainer decides before anyone reads the source, and may
     record `porting = "independent"` in `[upstream]`.
 - Parity fixtures come from running the PHP package, and are reviewed before they're committed: record
@@ -75,8 +77,8 @@ rest is checked in review.
 
 ### Generated icon data crates
 
-This exception is for generated icon data crates in original Rust packages, not for ports or
-other code crates. The generated Rust code stays MIT. Declare the actual asset licences in each
+These additional rules apply to generated icon data crates in original Rust packages. The
+generated Rust code stays MIT. Declare the actual asset licences in each
 crate's manifest, for example:
 
 ```toml

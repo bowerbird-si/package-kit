@@ -56,6 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--slug", help="the docs site slug (default: laravel-rust-x gives x, laravel-go-x gives go-x, other names stay)")
     p.add_argument("--description", default="", help="one sentence: what the package does")
     p.add_argument("--dir", help="where to create it (default: ./<name>)")
+    p.add_argument("--license", metavar="SPDX", help="licence expression for packages bundling third-party material")
     p.add_argument("--security-sensitive", action="store_true")
     p.add_argument("--no-laravel", action="store_true", help="an original package not tied to Laravel")
 

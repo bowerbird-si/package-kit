@@ -77,7 +77,10 @@ class _Parser:
             raise ValueError(token)
         if (self.peek() or "").upper() == "WITH":
             self.take()
-            return ("ID", f"{token} WITH {self.take()}", "independent")  # an exception adds terms: be safe
+            exception = self.take()
+            if exception.upper() in {"AND", "OR", "WITH", "(", ")"}:
+                raise ValueError(exception)
+            return ("ID", f"{token} WITH {exception}", "independent")
         return ("ID", token, _one(token))
 
 
@@ -153,7 +156,7 @@ def chosen(expression: str) -> tuple[str, list[str]]:
     return _text(tree), ids(tree)
 
 
-def go_licence(expression: str) -> tuple[str, tuple[str, ...]]:
+def go_licence(expression: str, *, known_ids: bool = False) -> tuple[str, tuple[str, ...]]:
     """Return the SPDX expression and all non-MIT licence IDs for a Go module."""
     tree = _parse(expression)
     if tree is None:
@@ -168,6 +171,8 @@ def go_licence(expression: str) -> tuple[str, tuple[str, ...]]:
             identifier = term.partition(" WITH ")[0].removesuffix("+")
             if identifier.upper() in {"NONE", "NOASSERTION"}:
                 raise ValueError("must name the SPDX licences that apply")
+            if known_ids and identifier not in _spdx_ids():
+                raise ValueError(f"unknown or unsupported SPDX licence ID: {identifier!r}")
             if identifier != "MIT":
                 ids.add(identifier)
             return term == "MIT"

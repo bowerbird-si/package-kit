@@ -226,7 +226,7 @@ def badge_list(root: Path, cfg: KitToml) -> list[tuple[str, str, str, str]]:
           and (evidence := _unsafe_evidence(root, cfg, info["main"]))):
         row.append(("safety", "unsafe forbidden", static_badge("unsafe", "forbidden", "brightgreen", "rust"),
                     github_main_url(repo, evidence)))
-    if len(row) > BADGE_LIMIT and (cfg.language == "go" or licence == "MIT"):
+    if len(row) > BADGE_LIMIT and licence == "MIT":
         row = [b for b in row if b[0] != "licence"]  # Licence details are still in the README's last section.
     return row[:BADGE_LIMIT]
 

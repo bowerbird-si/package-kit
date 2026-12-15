@@ -105,6 +105,51 @@ class GenerateTests(PackageTestCase):
         self.assertTrue(config.load(root).description.startswith(f"{prefix} mews/captcha: "))
         self.assertIn(f"{prefix} [`mews/captcha`]({UPSTREAM['url']}): ", (root / "docs/index.md").read_text())
 
+    def test_bundled_licence_scaffold(self):
+        expression = "MIT AND Unicode-3.0 AND BSD-3-Clause"
+        for lang in ("go", "rust"):
+            name = f"laravel-{lang}-demo"
+            dest = self.scratch / name
+            with self.subTest(lang=lang), patch.object(new, "latest_go_patch", return_value=""):
+                code, output, error = self.cli("new", name, "--lang", lang, "--kind", "original",
+                                               "--dir", str(dest), "--license", expression)
+            self.assertEqual(code, 0, error)
+            self.assertIn("If you bundle third-party data or code, add its licence text under LICENSES/ and list it in "
+                          "the licence expression (STANDARDS.md section 2).", output)
+            cfg = config.load(dest)
+            if lang == "rust":
+                directory = dest / "crates" / name
+                manifest = tomllib.loads((directory / "Cargo.toml").read_text())["package"]
+                self.assertIn("LICENSES/**", manifest["include"])
+                self.assertIn("NOTICE", manifest["include"])
+                self.assertEqual(oss_check._field(
+                    {"package": manifest}, tomllib.loads((dest / "Cargo.toml").read_text()), "license"), expression)
+            else:
+                directory = dest
+                self.assertEqual(set(cfg.license.split(" AND ")), set(expression.split(" AND ")))
+            for identifier in ("Unicode-3.0", "BSD-3-Clause"):
+                path = directory / "LICENSES" / f"{identifier}.txt"
+                self.assertEqual(path.read_text(), "")
+                path.write_text(f"Example {identifier} text")
+            report = oss_check.Report()
+            oss_check.check_licence(dest, cfg, report, network=False)
+            self.assertEqual(report.errors, [])
+            readme = (dest / "README.md").read_text()
+            generated = cfg.license if lang == "go" else expression
+            self.assertIn(f"Licence: `{generated}`.", readme)
+            self.assertIn(f"[![Licence: {generated}]", readme)
+
+    def test_invalid_bundled_licence_scaffold_does_not_create_a_package(self):
+        dest = self.scratch / "invalid"
+        for lang in ("go", "rust"):
+            for expression in ("MIT AND", "BSD-3-Clause", "MIT AND Made-Up-Licence"):
+                with self.subTest(lang=lang, expression=expression):
+                    code, _, error = self.cli("new", f"laravel-{lang}-demo", "--lang", lang, "--kind", "original",
+                                               "--dir", str(dest), "--license", expression)
+                    self.assertEqual(code, 1)
+                    self.assertIn("--license", error)
+                    self.assertFalse(dest.exists())
+
     def test_rejects_bad_names_and_missing_or_invalid_upstream(self):
         dest = self.scratch / "invalid"
         for name, kind, opts, error in (

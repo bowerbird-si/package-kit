@@ -9,6 +9,9 @@ commit = "{{kit_commit}}"
 name = "{{name}}"
 slug = "{{slug}}"
 language = "{{lang}}"
+{{#go_license}}
+license = "{{license_expression}}"
+{{/go_license}}
 kind = "{{kind}}"
 description = "{{summary}}"
 status = "pre-release"          # pre-release until the first release, then alpha | beta | stable

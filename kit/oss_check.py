@@ -266,6 +266,127 @@ def icon_licence_files(manifest: dict, top: dict, cfg: config.KitToml) -> tuple[
     return ("NOTICE", *(f"LICENSES/{i}.txt" for i in sorted(ids)))
 
 
+NOTICE_LICENCE_RE = re.compile(
+    r"^[ \t]*(?:Licen[cs]e|SPDX-License-Identifier):[ \t]*([A-Za-z0-9][A-Za-z0-9.-]*)[ \t]*$",
+    re.I,
+)
+
+
+def _licence_texts(directory: Path) -> dict[str, Path]:
+    return {path.stem: path for path in sorted((directory / "LICENSES").glob("*.txt"))
+            if path.stem != "MIT" and path.is_file()}
+
+
+def _upstream_notice_span(text: str, upstream: parity.Parity) -> tuple[int, int] | None:
+    header = (rf"^{re.escape(upstream.package)}(?:[ \t]+[^\n]*)?\n(?:https?://[^\n]+\n)?"
+              rf"Licen[cs]e:[ \t]*{re.escape(upstream.license)}[ \t]*$")
+    match = re.search(header, text, re.M)
+    if match is None:
+        return None
+    end = match.end()
+    if licences.porting_kind(upstream.license, upstream.porting) == "translate":
+        remainder = text[end:]
+        if boundary := re.search(r"(?m)^(?:-{3,}[ \t]*$|#{1,6}[ \t]+)", remainder):
+            end += boundary.start()
+        # With no delimiter, the legacy header is the only identifiable part of the block.
+    return match.start(), end
+
+
+def _notice_licences(notice: Path, upstream: parity.Parity | None) -> set[str]:
+    if not notice.is_file():
+        return set()
+    text = notice.read_text(errors="replace")
+    if upstream is not None and (span := _upstream_notice_span(text, upstream)):
+        start, end = span
+        text = text[:start] + text[end:]
+    return {m[1] for line in text.splitlines() if (m := NOTICE_LICENCE_RE.fullmatch(line))}
+
+
+def _missing_licences(root: Path, required: dict[str, Path], declared: tuple[str, ...],
+                      expression: str, setting: str, r: Report) -> None:
+    missing = sorted(required.keys() - {"MIT", *declared})
+    if missing:
+        existing = f"({expression})" if " OR " in expression else expression
+        expected = " AND ".join((existing, *missing))
+        for identifier in missing:
+            r.error("licence", f"bundled licence {identifier} is undeclared. Set {setting} to `{expected}`",
+                    required[identifier].relative_to(root).as_posix())
+
+
+def _cargo_licence_path(manifest: dict, top: dict, crate: Path, root: Path) -> Path | None:
+    setting = manifest["package"].get("license-file")
+    value = _field(manifest, top, "license-file")
+    if isinstance(value, str):
+        return ((root if isinstance(setting, dict) else crate) / value).resolve()
+    return None
+
+
+def _cargo_selects_licence(relative: str, patterns: list[str]) -> bool:
+    """Recognise Cargo include and exclude patterns that select a licence text or its parent."""
+    directory, filename = relative.split("/")
+    selected = False
+    for pattern in patterns:
+        if pattern in {"", "!"}:
+            continue
+        negative = pattern.startswith("!")
+        pattern = pattern.removeprefix("!")
+        anchored = "/" in pattern.rstrip("/")
+        candidates = [directory]
+        if not pattern.endswith("/"):
+            candidates.append(relative if anchored else filename)
+        pattern = pattern.strip("/")
+        # Cargo's recursive wildcard can also match zero intervening directories.
+        patterns_to_match = (pattern, pattern.replace("**/", ""))
+        if any(fnmatch.fnmatchcase(path, glob) for path in candidates for glob in patterns_to_match):
+            selected = not negative
+    return selected
+
+
+def _check_rust_licence_declarations(root: Path, top: dict, crates: list[tuple[Path, dict, tuple[str, ...]]],
+                                     upstream: parity.Parity | None, r: Report) -> None:
+    root_texts = _licence_texts(root)
+    root_notice = root / "NOTICE"
+    root_labels = _notice_licences(root_notice, upstream)
+    unresolved = {**dict.fromkeys(root_labels, root_notice), **root_texts}
+    located = set()
+    for path, manifest, declared in crates:
+        directory = path.parent
+        notice = directory / "NOTICE"
+        # A scaffolded Rust port can link its crate NOTICE to the repository's NOTICE.
+        shares_notice = directory != root and notice.resolve() == root_notice
+        labels = set() if shares_notice else _notice_licences(notice, upstream)
+        texts = root_texts if directory == root else _licence_texts(directory)
+        unresolved.update(texts)
+        include = _field(manifest, top, "include") or []
+        exclude = _field(manifest, top, "exclude") or []
+        license_file = _cargo_licence_path(manifest, top, directory, root)
+        required = dict.fromkeys(labels, notice)
+        for identifier, source in (root_texts | texts).items():
+            relative = f"LICENSES/{identifier}.txt"
+            if (license_file is not None and license_file in {source.resolve(), (root / relative).resolve()}
+                    or any(pattern in {relative, "/" + relative} for pattern in include)
+                    or identifier in texts and (
+                        _cargo_selects_licence(relative, include) if include
+                        else not _cargo_selects_licence(relative, exclude))):
+                required[identifier] = source
+        located.update(required)
+        setting = f'`license` in {path.relative_to(root).as_posix()}'
+        if license_file is not None:
+            setting += " (remove `license-file` when declaring bundled terms)"
+        _missing_licences(root, required, declared, " AND ".join(dict.fromkeys(("MIT", *declared))), setting, r)
+        _check_notice_licence_files(root, directory, labels, declared, r)
+
+    covered = {identifier for _, _, declared in crates for identifier in declared}
+    names = ", ".join(manifest["package"]["name"] for _, manifest, _ in crates) or "none"
+    fallback = {i: source for i, source in unresolved.items() if i not in located | covered}
+    if fallback:
+        declared = crates[0][2] if crates else ()
+        setting = f'`license` in at least one publishable Cargo.toml (publishable crates checked: {names})'
+        _missing_licences(root, fallback, declared, " AND ".join(dict.fromkeys(("MIT", *declared))), setting, r)
+    if all(path.parent != root for path, _, _ in crates):
+        _check_notice_licence_files(root, root, root_labels, (), r)
+
+
 def check_licence(root: Path, cfg: config.KitToml, r: Report, network: bool) -> None:
     lic = root / "LICENSE"
     if not lic.is_file():
@@ -276,13 +397,15 @@ def check_licence(root: Path, cfg: config.KitToml, r: Report, network: bool) -> 
             r.error("licence", "LICENSE must be the MIT licence", "LICENSE")
         if not re.search(r"(?m)^Copyright \(c\) \d{4}(?:-\d{4})? Bowerbird SI[ \t]*$", text):
             r.error("licence", "the copyright line must read `Copyright (c) <year> Bowerbird SI`", "LICENSE")
+    upstream = _upstream(root) if cfg.is_port else None
     if cfg.language == "rust":
         top, members = cargo_manifests(root)
+        crates = []
         for path, m in members:
             if not publishable(m):
                 continue
             rel = path.relative_to(root).as_posix()
-            notices = ()
+            notices = declared = ()
             try:
                 icon_notices = icon_licence_files(m, top, cfg)
                 ids = () if icon_notices else licences.rust_licence_ids(_field(m, top, "license"))
@@ -292,6 +415,7 @@ def check_licence(root: Path, cfg: config.KitToml, r: Report, network: bool) -> 
                 r.error("licence", str(error), rel)
             else:
                 notices = icon_notices
+                declared = ids or tuple(Path(file).stem for file in icon_notices[1:])
                 if ids:
                     _check_bundled_licences(root, path.parent, ids, r)
                     notices = ("NOTICE", *(f"LICENSES/{identifier}.txt" for identifier in ids))
@@ -300,6 +424,7 @@ def check_licence(root: Path, cfg: config.KitToml, r: Report, network: bool) -> 
                     if (source.is_symlink() or source.parent.is_symlink() or not source.is_file()
                             or not source.read_bytes().strip()):
                         r.error("licence", f"the crate must contain a non-empty regular {needed}", rel)
+            crates.append((path, m, declared))
             authors = _field(m, top, "authors") or []
             if authors and authors != ["Bowerbird SI"]:
                 r.error("licence", 'authors must be ["Bowerbird SI"] or left out', rel)
@@ -317,23 +442,40 @@ def check_licence(root: Path, cfg: config.KitToml, r: Report, network: bool) -> 
                                            "the crate folder)", rel)
                 if not notices and (root / "NOTICE").is_file() and "NOTICE" not in files:
                     r.error("archive", "the packaged crate lacks NOTICE", rel)
+        _check_rust_licence_declarations(root, top, crates, upstream, r)
     else:
         if not (root / "go.mod").is_file():
             r.error("licence", "go.mod is missing")
         # The module zip holds every file under the module root; LICENSE at the root is what pkg.go.dev reads.
-        _, ids = licences.go_licence(cfg.license)
+        expression, ids = licences.go_licence(cfg.license)
         _check_bundled_licences(root, root, ids, r)
+        notice = root / "NOTICE"
+        labels = _notice_licences(notice, upstream)
+        required = {**dict.fromkeys(labels, notice), **_licence_texts(root)}
+        _missing_licences(root, required, ids, expression, '`[package] license` in kit.toml', r)
+        _check_notice_licence_files(root, root, labels, ids, r)
+
+
+def _check_licence_file(root: Path, directory: Path, identifier: str, r: Report) -> None:
+    source = directory / "LICENSES" / f"{identifier}.txt"
+    if (source.is_symlink() or source.parent.is_symlink() or not source.is_file()
+            or not source.read_bytes().strip()):
+        r.error("licence", f"bundled licence {identifier} needs its text in a non-empty regular file",
+                source.relative_to(root).as_posix())
+
+
+def _check_notice_licence_files(root: Path, directory: Path, required: set[str], declared: tuple[str, ...],
+                                r: Report) -> None:
+    # The reverse declaration check already checked the files for declared IDs.
+    for identifier in sorted(required - set(declared)):
+        _check_licence_file(root, directory, identifier, r)
 
 
 def _check_bundled_licences(root: Path, directory: Path, ids: tuple[str, ...], r: Report) -> None:
     notice = directory / "NOTICE"
     notice_text = notice.read_text(errors="replace") if ids and notice.is_file() else ""
     for identifier in ids:
-        source = directory / "LICENSES" / f"{identifier}.txt"
-        if (source.is_symlink() or source.parent.is_symlink() or not source.is_file()
-                or not source.read_bytes().strip()):
-            r.error("licence", f"bundled licence {identifier} needs its text in a non-empty regular file",
-                    source.relative_to(root).as_posix())
+        _check_licence_file(root, directory, identifier, r)
         # Accept a standalone ID, including one in a LICENSES/<id>.txt reference.
         mention = rf"(?<![\w.+-]){re.escape(identifier)}(?:\.txt)?(?![\w+-]|\.\w)"
         if not re.search(mention, notice_text, re.I):

@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import crates_io, parity, readme, skills
+from . import crates_io, licences, parity, readme, skills
 from .util import KIT_ROOT, KitError, git, kit_commit, kit_dirty, kit_version
 
 TEMPLATES = KIT_ROOT / "templates"
@@ -180,6 +180,16 @@ def context(args) -> dict:
     thing = name.removeprefix(prefix) if laravel else name
     # The docs site's slug: Rust drops the prefix (format), Go keeps `go-` (go-captcha), originals keep their name.
     slug = args.slug or (thing if not laravel or lang == "rust" else f"go-{thing}")
+    requested_licence = getattr(args, "license", None)
+    expression = "MIT" if requested_licence is None else requested_licence
+    try:
+        if lang == "go":
+            expression, bundled_ids = licences.go_licence(expression, known_ids=True)
+        else:
+            bundled_ids = licences.rust_licence_ids(expression)
+            expression = " AND ".join(("MIT", *bundled_ids))
+    except ValueError as error:
+        raise KitError(f"--license {error}") from None
     commit = kit_commit()
     if not commit:
         raise KitError("run kit new from a git checkout of the kit, so the package can pin its commit")
@@ -193,6 +203,8 @@ def context(args) -> dict:
     ctx = {
         "name": name, "slug": slug, "lang": lang, "kind": kind, "description": description,
         "laravel": laravel, "security_sensitive": bool(args.security_sensitive),
+        "license_expression": expression, "go_license": lang == "go" and requested_licence is not None,
+        "bundled_ids": bundled_ids, "ship_notice": kind != "original" or bool(bundled_ids),
         "port": kind in {"port", "app-port"}, "app_port": app_port, "app_image": app_port, "app_bin": name, "original": kind == "original", "rust": lang == "rust", "go": lang == "go",
         "kit_commit": commit, "kit_version": kit_version(), "year": today.year, "today": today.isoformat(),
         "lang_name": lang_name, "framework_name": framework,
@@ -234,8 +246,7 @@ def context(args) -> dict:
     else:
         ctx.update({k: "" for k in ("upstream_package", "upstream_version", "upstream_commit",
                                     "upstream_license", "upstream_license_text", "upstream_url")})
-    from .licences import classify
-    licence_kind = classify(ctx["upstream_license"]) if ctx["port"] else ""
+    licence_kind = licences.classify(ctx["upstream_license"]) if ctx["port"] else ""
     ctx.update(translate=licence_kind == "translate", independent=licence_kind == "independent",
                licence_pending=licence_kind == "unknown")
     if licence_kind == "unknown":
@@ -318,6 +329,36 @@ def generate(dest: Path, ctx: dict) -> list[str]:
     return written
 
 
+def bundled_licence_placeholders(dest: Path, ctx: dict) -> list[str]:
+    ids = ctx["bundled_ids"]
+    if not ids:
+        return []
+    if ctx["go"]:
+        directories = [dest]
+    else:
+        crates = [ctx["crate"]] + ([ctx["app_bin"]] if ctx["app_port"] else [])
+        directories = [dest / "crates" / crate for crate in crates]
+    upstream = dest / "NOTICE"
+    upstream_notice = upstream.read_text().rstrip() if upstream.is_file() else ""
+    sections = [f"Third-party material\nLicence: {identifier}\n"
+                f"TODO: record the source and preserve its notices (see LICENSES/{identifier}.txt)."
+                for identifier in ids]
+    notice_text = "\n\n--------------------------------------------------------------------------------\n".join(
+        text for text in [upstream_notice, *sections] if text) + "\n"
+    written = []
+    for directory in directories:
+        notice = directory / "NOTICE"
+        notice.write_text(notice_text)
+        written.append(notice.relative_to(dest).as_posix())
+        texts = directory / "LICENSES"
+        texts.mkdir()
+        for identifier in ids:
+            path = texts / f"{identifier}.txt"
+            path.touch()  # An empty placeholder fails oss-check until the actual licence text is added.
+            written.append(path.relative_to(dest).as_posix())
+    return written
+
+
 def finish(dest: Path, ctx: dict) -> None:
     """Vendored skills, links and the generated README sections."""
     skills.vendor(dest)
@@ -341,7 +382,8 @@ def main(args) -> int:
     if dest.exists() and any(dest.iterdir()):
         raise KitError(f"{dest} exists and is not empty")
     dest.mkdir(parents=True, exist_ok=True)
-    written = generate(dest, ctx)
+    written = set(generate(dest, ctx))
+    written.update(bundled_licence_placeholders(dest, ctx))
     git(["init", "-q", "-b", "main"], dest)
     finish(dest, ctx)
     if ctx["follower"]:
@@ -362,6 +404,8 @@ def main(args) -> int:
         print("  fill parity.toml with every ability of the PHP package (the port-package skill)")
     else:
         print("  write design/SPEC.md (the new-package skill)")
+    print("  If you bundle third-party data or code, add its licence text under LICENSES/ and list it in "
+          "the licence expression (STANDARDS.md section 2).")
     print("  scripts/kit ci")
     print("  git add -A && git commit -m 'chore: scaffold the package from the kit'")
     return 0

@@ -5,6 +5,9 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+- **Breaking:** Released packages with undeclared bundled licences fail `oss-check` after upgrading
+  until their licence expressions in `kit.toml` (Go) or `Cargo.toml` (Rust) declare the bundled terms.
+
 ## [0.3.23] - 2026-12-14
 
 ### Fixed
