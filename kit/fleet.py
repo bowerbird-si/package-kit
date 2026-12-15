@@ -269,17 +269,58 @@ def framework_head(url: str, root: Path, env: dict, case: Case) -> str:
     return sha
 
 
+def framework_crates(url: str, sha: str, scratch: Path, env: dict, case: Case) -> set[str]:
+    """The publishable crates the framework workspace provides at this commit."""
+    scratch.mkdir(parents=True, exist_ok=True)
+    command(["git", "init", "-q", str(scratch)], scratch, env, case)
+    command(["git", "fetch", "-q", "--depth", "1", url, sha], scratch, env, case)
+    names = set()
+    listing = command(["git", "ls-tree", "-r", "--name-only", "FETCH_HEAD"], scratch, env, case, capture=True)
+    for path in listing.splitlines():
+        if path != "Cargo.toml" and not path.endswith("/Cargo.toml"):
+            continue
+        text = command(["git", "show", f"FETCH_HEAD:{path}"], scratch, env, case, capture=True)
+        try:
+            package = tomllib.loads(text).get("package", {})
+        except tomllib.TOMLDecodeError:
+            continue
+        name = package.get("name")
+        if isinstance(name, str) and package.get("publish", True) is not False:
+            names.add(name)
+    if "laravel-rust" not in names:
+        raise KitError("the framework workspace at HEAD has no laravel-rust crate")
+    return names
+
+
+def registry_crates(root: Path) -> set[str]:
+    """Crates the package's lockfile takes from crates.io."""
+    lock = root / "Cargo.lock"
+    if not lock.is_file():
+        return set()
+    packages = tomllib.loads(lock.read_text()).get("package", [])
+    return {p["name"] for p in packages if str(p.get("source", "")).startswith("registry+")}
+
+
+def head_patch(names: set[str], sha: str) -> str:
+    """Patch every framework crate together, so Cargo never mixes git and crates.io copies."""
+    return "".join(f'[patch.crates-io.{json.dumps(name)}]\ngit = "{RUST_FRAMEWORK}"\nrev = "{sha}"\n\n'
+                   for name in sorted(names))
+
+
 def run_rust(root: Path, env: dict, case: Case, requirements: set[str], releases) -> None:
     if case.case == "head":
         case.framework_ref = framework_head(RUST_FRAMEWORK, root, env, case)
+        provided = framework_crates(RUST_FRAMEWORK, case.framework_ref, Path(env["HOME"]).parent / "framework",
+                                    env, case)
+        patched = (provided & registry_crates(root)) | {"laravel-rust"}
+        case.log("Patched to the framework head: " + ", ".join(sorted(patched)))
         cargo_home = Path(env["CARGO_HOME"])
         cargo_home.mkdir(exist_ok=True)
         cargo_config = cargo_home / "config.toml"
         # Nested Cargo invocations (e.g. trybuild) inherit CARGO_HOME, not CLI flags.
-        cargo_config.write_text(f'[patch.crates-io.laravel-rust]\ngit = "{RUST_FRAMEWORK}"\n'
-                                f'rev = "{case.framework_ref}"\n')
+        cargo_config.write_text(head_patch(patched, case.framework_ref))
         try:
-            check_rust_resolution(root, env, case, [])
+            check_rust_resolution(root, env, case, [], sorted(patched))
         finally:
             # Release cases share the Cargo cache, but must resolve from crates.io.
             cargo_config.unlink(missing_ok=True)
@@ -294,13 +335,15 @@ def run_rust(root: Path, env: dict, case: Case, requirements: set[str], releases
         check_rust_resolution(root, env, case, precise)
 
 
-def check_rust_resolution(root: Path, env: dict, case: Case, precise: list[str]) -> None:
+def check_rust_resolution(root: Path, env: dict, case: Case, precise: list[str],
+                          updates: list[str] | None = None) -> None:
     cargo = ["cargo", "+stable"]
     # Resolve using stable before testing the minimum toolchain. The locked test then
     # catches minimum-toolchain incompatibilities without silently selecting other versions.
     # An update error is distinct from a successful resolution that ignored the patch.
     case.status = "fail"
-    command([*cargo, "update", "--ignore-rust-version", "-p", "laravel-rust", *precise], root, env, case)
+    packages = [arg for name in (updates or ["laravel-rust"]) for arg in ("-p", name)]
+    command([*cargo, "update", "--ignore-rust-version", *packages, *precise], root, env, case)
     metadata = command([*cargo, "metadata", "--locked", "--all-features", "--format-version", "1"],
                        root, env, case, capture=True)
     matches, case.resolved = cargo_resolution(json.loads(metadata), case.framework_ref, head=case.case == "head")

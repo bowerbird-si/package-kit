@@ -99,14 +99,23 @@ class ResolutionTests(unittest.TestCase):
             with self.subTest(selected=selected), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 env = fleet.package_env(root)
+                registry = "registry+https://github.com/rust-lang/crates.io-index"
+                # A framework crate the package uses, one it doesn't, and one of ours with the same prefix.
+                (root / "Cargo.lock").write_text("".join(
+                    f'[[package]]\nname = "{name}"\nversion = "0.3.0"\nsource = "{registry}"\n\n'
+                    for name in ("laravel-rust", "laravel-rust-core", "laravel-rust-format")))
                 cargo_config = Path(env["CARGO_HOME"]) / "config.toml"
                 case = fleet.Case("head")
+                patched = {"laravel-rust", "laravel-rust-core"}
 
                 def run(args, cwd, child_env, check, *, capture=False):
                     self.assertNotIn("--config", args)
                     self.assertEqual(child_env["CARGO_HOME"], env["CARGO_HOME"])
                     patch_config = tomllib.loads(cargo_config.read_text())["patch"]["crates-io"]
-                    self.assertEqual(patch_config, {"laravel-rust": {"git": fleet.RUST_FRAMEWORK, "rev": HEAD}})
+                    self.assertEqual(patch_config, {name: {"git": fleet.RUST_FRAMEWORK, "rev": HEAD}
+                                                    for name in patched})
+                    if args[2] == "update":
+                        self.assertEqual(args[4:], ["-p", "laravel-rust", "-p", "laravel-rust-core"])
                     if args[2] == "metadata":
                         source = (f"git+{fleet.RUST_FRAMEWORK}?rev={HEAD}#{HEAD}" if selected else
                                   "registry+https://github.com/rust-lang/crates.io-index")
@@ -114,13 +123,35 @@ class ResolutionTests(unittest.TestCase):
                             {"name": "laravel-rust", "version": "0.2.0", "source": source},
                         ]})
 
+                provided = {"laravel-rust", "laravel-rust-core", "laravel-rust-http"}
                 with patch.object(fleet, "framework_head", return_value=HEAD), \
+                     patch.object(fleet, "framework_crates", return_value=provided), \
                      patch.object(fleet, "command", side_effect=run) as command:
                     fleet.run_rust(root, env, case, {"0.2"}, None)
                 commands = [call.args[0][2] for call in command.call_args_list]
                 self.assertEqual(commands, ["update", "metadata", "test"] if selected else ["update", "metadata"])
                 self.assertEqual(case.status, "pass" if selected else "unused-patch")
                 self.assertFalse(cargo_config.exists())
+
+    def test_framework_crates_lists_publishable_workspace_crates(self):
+        files = {
+            "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n',
+            "crates/laravel/Cargo.toml": '[package]\nname = "laravel-rust"\nversion = "0.3.0"\n',
+            "crates/core/Cargo.toml": '[package]\nname = "laravel-rust-core"\nversion = "0.3.0"\n',
+            "crates/bench/Cargo.toml": '[package]\nname = "framework-bench"\npublish = false\n',
+        }
+
+        def run(args, cwd, env, case, *, capture=False):
+            if args[:2] == ["git", "ls-tree"]:
+                return "\n".join([*files, "README.md"])
+            if args[:2] == ["git", "show"]:
+                return files[args[2].split(":", 1)[1]]
+            return ""
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(fleet, "command", side_effect=run):
+            names = fleet.framework_crates(fleet.RUST_FRAMEWORK, HEAD, Path(directory) / "fw", {},
+                                           fleet.Case("head"))
+        self.assertEqual(names, {"laravel-rust", "laravel-rust-core"})
 
     def test_go_head_pseudo_version_and_replacement(self):
         version = f"v0.2.1-0.20261204123456-{HEAD[:12]}"

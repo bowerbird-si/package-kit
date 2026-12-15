@@ -5,6 +5,14 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.25] - 2026-12-15
+
+### Fixed
+
+- The fleet's framework-head check patches every framework crate the package uses (`laravel-rust-core`,
+  `laravel-rust-http` and the rest), not only `laravel-rust`. Mixed git and crates.io copies of the same
+  crate caused false failures.
+
 ## [0.3.24] - 2026-12-15
 
 ### Added
