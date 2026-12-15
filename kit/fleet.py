@@ -33,6 +33,7 @@ GO_FRAMEWORK = "https://github.com/laravel/go-framework"
 ISSUES = f"/repos/{KIT_REPO}/issues"
 REPO = re.compile(r"bowerbird-si/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}\Z")
 ADVISORY = re.compile(r"\b(?:RUSTSEC|GO)-\d{4}-\d{4,10}\b", re.ASCII)
+KIT_LAG = "kit-lag"
 MARKER = re.compile(r"^<!-- fleet-key: ([a-zA-Z0-9:/_.+-]{1,200}) -->$", re.M)
 CASES = {"head", "latest", "lowest", "advisories"}
 STATUSES = {"pass", "fail", "unused-patch", "error", "skipped"}
@@ -59,17 +60,60 @@ def request_json(url: str, *, method: str = "GET", data=None, token: str = ""):
         return json.loads(raw) if raw else None
 
 
+# GitHub asks clients to space out content-creating requests and to wait before retrying a secondary
+# rate limit; a burst of issue writes otherwise stops the report halfway.
+WRITE_PAUSE = 1.0
+RATE_LIMIT_RETRIES = 5
+RATE_LIMIT_WAIT = 60
+MAX_RATE_LIMIT_WAIT = 300
+
+
+def rate_limit_wait(error: urllib.error.HTTPError) -> int | None:
+    """Seconds to wait before retrying a rate-limited request, or None when it was not rate limited."""
+    headers = error.headers or {}
+    if error.code not in (403, 429):
+        return None
+    try:
+        message = error.read(4096).decode(errors="replace").lower()
+    except (OSError, AttributeError):
+        message = ""
+    retry_after = headers.get("retry-after")
+    if error.code == 403 and not (retry_after or headers.get("x-ratelimit-remaining") == "0"
+                                  or "rate limit" in message):
+        return None
+    try:
+        if retry_after:
+            wait = int(retry_after)
+        elif headers.get("x-ratelimit-remaining") == "0":
+            wait = int(headers.get("x-ratelimit-reset")) - int(time.time())
+        else:
+            wait = RATE_LIMIT_WAIT
+    except (TypeError, ValueError):
+        wait = RATE_LIMIT_WAIT
+    return min(max(wait, 1), MAX_RATE_LIMIT_WAIT)
+
+
 class GitHub:
     def __init__(self, token: str = ""):
         self.token = token
+        self.last_write = 0.0
 
     def request(self, path: str, *, method: str = "GET", data=None, missing_ok=False):
-        try:
-            return request_json(f"https://api.github.com{path}", method=method, data=data, token=self.token)
-        except urllib.error.HTTPError as error:
-            if error.code == 404 and missing_ok:
-                return None
-            raise KitError(f"GitHub {method} {path}: HTTP {error.code}") from error
+        for attempt in range(RATE_LIMIT_RETRIES + 1):
+            if method != "GET":
+                time.sleep(max(0.0, self.last_write + WRITE_PAUSE - time.monotonic()))
+                self.last_write = time.monotonic()
+            try:
+                return request_json(f"https://api.github.com{path}", method=method, data=data, token=self.token)
+            except urllib.error.HTTPError as error:
+                if error.code == 404 and missing_ok:
+                    return None
+                wait = rate_limit_wait(error)
+                if wait is None or attempt == RATE_LIMIT_RETRIES:
+                    raise KitError(f"GitHub {method} {path}: HTTP {error.code}") from error
+                print(f"fleet: GitHub {method} {path} is rate limited; retrying in {wait}s", file=sys.stderr)
+                time.sleep(wait)
+        raise AssertionError("unreachable")
 
     def pages(self, path: str):
         separator = "&" if "?" in path else "?"
@@ -146,22 +190,35 @@ def go_resolution(module: dict, expected: str, *, head: bool) -> tuple[bool, str
     return module.get("Path") == GO_MODULE and not module.get("Replace") and match, version
 
 
-def lag_info(pin: dict, tags: dict[str, str], pinned_at: dt.date | None, today: dt.date) -> dict | None:
+LAG_DAYS = 14
+
+
+def next_release(pin: dict, tags: dict[str, str]) -> str | None:
+    """The first kit release after the pinned one; the pin has been behind since it was tagged."""
+    newer = [tag for tag in tags if version_tuple(tag) > version_tuple(pin["kit_version"])]
+    return min(newer, key=version_tuple) if newer else None
+
+
+def lag_info(pin: dict, tags: dict[str, str], behind_since: dt.date | None, today: dt.date) -> dict | None:
+    """`behind_since` is the date of the first release after the pin."""
     if not tags:
         return None
     latest = max(tags, key=version_tuple)
     current = pin["kit_version"]
     behind = sum(version_tuple(tag) > version_tuple(current) for tag in tags)
     matches = pin["kit_commit"] == tags[latest]
-    days = max(0, (today - pinned_at).days) if pinned_at else None
-    if matches or version_tuple(current) > version_tuple(latest):
+    days = max(0, (today - behind_since).days) if behind_since else None
+    if matches or behind == 0:
         behind, days = 0, 0
-    return {"latest": latest, "latest_commit": tags[latest], "releases_behind": behind,
+    return {"pinned": current, "latest": latest, "latest_commit": tags[latest], "releases_behind": behind,
+            "minor_behind": behind > 0 and version_tuple(latest)[:2] > version_tuple(current)[:2],
             "days_behind": days, "matches_latest_commit": matches}
 
 
 def lag_problem(lag: dict | None) -> bool:
-    return lag is not None and (lag["releases_behind"] > 3 or (lag["days_behind"] or 0) > 90)
+    """Overdue when a newer minor exists, or when any newer release has waited more than LAG_DAYS days."""
+    return lag is not None and lag["releases_behind"] > 0 and (
+        lag["minor_behind"] or (lag["days_behind"] or 0) > LAG_DAYS)
 
 
 def kit_lags(api: GitHub, pins: dict[str, dict]) -> tuple[dict, list[str]]:
@@ -182,12 +239,13 @@ def kit_lags(api: GitHub, pins: dict[str, dict]) -> tuple[dict, list[str]]:
     today = dt.datetime.now(dt.timezone.utc).date()
     dates, lags, errors = {}, {}, []
     for repo, pin in pins.items():
-        sha = pin["kit_commit"]
         try:
-            if sha not in dates:
+            following = next_release(pin, tags)
+            sha = tags[following] if following else None
+            if sha and sha not in dates:
                 commit = api.request(f"{base}/commits/{sha}", missing_ok=True)
                 dates[sha] = dt.date.fromisoformat(commit["commit"]["committer"]["date"][:10]) if commit else None
-            lags[repo] = lag_info(pin, tags, dates[sha], today)
+            lags[repo] = lag_info(pin, tags, dates.get(sha), today)
         except (KitError, OSError, ValueError, KeyError, TypeError) as error:
             errors.append(f"{repo}: kit lag lookup failed: {error}")
     return lags, errors
@@ -673,42 +731,59 @@ def group_problems(results: list[dict], lags: dict | None = None) -> dict[str, d
     for repo, lag in (lags or {}).items():
         if lag_problem(lag):
             days = lag["days_behind"]
-            detail = f"{lag['releases_behind']} releases behind kit `{lag['latest']}`."
-            if days is not None:
-                detail += f" The pinned commit is {days} days old."
-            add(f"kit-lag:{repo}", f"Kit upgrade overdue in {repo}", repo, detail)
+            detail = f"pinned `{lag['pinned']}`, latest `{lag['latest']}`"
+            detail += ", a newer minor" if lag["minor_behind"] else ""
+            detail += f", {days} days behind" if days is not None else ""
+            add(KIT_LAG, "Kit upgrades overdue", repo, detail)
     return problems
 
 
 def issue_body(key: str, problem: dict) -> str:
+    if key == KIT_LAG:
+        lines = [f"<!-- fleet-key: {key} -->", "",
+                 f"These packages pin a kit behind a newer minor, or behind any release for more than {LAG_DAYS} days. "
+                 "Run `scripts/kit upgrade` in each. The daily fleet run updates this list and closes the issue "
+                 "when it is empty.", ""]
+        for repo, detail in sorted(problem["packages"].items()):
+            lines.append(f"- [ ] [{repo}](https://github.com/{repo}): {detail}")
+        return "\n".join(lines) + "\n"
     lines = [f"<!-- fleet-key: {key} -->", "", "Affected packages", ""]
     for repo, detail in sorted(problem["packages"].items()):
         lines.append(f"- [{repo}](https://github.com/{repo})" + (f" — {detail}" if detail else ""))
     return "\n".join(lines) + "\n"
 
 
-def issue_plan(problems: dict, existing: list[dict], *, complete: bool) -> list[dict]:
+def is_lag_key(key: str) -> bool:
+    return key == KIT_LAG or key.startswith(KIT_LAG + ":")
+
+
+def issue_plan(problems: dict, existing: list[dict], *, complete: bool, lags_complete: bool = False) -> list[dict]:
+    """Package results settle package issues only when complete; kit lag needs only the pins and tags."""
     by_key = {}
     for issue in existing:
         if "pull_request" not in issue and (marker := MARKER.search(issue["body"] or "")):
             by_key.setdefault(marker[1], issue)
+
+    def settled(key: str) -> bool:
+        return lags_complete if is_lag_key(key) else complete
+
     plan = []
     for key, problem in sorted(problems.items()):
         body = issue_body(key, problem)
         issue = by_key.get(key)
         if issue is None:
             plan.append({"action": "create", "key": key, "title": problem["title"], "body": body})
-        elif complete and issue["body"] != body:
+        elif settled(key) and issue["body"] != body:
             plan.append({"action": "update", "key": key, "number": issue["number"], "body": body})
-    if complete:
-        for key in sorted(by_key.keys() - problems.keys()):
+    for key in sorted(by_key.keys() - problems.keys()):
+        if settled(key):
             plan.append({"action": "close", "key": key, "number": by_key[key]["number"]})
     return plan
 
 
-def sync_issues(api: GitHub, problems: dict, *, complete: bool) -> list[dict]:
+def sync_issues(api: GitHub, problems: dict, *, complete: bool, lags_complete: bool = False) -> list[dict]:
     existing = list(api.pages(f"{ISSUES}?labels=fleet&state=open"))
-    plan = issue_plan(problems, existing, complete=complete)
+    plan = issue_plan(problems, existing, complete=complete, lags_complete=lags_complete)
     if any(item["action"] == "create" for item in plan):
         label = f"/repos/{KIT_REPO}/labels"
         if api.request(f"{label}/fleet", missing_ok=True) is None:
@@ -747,7 +822,7 @@ def report(args) -> int:
         if results or problems:
             if not token:
                 raise KitError("fleet report --apply needs GITHUB_TOKEN")
-            for item in sync_issues(api, problems, complete=not errors):
+            for item in sync_issues(api, problems, complete=not errors, lags_complete=not lag_errors):
                 print(f"{item['action']} {item['key']}")
     else:
         for key, problem in sorted(problems.items()):

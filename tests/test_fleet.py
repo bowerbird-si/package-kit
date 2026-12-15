@@ -6,6 +6,7 @@ import json
 import tempfile
 import tomllib
 import unittest
+import urllib.error
 from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
@@ -280,7 +281,8 @@ class IssueTests(unittest.TestCase):
                 self.assertEqual(kwargs["token"], "read-token")
                 if "/tags?" in url:
                     return [{"name": "kit-v0.1.1", "commit": {"sha": OTHER}}]
-                self.assertTrue(url.endswith(f"/commits/{HEAD}"))
+                # The pin has been behind since the next release, so that release's date is looked up.
+                self.assertTrue(url.endswith(f"/commits/{OTHER}"))
                 raise fleet.KitError("HTTP 403")
 
             with patch.dict(fleet.os.environ, {"GITHUB_TOKEN": "read-token"}), \
@@ -290,6 +292,7 @@ class IssueTests(unittest.TestCase):
                 self.assertEqual(fleet.report(args), 1)
             self.assertIn("kit lag lookup failed: HTTP 403", stderr.getvalue())
             self.assertFalse(sync.call_args.kwargs["complete"])
+            self.assertFalse(sync.call_args.kwargs["lags_complete"])
             self.assertIn(f"framework-head:rust:{HEAD}", sync.call_args.args[1])
 
     def test_package_fleet_does_not_make_kit_lag_api_calls(self):
@@ -327,22 +330,71 @@ class IssueTests(unittest.TestCase):
     def test_lag_thresholds(self):
         today = dt.date(2026, 12, 4)
         pin = {"kit_version": "0.1.0", "kit_commit": HEAD}
-        tags = {f"0.1.{index}": f"{index:040x}" for index in range(1, 4)}
-        for age, expected in ((90, False), (91, True)):
+        tags = {f"0.1.{index}": f"{index:040x}" for index in range(1, 5)}
+        self.assertEqual(fleet.next_release(pin, tags), "0.1.1")
+        # Patch releases alone are overdue only after LAG_DAYS days, however many there are.
+        for age, expected in ((fleet.LAG_DAYS, False), (fleet.LAG_DAYS + 1, True)):
             lag = fleet.lag_info(pin, tags, today - dt.timedelta(days=age), today)
-            self.assertEqual(lag["releases_behind"], 3)
+            self.assertEqual(lag["releases_behind"], 4)
+            self.assertFalse(lag["minor_behind"])
             self.assertEqual(fleet.lag_problem(lag), expected)
-        tags["0.1.4"] = OTHER
+        self.assertFalse(fleet.lag_problem(fleet.lag_info(pin, tags, None, today)))
+        # A newer minor is overdue at once.
+        tags["0.2.0"] = OTHER
         lag = fleet.lag_info(pin, tags, today, today)
+        self.assertTrue(lag["minor_behind"])
         self.assertTrue(fleet.lag_problem(lag))
-        current = {"kit_version": "0.1.4", "kit_commit": OTHER}
-        lag = fleet.lag_info(current, tags, today - dt.timedelta(days=100), today)
-        self.assertEqual(lag["days_behind"], 0)
+        current = {"kit_version": "0.2.0", "kit_commit": OTHER}
+        lag = fleet.lag_info(current, tags, None, today)
+        self.assertEqual((lag["releases_behind"], lag["days_behind"]), (0, 0))
         self.assertFalse(fleet.lag_problem(lag))
-        entry = result()
-        lag = fleet.lag_info(pin, tags, None, today)
-        self.assertIn(f"kit-lag:{CAPTCHA}", fleet.group_problems([entry], {CAPTCHA: lag}))
 
+    def test_kit_lag_is_one_checklist_settled_by_lag_lookups_alone(self):
+        today = dt.date(2026, 12, 4)
+        tags = {"0.1.1": "1" * 40, "0.2.0": OTHER}
+        lags = {CAPTCHA: fleet.lag_info({"kit_version": "0.1.0", "kit_commit": HEAD}, tags, None, today),
+                FORMAT: fleet.lag_info({"kit_version": "0.2.0", "kit_commit": OTHER}, tags, None, today)}
+        grouped = fleet.group_problems([result()], lags)
+        self.assertEqual(set(grouped), {fleet.KIT_LAG})
+        self.assertEqual(grouped[fleet.KIT_LAG]["packages"].keys(), {CAPTCHA})
+        body = fleet.issue_body(fleet.KIT_LAG, grouped[fleet.KIT_LAG])
+        self.assertIn(f"- [ ] [{CAPTCHA}](https://github.com/{CAPTCHA}): pinned `0.1.0`, latest `0.2.0`, a newer minor",
+                      body)
+        issue = {"number": 7, "body": "<!-- fleet-key: kit-lag -->\nold\n"}
+        old = {"number": 8, "body": f"<!-- fleet-key: kit-lag:{FORMAT} -->\n"}
+        plan = fleet.issue_plan(grouped, [issue, old], complete=False, lags_complete=True)
+        self.assertEqual([(item["action"], item["number"]) for item in plan], [("update", 7), ("close", 8)])
+        self.assertEqual(fleet.issue_plan(grouped, [issue, old], complete=True, lags_complete=False), [])
+        plan = fleet.issue_plan({}, [issue], complete=False, lags_complete=True)
+        self.assertEqual([(item["action"], item["number"]) for item in plan], [("close", 7)])
+
+    def test_writes_are_paced_and_secondary_rate_limits_retried(self):
+        def limited(code=403, body=b"You have exceeded a secondary rate limit", headers=None):
+            return urllib.error.HTTPError("https://api.github.com/x", code, "Forbidden", headers or {},
+                                          io.BytesIO(body))
+
+        api = fleet.GitHub("token")
+        replies = [limited(), limited(headers={"retry-after": "7"}), {"number": 1}]
+
+        def request(url, **kwargs):
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        with patch.object(fleet, "request_json", side_effect=request), \
+             patch.object(fleet.time, "sleep") as sleep, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(api.request("/x", method="POST", data={}), {"number": 1})
+        waits = [call.args[0] for call in sleep.call_args_list]
+        self.assertIn(fleet.RATE_LIMIT_WAIT, waits)
+        self.assertIn(7, waits)
+        with patch.object(fleet, "request_json", side_effect=limited(body=b"Resource not accessible")), \
+             patch.object(fleet.time, "sleep"), self.assertRaisesRegex(fleet.KitError, "HTTP 403"):
+            api.request("/x", method="POST", data={})
+        api.last_write = fleet.time.monotonic()
+        with patch.object(fleet, "request_json", return_value={}), patch.object(fleet.time, "sleep") as sleep:
+            api.request("/x", method="PATCH", data={})
+        self.assertGreater(sleep.call_args.args[0], 0)
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,19 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.27] - 2026-12-15
+
+### Changed
+
+- The fleet reports kit lag as one checklist issue, updated in place and closed when empty, instead of one
+  issue per package. A package is overdue when a newer kit minor exists, or when any newer release has
+  waited more than 14 days. Patch releases no longer open an issue in every package at once.
+
+### Fixed
+
+- The fleet report spaces its GitHub writes and waits out secondary rate limits, so a run no longer stops
+  halfway through its issues. Its job timeout is 30 minutes.
+
 ## [0.3.26] - 2026-12-15
 
 ### Fixed

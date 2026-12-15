@@ -15,6 +15,8 @@ the organisation's CI moves to its own runners later.
 - The kit repository has the only scheduled job: one daily run that tests every package against the
   framework (lowest, latest, head), checks advisories in every lockfile and reports kit lag. It writes
   issues in the kit repository only, one per problem, grouped by cause.
+- Kit lag is one checklist issue, updated in place. A package is on it when a newer kit minor exists, or
+  when any newer kit release has waited more than 14 days, so patch releases do not churn every package.
 - Packages take kit releases and dependency updates when someone next works on them (`kit upgrade`).
 
 ## Consequences
