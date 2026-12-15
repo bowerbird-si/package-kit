@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from kit import cli, config, new
+from kit import cli, config, new, related
 from kit.util import git
 
 UPSTREAM = {
@@ -50,6 +50,11 @@ class PackageTestCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.scratch = Path(tmp.name)
+        # Generated packages name a twin that does not exist. Never ask GitHub about it: anonymous reads on
+        # hosted runners hit the rate limit and wait through retries, and a box's twin cache hides that.
+        self.twin_lookup = patch.object(related, "_repository", return_value=None)
+        self.twin_lookup.start()
+        self.addCleanup(self.twin_lookup.stop)
 
     def cli(self, *args):
         stdout, stderr = io.StringIO(), io.StringIO()

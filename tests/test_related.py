@@ -92,6 +92,7 @@ class RelatedConfigTests(unittest.TestCase):
 class RelatedTests(PackageTestCase):
     def setUp(self):
         super().setUp()
+        self.twin_lookup.stop()
         cache = patch.object(docs_validator, "CACHE", self.scratch / "cache")
         cache.start()
         self.addCleanup(cache.stop)
