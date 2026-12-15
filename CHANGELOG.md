@@ -5,8 +5,16 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
-- **Breaking:** Released packages with undeclared bundled licences fail `oss-check` after upgrading
-  until their licence expressions in `kit.toml` (Go) or `Cargo.toml` (Rust) declare the bundled terms.
+### Added
+
+- `kit new --license <SPDX expression>` for packages that bundle third-party material.
+
+### Changed
+
+- `oss-check` requires every non-MIT licence text in `LICENSES/`, and every licence a third-party
+  section of `NOTICE` states, to appear in the package's licence expression (`kit.toml` for Go,
+  `Cargo.toml` for Rust). **Breaking:** released packages with undeclared bundled licences fail
+  `oss-check` after upgrading until they declare them.
 
 ## [0.3.23] - 2026-12-14
 

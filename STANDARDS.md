@@ -57,9 +57,9 @@ rest is checked in review.
 - The README credits every PHP package or project the package is based on, by name and link.
 - `NOTICE` (or `CREDITS.md`) keeps every third-party notice exactly as the upstream wrote it, upstream
   rights holders included.
-- For bundled third-party material, record its notices in `NOTICE` and place each non-MIT licence text
-  in `LICENSES/<id>.txt`. Declare it as `MIT AND <id>` in the Go package's `kit.toml` or the
-  `Cargo.toml` of each crate shipping it, as enforced by `oss-check`.
+- Bundled third-party material (data, fonts, images, vendored code) keeps its notices in `NOTICE` and
+  each non-MIT licence text in `LICENSES/<id>.txt`. The licence expression names it, `MIT AND <id>`: in
+  `kit.toml` for Go, in the `Cargo.toml` of each crate that ships it for Rust. Enforced by `oss-check`.
 - Ported code and generated tables carry a provenance header: source, version and licence.
 - Nothing is ported from php-src, ICU or other C sources: implement from observable behaviour.
 - A port follows the licence of its PHP package, recorded in `parity.toml` (`[upstream] license`).
