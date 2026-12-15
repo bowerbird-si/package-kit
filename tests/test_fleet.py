@@ -306,11 +306,20 @@ class IssueTests(unittest.TestCase):
                     f'[kit]\nversion = "0.1.0"\ncommit = "{HEAD}"\n[package]\nlanguage = "rust"\n'
                 )
 
+            left = None
+
+            def advisories(root, scratch, env, case, language):
+                # Earlier cases' checkouts and build output are gone before the next case starts.
+                nonlocal left
+                left = sorted(path.name for path in scratch.iterdir() if path.name in ("head", "latest", "lowest"))
+                case.status = "pass"
+
             with patch.dict(fleet.os.environ, {"GITHUB_TOKEN": "unavailable-to-package"}), \
                  patch.object(fleet, "command", side_effect=clone), \
-                 patch.object(fleet, "run_advisories", side_effect=lambda *args: setattr(args[3], "status", "pass")), \
+                 patch.object(fleet, "run_advisories", side_effect=advisories), \
                  patch.object(fleet, "request_json") as request:
                 entry, failed = fleet.run_package(str(repo))
+            self.assertEqual(left, [])
             request.assert_not_called()
             self.assertFalse(failed)
             self.assertEqual(entry["kit_pin"], {"kit_version": "0.1.0", "kit_commit": HEAD})

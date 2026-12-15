@@ -518,6 +518,8 @@ def run_package(source: str) -> tuple[dict, bool]:
                 case.log(str(error))
             case.duration = round(time.monotonic() - started, 3)
             cases.append(dataclasses.asdict(case))
+            # Each case builds into its own target directory. Keeping them all fills a hosted runner's disk.
+            shutil.rmtree(root, ignore_errors=True)
         result = {"schema": 2, "repo": repo, "language": language, "cases": cases,
                   "kit_pin": {key: pin[key] for key in ("kit_version", "kit_commit")} if pin else None}
         return validate_result(result), any(case["status"] == "error" for case in cases)

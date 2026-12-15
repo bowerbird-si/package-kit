@@ -5,6 +5,13 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.26] - 2026-12-15
+
+### Fixed
+
+- The fleet removes each case's checkout and build output before the next case starts. Large packages such
+  as oxblade ran a hosted runner out of disk, which left the whole fleet run incomplete.
+
 ## [0.3.25] - 2026-12-15
 
 ### Fixed
