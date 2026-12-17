@@ -5,6 +5,15 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.29] - 2026-12-17
+
+### Changed
+
+- When the Rust framework head is a newer minor than a package requires, the fleet no longer builds that
+  package at the head (Cargo would ignore the patch). The package goes on one checklist issue per minor
+  ("framework head is 0.4; packages still require an older minor"), which shrinks as packages move and
+  closes when empty. Before, every package got its own "Framework head was not selected" issue.
+
 ## [0.3.28] - 2026-12-17
 
 ### Changed

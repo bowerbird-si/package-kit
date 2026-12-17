@@ -36,7 +36,8 @@ ADVISORY = re.compile(r"\b(?:RUSTSEC|GO)-\d{4}-\d{4,10}\b", re.ASCII)
 KIT_LAG = "kit-lag"
 MARKER = re.compile(r"^<!-- fleet-key: ([a-zA-Z0-9:/_.+-]{1,200}) -->$", re.M)
 CASES = {"head", "latest", "lowest", "advisories"}
-STATUSES = {"pass", "fail", "unused-patch", "error", "skipped"}
+# behind-head: the framework head is a newer minor than the package requires, so the head case is not built.
+STATUSES = {"pass", "fail", "unused-patch", "behind-head", "error", "skipped"}
 MAX_RESULT = 256 * 1024
 MAX_LOG = 4000
 MAX_RESULTS = 256  # GitHub's matrix job limit.
@@ -327,27 +328,32 @@ def framework_head(url: str, root: Path, env: dict, case: Case) -> str:
     return sha
 
 
-def framework_crates(url: str, sha: str, scratch: Path, env: dict, case: Case) -> set[str]:
-    """The publishable crates the framework workspace provides at this commit."""
+def framework_crates(url: str, sha: str, scratch: Path, env: dict, case: Case) -> dict[str, str]:
+    """The publishable crates the framework workspace provides at this commit, with their versions."""
     scratch.mkdir(parents=True, exist_ok=True)
     command(["git", "init", "-q", str(scratch)], scratch, env, case)
     command(["git", "fetch", "-q", "--depth", "1", url, sha], scratch, env, case)
-    names = set()
+    packages, workspace_version = [], ""
     listing = command(["git", "ls-tree", "-r", "--name-only", "FETCH_HEAD"], scratch, env, case, capture=True)
     for path in listing.splitlines():
         if path != "Cargo.toml" and not path.endswith("/Cargo.toml"):
             continue
         text = command(["git", "show", f"FETCH_HEAD:{path}"], scratch, env, case, capture=True)
         try:
-            package = tomllib.loads(text).get("package", {})
+            manifest = tomllib.loads(text)
         except tomllib.TOMLDecodeError:
             continue
-        name = package.get("name")
+        if path == "Cargo.toml":
+            workspace_version = str(manifest.get("workspace", {}).get("package", {}).get("version", ""))
+        packages.append(manifest.get("package", {}))
+    crates = {}
+    for package in packages:
+        name, version = package.get("name"), package.get("version", "")
         if isinstance(name, str) and package.get("publish", True) is not False:
-            names.add(name)
-    if "laravel-rust" not in names:
+            crates[name] = workspace_version if isinstance(version, dict) else str(version)
+    if "laravel-rust" not in crates:
         raise KitError("the framework workspace at HEAD has no laravel-rust crate")
-    return names
+    return crates
 
 
 def registry_crates(root: Path) -> set[str]:
@@ -370,7 +376,16 @@ def run_rust(root: Path, env: dict, case: Case, requirements: set[str], releases
         case.framework_ref = framework_head(RUST_FRAMEWORK, root, env, case)
         provided = framework_crates(RUST_FRAMEWORK, case.framework_ref, Path(env["HOME"]).parent / "framework",
                                     env, case)
-        patched = (provided & registry_crates(root)) | {"laravel-rust"}
+        head_version = provided["laravel-rust"]
+        if RELEASE.fullmatch(head_version) and not all(requirement_matches(req, head_version)
+                                                        for req in requirements):
+            # Cargo ignores a patch outside the requirement. The package has not moved to this minor yet:
+            # report that once per minor instead of building it against a release it cannot use.
+            case.status, case.resolved = "behind-head", head_version
+            case.log(f"The framework head is laravel-rust {head_version}; the package requires "
+                     f"{', '.join(sorted(requirements))}. Not built at the head until it moves.")
+            return
+        patched = (provided.keys() & registry_crates(root)) | {"laravel-rust"}
         case.log("Patched to the framework head: " + ", ".join(sorted(patched)))
         cargo_home = Path(env["CARGO_HOME"])
         cargo_home.mkdir(exist_ok=True)
@@ -638,9 +653,10 @@ def validate_result(result) -> dict:
         pattern = (config.SHA_RE if name == "head" else
                    MODULE_VERSION if result["language"] == "go" else RELEASE)
         if ((ref and (name == "advisories" or not pattern.fullmatch(ref)))
-                or (not ref and name != "advisories" and status in {"pass", "fail", "unused-patch"})
+                or (not ref and name != "advisories" and status in {"pass", "fail", "unused-patch", "behind-head"})
                 or (case["advisories"] and name != "advisories")
-                or (status == "unused-patch" and name != "head")):
+                or (status in {"unused-patch", "behind-head"} and name != "head")
+                or (status == "behind-head" and not RELEASE.fullmatch(case["resolved"]))):
             raise ValueError("invalid framework ref or advisories for case")
         case["resolved"] = case["resolved"][:256]
         case["log_tail"] = case["log_tail"][-MAX_LOG:]
@@ -714,7 +730,11 @@ def group_problems(results: list[dict], lags: dict | None = None) -> dict[str, d
         repo, language = result["repo"], result["language"]
         for case in result["cases"]:
             name, status, ref = case["case"], case["status"], case["framework_ref"]
-            if status == "unused-patch":
+            if status == "behind-head":
+                minor = ".".join(case["resolved"].split(".")[:2])
+                add(f"framework-minor:{language}:{minor}",
+                    f"{language.title()} framework head is {minor}; packages still require an older minor", repo)
+            elif status == "unused-patch":
                 add(f"unused-patch:{repo}", f"Framework head was not selected in {repo}", repo,
                     f"Expected head `{ref}`.")
             elif status == "fail":
@@ -739,6 +759,15 @@ def group_problems(results: list[dict], lags: dict | None = None) -> dict[str, d
 
 
 def issue_body(key: str, problem: dict) -> str:
+    if key.startswith("framework-minor:"):
+        _, language, minor = key.split(":")
+        lines = [f"<!-- fleet-key: {key} -->", "",
+                 f"The {language.title()} framework head is {minor}. These packages still require an older minor, "
+                 "so the daily run does not build them at the head. Move each one with `scripts/kit outdated` and a "
+                 "minor release. The daily run drops a package from this list once it has moved, and closes the "
+                 "issue when the list is empty.", ""]
+        lines += [f"- [ ] [{repo}](https://github.com/{repo})" for repo in sorted(problem["packages"])]
+        return "\n".join(lines) + "\n"
     if key == KIT_LAG:
         lines = [f"<!-- fleet-key: {key} -->", "",
                  f"These packages pin a kit behind a newer minor, or behind any release for more than {LAG_DAYS} days. "

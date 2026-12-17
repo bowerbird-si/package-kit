@@ -124,7 +124,7 @@ class ResolutionTests(unittest.TestCase):
                             {"name": "laravel-rust", "version": "0.2.0", "source": source},
                         ]})
 
-                provided = {"laravel-rust", "laravel-rust-core", "laravel-rust-http"}
+                provided = {"laravel-rust": "0.2.4", "laravel-rust-core": "0.2.4", "laravel-rust-http": "0.2.4"}
                 with patch.object(fleet, "framework_head", return_value=HEAD), \
                      patch.object(fleet, "framework_crates", return_value=provided), \
                      patch.object(fleet, "command", side_effect=run) as command:
@@ -136,8 +136,8 @@ class ResolutionTests(unittest.TestCase):
 
     def test_framework_crates_lists_publishable_workspace_crates(self):
         files = {
-            "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n',
-            "crates/laravel/Cargo.toml": '[package]\nname = "laravel-rust"\nversion = "0.3.0"\n',
+            "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n[workspace.package]\nversion = "0.4.0"\n',
+            "crates/laravel/Cargo.toml": '[package]\nname = "laravel-rust"\nversion.workspace = true\n',
             "crates/core/Cargo.toml": '[package]\nname = "laravel-rust-core"\nversion = "0.3.0"\n',
             "crates/bench/Cargo.toml": '[package]\nname = "framework-bench"\npublish = false\n',
         }
@@ -152,7 +152,32 @@ class ResolutionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.object(fleet, "command", side_effect=run):
             names = fleet.framework_crates(fleet.RUST_FRAMEWORK, HEAD, Path(directory) / "fw", {},
                                            fleet.Case("head"))
-        self.assertEqual(names, {"laravel-rust", "laravel-rust-core"})
+        self.assertEqual(names, {"laravel-rust": "0.4.0", "laravel-rust-core": "0.3.0"})
+
+    def test_rust_head_on_a_newer_minor_is_reported_once_per_minor_without_a_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = fleet.package_env(root)
+            case = fleet.Case("head")
+            with patch.object(fleet, "framework_head", return_value=HEAD), \
+                 patch.object(fleet, "framework_crates", return_value={"laravel-rust": "0.4.0"}), \
+                 patch.object(fleet, "command") as command:
+                fleet.run_rust(root, env, case, {"0.3"}, None)
+            command.assert_not_called()
+            self.assertEqual((case.status, case.resolved), ("behind-head", "0.4.0"))
+        captcha, formatter = result(), result(FORMAT)
+        for entry in (captcha, formatter):
+            entry["cases"][0].update(status="behind-head", resolved="0.4.0")
+            fleet.validate_result(entry)
+        grouped = fleet.group_problems([captcha, formatter])
+        self.assertEqual(set(grouped), {"framework-minor:rust:0.4"})
+        body = fleet.issue_body("framework-minor:rust:0.4", grouped["framework-minor:rust:0.4"])
+        self.assertIn(f"- [ ] [{CAPTCHA}](https://github.com/{CAPTCHA})", body)
+        self.assertIn(f"- [ ] [{FORMAT}](https://github.com/{FORMAT})", body)
+        invalid = result()
+        invalid["cases"][1].update(status="behind-head", resolved="0.4.0")
+        with self.assertRaises(ValueError):
+            fleet.validate_result(invalid)
 
     def test_go_head_pseudo_version_and_replacement(self):
         version = f"v0.2.1-0.20261204123456-{HEAD[:12]}"
