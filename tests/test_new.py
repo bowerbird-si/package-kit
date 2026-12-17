@@ -209,8 +209,8 @@ class GenerateTests(PackageTestCase):
 
     def test_framework_scaffolds_show_opt_in_requirements(self):
         for lang, manifest, requirement in (
-            ("rust", "Cargo.toml", '# laravel-rust = { version = "0.3", default-features = false }'),
-            ("go", "go.mod", "// require go.laravel.com v0.3.0"),
+            ("rust", "Cargo.toml", '# laravel-rust = { version = "0.4", default-features = false }'),
+            ("go", "go.mod", "// require go.laravel.com v0.4.0"),
         ):
             with self.subTest(lang=lang), patch.object(new, "latest_go_patch", return_value=""):
                 root, _ = self.package(lang, "original")

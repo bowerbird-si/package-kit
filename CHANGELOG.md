@@ -5,6 +5,14 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.28] - 2026-12-17
+
+### Changed
+
+- New packages target Laravel for Rust 0.4 (`laravel-rust = { version = "0.4", default-features = false }`)
+  and Laravel for Go v0.4.0 (`require go.laravel.com v0.4.0`). STANDARDS and the skills name 0.4. Existing
+  packages move with `kit outdated` and their next minor release.
+
 ## [0.3.27] - 2026-12-15
 
 ### Changed

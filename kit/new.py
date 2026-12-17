@@ -26,8 +26,8 @@ TEMPLATES = KIT_ROOT / "templates"
 DEFAULT_PHP_IMAGE = ("dunglas/frankenphp:1.13.1-php8.4-bookworm"
                      "@sha256:433c1d21d37e256069cd65fbb475cc0d2f75240e49a20584712bbe155b033814")
 DEFAULT_GO = "1.27"
-DEFAULT_RUST_FRAMEWORK = "0.3"
-DEFAULT_GO_FRAMEWORK = "v0.3.0"
+DEFAULT_RUST_FRAMEWORK = "0.4"
+DEFAULT_GO_FRAMEWORK = "v0.4.0"
 EXECUTABLE = {"scripts/kit", "conformance/generate.sh"}
 SECTION_RE = re.compile(r"\{\{([#^])(\w+)\}\}(.*?)\{\{/\2\}\}", re.S)
 VAR_RE = re.compile(r"(?<!\$)\{\{(\w+)\}\}")
