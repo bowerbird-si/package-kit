@@ -18,14 +18,15 @@ WORKFLOW_PIN = re.compile(
     r"(?m)^(?P<uses>[ \t]*uses:[ \t]+bowerbird-si/package-kit/\.github/workflows/package\.yml@)"
     r"[^\s#]+[ \t]*(?:#[^\n]*)?$"
 )
+ISSUE_CONFIG = ".github/ISSUE_TEMPLATE/config.yml"
 ADOPT_FILES = (
     "kit.toml", "scripts/kit", WORKFLOW, "CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md",
     "CHANGELOG.md", "design/README.md", "CODE_OF_CONDUCT.md", ".github/pull_request_template.md",
-    ".github/ISSUE_TEMPLATE/config.yml", ".github/ISSUE_TEMPLATE/bug.yml", ".github/ISSUE_TEMPLATE/feature.yml",
+    "SUPPORT.md", ISSUE_CONFIG, ".github/ISSUE_TEMPLATE/bug.yml", ".github/ISSUE_TEMPLATE/feature.yml",
     ".github/ISSUE_TEMPLATE/question.yml",
 )
 # Files a kit release added to every package; `kit upgrade` writes them into packages that lack them.
-UPGRADE_ADDS = (".github/ISSUE_TEMPLATE/question.yml",)
+UPGRADE_ADDS = (".github/ISSUE_TEMPLATE/question.yml", "SUPPORT.md")
 SKILLS_LINK = ".claude/skills"
 SKILLS_TARGET = "../.agents/skills"
 
@@ -175,7 +176,7 @@ def _upgrade(root: Path) -> int:
         raise KitError("the kit checkout has uncommitted changes; use a clean checkout or set KIT_ALLOW_DIRTY=1")
 
     destinations = [WORKFLOW, oss_check.RELEASE_WORKFLOW, "scripts/kit", "CLAUDE.md", ".claude/settings.json",
-                    f".agents/skills/{skills.INDEX}", *UPGRADE_ADDS]
+                    f".agents/skills/{skills.INDEX}", ISSUE_CONFIG, *UPGRADE_ADDS]
     if cfg.app:
         destinations.append("Dockerfile")
     for rel in destinations:
@@ -218,6 +219,7 @@ def _upgrade(root: Path) -> int:
     skills.vendor(root, remove=removed)
     _write_template(root, "scripts/kit", {})
     _write_template(root, "CLAUDE.md", {})
+    _write_template(root, ISSUE_CONFIG, {})
     _ensure_skill_link(root)
     _attribution_off(root)
     for change in migrate_kit_toml(root):

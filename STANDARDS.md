@@ -183,7 +183,7 @@ read. The format is in the kit's `parity/README.md`; `oss-check` validates it.
 | Path | What |
 | --- | --- |
 | `README.md`, `CHANGELOG.md`, `LICENSE`, `NOTICE` | The front page, the release history, the licence and third-party notices |
-| `CONTRIBUTING.md`, `SECURITY.md` | Real copies, so they are in every clone |
+| `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md` | Real copies, so they are in every clone |
 | `AGENTS.md`, `CLAUDE.md` | Instructions for coding agents; `CLAUDE.md` holds only `@AGENTS.md`. `AGENTS.md` links these standards at the pinned kit commit |
 | `.agents/skills/` | The kit's skills, vendored at the pinned kit commit; `.claude/skills` links to it |
 | `kit.toml` | The kit pin and the package's settings for the kit |
@@ -473,10 +473,10 @@ It links to their docs only when they are in the pinned catalogue.
 
 ### The badge row
 
-One line under the title, at most seven badges, in this order, each linking to its evidence. `kit readme`
-generates the row from the repository at that commit (`kit.toml`, the manifests, `parity.toml`, the
-release tags), so every badge is true by construction, and `oss-check` fails when the row is stale or has
-badges added to it. All badges use the same shields.io style.
+One line under the title with at most seven signal badges, then the community link. Each signal links
+to its evidence. `kit readme` generates the signals from the repository at that commit (`kit.toml`, the
+manifests, `parity.toml`, the release tags). `oss-check` fails when the row is stale or has badges added
+to it. All badges use the same shields.io style.
 
 | # | Badge | Links to | Shown when |
 | --- | --- | --- | --- |
@@ -488,6 +488,7 @@ badges added to it. All badges use the same shields.io style.
 | 6 | MSRV (Rust) or Go version | the compatibility table | always |
 | 7 | Licence: MIT | `LICENSE` | MIT-only packages, unless it gives way to stay within seven |
 | 8 | `unsafe` forbidden (Rust), or OpenSSF Scorecard | the crate roots, or the published Scorecard report | Rust when every first-party library crate forbids `unsafe` (never for security-sensitive packages); Scorecard only once its report is published |
+| | Community: Discord | https://bowerbird.si/community | always, outside the seven signal badges |
 
 - `[package] status` in `kit.toml` is `pre-release` until `CHANGELOG.md` has a dated release section
   (`## [X.Y.Z] - YYYY-MM-DD`), and one of `alpha`, `beta` or `stable` from the release pull request that
@@ -496,7 +497,7 @@ badges added to it. All badges use the same shields.io style.
 - Colours carry meaning: green for passing, stable and full parity; blue for facts; orange for
   pre-release and alpha.
 - No download counts until they are worth showing, no star or social counts, no vanity badges, and
-  never a badge for something that isn't checked.
+  never a badge for something that isn't checked. The static Discord badge shows no member or online count.
 
 ### Evidence in the README
 

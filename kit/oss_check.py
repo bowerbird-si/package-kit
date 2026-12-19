@@ -1083,7 +1083,7 @@ def check_agents(root: Path, cfg: config.KitToml, r: Report) -> None:
     link = root / ".claude" / "skills"
     if not link.is_symlink() or os.readlink(link) != "../.agents/skills" or not link.is_dir():
         r.error("agents", ".claude/skills must be a symlink to ../.agents/skills", ".claude/skills")
-    for f in ("CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md", "CODE_OF_CONDUCT.md",
+    for f in ("CONTRIBUTING.md", "SECURITY.md", "SUPPORT.md", "CHANGELOG.md", "CODE_OF_CONDUCT.md",
               ".github/pull_request_template.md", ".github/ISSUE_TEMPLATE/config.yml"):
         if not (root / f).is_file():
             r.error("layout", f"{f} is missing")
@@ -1166,9 +1166,9 @@ def check_parity(root: Path, cfg: config.KitToml, r: Report, network=False) -> N
 def check_badges(root: Path, cfg: config.KitToml, r: Report) -> None:
     """The badge row is the generated one, directly under the title, with nothing added; the status is true.
 
-    `kit readme` builds the row from the repository (order, at most seven, every value from files at this
-    commit), and check_generated fails when it is stale. Here: placement, no extra badges, and the status
-    badge's claim about releases.
+    `kit readme` builds up to seven signal badges from the repository and appends the static community
+    link. check_generated fails when the row is stale. This check covers placement, extra badges outside
+    the row, and whether the status badge matches the release state.
     """
     path = _readme_path(root)
     if path is None or not path.is_file():

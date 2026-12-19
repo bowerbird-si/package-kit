@@ -184,7 +184,7 @@ class ReadmeTests(PackageTestCase):
         # A published port has eight badge candidates. Keep the combined licence visible.
         put(root, "CHANGELOG.md", "## [1.0.0] - 2026-01-01\n")
         row = readme.badge_list(root, cfg)
-        self.assertEqual(len(row), readme.BADGE_LIMIT)
+        self.assertEqual(len(row), readme.BADGE_LIMIT + 1)
         self.assertIn(("Licence: MIT AND ODbL-1.0 AND CC0-1.0", "#status-and-licence"),
                       [(alt, link) for kind, alt, _, link in row if kind == "licence"])
         readme.write(root, cfg)

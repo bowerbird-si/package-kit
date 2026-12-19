@@ -195,14 +195,26 @@ class BadgeTests(Checks):
         self.assertEqual(len(readme.badges(self.root, self.cfg).splitlines()), 1)
 
     def test_fixed_order_before_and_after_a_release(self):
-        self.assertEqual(self.kinds(), ["ci", "status", "docs", "parity", "toolchain", "licence", "safety"])
+        self.assertEqual(self.kinds(), [
+            "ci", "status", "docs", "parity", "toolchain", "licence", "safety", "community",
+        ])
         replace(self.root, "CHANGELOG.md", "## [Unreleased]", "## [Unreleased]\n\n## [0.1.0] - 2026-12-04")
         replace(self.root, "kit.toml", 'status = "pre-release"', 'status = "alpha"')
         cfg = config.load(self.root)
-        # Eight candidates for a released Rust port: the licence badge gives way.
-        self.assertEqual(self.kinds(cfg=cfg), ["ci", "status", "registry", "docs", "parity", "toolchain", "safety"])
+        # Eight signal candidates for a released Rust port: the MIT badge gives way.
+        self.assertEqual(self.kinds(cfg=cfg), [
+            "ci", "status", "registry", "docs", "parity", "toolchain", "safety", "community",
+        ])
         go, go_cfg = self.package("go", "original")
-        self.assertEqual(self.kinds(go, go_cfg), ["ci", "status", "docs", "toolchain", "licence"])
+        self.assertEqual(self.kinds(go, go_cfg), ["ci", "status", "docs", "toolchain", "licence", "community"])
+
+    def test_community_badge_is_static_and_last_with_seven_signals(self):
+        row = readme.badge_list(self.root, self.cfg)
+        self.assertEqual(len(row[:-1]), readme.BADGE_LIMIT)
+        self.assertEqual(row[-1], (
+            "community", "Discord", "https://img.shields.io/badge/community-Discord-5865F2?style=flat&logo=discord",
+            "https://bowerbird.si/community",
+        ))
 
     def test_values_come_from_the_repository(self):
         row = readme.badges(self.root, self.cfg)
@@ -426,11 +438,13 @@ class LayoutTests(Checks):
         self.assertTrue((self.root / ".claude/skills").is_symlink())
         self.assertEqual(os.readlink(self.root / ".claude/skills"), "../.agents/skills")
         (self.root / "docs/index.md").unlink()
+        (self.root / "SUPPORT.md").unlink()
         shutil.rmtree(self.root / "design")
         errors = self.check(oss_check.check_agents)
         self.assertFinding(errors, "agents", "contain only", "CLAUDE.md")
         self.assertFinding(errors, "agents", "symlink", ".claude/skills")
         self.assertFinding(errors, "layout", "docs/index.md is missing")
+        self.assertFinding(errors, "layout", "SUPPORT.md is missing")
         self.assertFinding(errors, "layout", "original packages.*design/")
 
     def test_vendored_skill_edits_and_extra_files_fail_but_package_skill_passes(self):

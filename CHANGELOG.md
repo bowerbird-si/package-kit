@@ -5,6 +5,13 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Packages link to Discord through a static README community badge, a Questions and help contact link
+  in the issue chooser, and a `SUPPORT.md` guide. `kit upgrade` refreshes the issue chooser configuration
+  and adds the support guide where it is missing. After upgrading, run `scripts/kit readme` to refresh
+  the badge row.
+
 ## [0.3.29] - 2026-12-17
 
 ### Changed

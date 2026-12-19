@@ -268,6 +268,36 @@ os.execv(git, [git, *args])
         self.assertIn("Removed a skill.", result.stdout)
         self.assertIn("chore: upgrade the package kit to v0.2.0", result.stdout)
 
+    def test_upgrade_adds_support_and_refreshes_issue_contact_links(self):
+        root = self.generate()
+        support = root / "SUPPORT.md"
+        issue_config = root / upgrade.ISSUE_CONFIG
+        expected_config = issue_config.read_text()
+        expected_support = support.read_text()
+        community_contact = (
+            "  - name: Questions and help\n"
+            "    url: https://bowerbird.si/community\n"
+            "    about: Ask the Bowerbird community on Discord.\n"
+        )
+        self.assertIn(community_contact, expected_config)
+        self.assertIn("https://bowerbird.si/community", expected_support)
+        support.unlink()
+        issue_config.write_text(expected_config.replace(community_contact, ""))
+
+        with patch.dict(os.environ, KIT_ALLOW_DIRTY="1"):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(upgrade.main(root, Namespace(adopt=False)), 0)
+            self.assertIn("Added: SUPPORT.md", output.getvalue())
+            self.assertEqual(support.read_text(), expected_support)
+            self.assertEqual(issue_config.read_text(), expected_config)
+
+            support.write_text("# Package-specific support\n")
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(upgrade.main(root, Namespace(adopt=False)), 0)
+            self.assertNotIn("Added:", output.getvalue())
+            self.assertEqual(support.read_text(), "# Package-specific support\n")
+            self.assertEqual(issue_config.read_text(), expected_config)
+
     def test_upgrade_refuses_dirty_kit_before_editing(self):
         root = self.generate()
         initial = (root / "kit.toml").read_bytes()
@@ -314,6 +344,7 @@ os.execv(git, [git, *args])
             self.assertEqual(upgrade.main(root, args), 0)
         self.assertIn("SECURITY.md", output.getvalue())
         self.assertEqual(security.read_text(), "Existing policy.\n")
+        self.assertIn("https://bowerbird.si/community", (root / "SUPPORT.md").read_text())
         self.assertTrue(config.load(root).is_port)
         self.assertTrue((root / "parity.toml").is_file())
         self.assertTrue((root / oss_check.RELEASE_WORKFLOW).is_file())
@@ -386,7 +417,7 @@ class AppUpgradeTests(PackageTestCase):
         put(root, "docs/pinned.md", f"https://github.com/bowerbird-si/package-kit/blob/{'a' * 40}/STANDARDS.md\n")
         paths = ("kit.toml", "CLAUDE.md", "scripts/kit", upgrade.WORKFLOW, oss_check.RELEASE_WORKFLOW,
                  ".claude/settings.json", f".agents/skills/{skills.INDEX}", vendored, "Dockerfile",
-                 *upgrade.UPGRADE_ADDS, "scripts", "docs", ".agents/skills")
+                 upgrade.ISSUE_CONFIG, *upgrade.UPGRADE_ADDS, "scripts", "docs", ".agents/skills")
         for rel in paths:
             with self.subTest(path=rel):
                 path = root / rel

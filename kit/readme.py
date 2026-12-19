@@ -161,10 +161,10 @@ def listed(root: Path) -> bool:
 
 
 def badge_list(root: Path, cfg: KitToml) -> list[tuple[str, str, str, str]]:
-    """The badge row as (kind, alt text, image, link), in the fixed order, at most seven.
+    """The badge row as (kind, alt text, image, link), with up to seven signals and a community link.
 
-    Order: CI, status, registry, docs, PHP parity, toolchain, licence, unsafe. Every value comes from the
-    repository at this commit, so the row is true by construction; `kit readme --check` fails when stale.
+    Signal order: CI, status, registry, docs, PHP parity, toolchain, licence, unsafe. The signals come
+    from the repository at this commit. The static community badge always comes last.
     """
     flags = _readme_flags(root)
     repo = f"bowerbird-si/{cfg.name}"
@@ -228,7 +228,10 @@ def badge_list(root: Path, cfg: KitToml) -> list[tuple[str, str, str, str]]:
                     github_main_url(repo, evidence)))
     if len(row) > BADGE_LIMIT and licence == "MIT":
         row = [b for b in row if b[0] != "licence"]  # Licence details are still in the README's last section.
-    return row[:BADGE_LIMIT]
+    row = row[:BADGE_LIMIT]
+    row.append(("community", "Discord", static_badge("community", "Discord", "5865F2", "discord"),
+                "https://bowerbird.si/community"))
+    return row
 
 
 def badges(root: Path, cfg: KitToml) -> str:
