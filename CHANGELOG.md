@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.30] - 2026-12-19
+
 ### Added
 
 - Packages link to Discord through a static README community badge, a Questions and help contact link
