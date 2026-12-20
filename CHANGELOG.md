@@ -5,6 +5,13 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Release preparation moves hand-written Unreleased entries verbatim and drafts entries from commits
+  only when Unreleased is empty.
+- App-port releases check that the published GHCR version tag can be pulled anonymously. If the
+  package is private, the workflow links to its settings and can resume after it is made public.
+
 ## [0.3.30] - 2026-12-19
 
 ### Added

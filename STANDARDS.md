@@ -434,8 +434,9 @@ Not breaking:
   [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), with `!` for a breaking
   change (`feat!: …`, `fix(config)!: …`).
 - `kit release` reads the commits since the last tag and the semver report, proposes the next version
-  and drafts the changelog. A maintainer checks the draft. No bot opens release pull requests on a
-  schedule.
+  and moves the hand-written Unreleased entries into the dated release section. If Unreleased is
+  empty, the command drafts entries from commits for a maintainer to review. No bot opens release
+  pull requests on a schedule.
 
 ### Support, backports and yanks
 

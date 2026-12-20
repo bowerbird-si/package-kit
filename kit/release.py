@@ -14,7 +14,7 @@ from .util import KitError, git, run, tracked_files
 GROUPS = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
 HEADLINE = re.compile(r"([a-z][a-z-]*)(?:\(([^\n()]+)\))?(!)?: (.+)")
 BREAKING_FOOTER = re.compile(r"(?m)^(?:BREAKING CHANGE|BREAKING-CHANGE):[ \t]+\S")
-UNRELEASED = re.compile(r"(?ms)^## \[Unreleased\][ \t]*\n(.*?)(?=^## |\Z)")
+UNRELEASED = re.compile(r"(?ms)^## (?:\[Unreleased\]|Unreleased)[ \t]*\r?\n(.*?)(?=^## |\Z)")
 DEPENDENCIES = {"dependencies", "dev-dependencies", "build-dependencies",
                 "dev_dependencies", "build_dependencies"}
 DEV_DEPENDENCIES = {"dev-dependencies", "dev_dependencies"}
@@ -94,44 +94,29 @@ def _draft(root: Path, tag: str | None, *, crate_path: Path | None = None) -> tu
     return groups, breaking, feature
 
 
-def _changelog_body(existing: str, draft: dict[str, list[str]]) -> str:
-    head, *sections = re.split(r"(?m)(?=^### )", existing)
-    known = {}
-    other = []
-    for section in sections:
-        title, _, body = section.partition("\n")
-        group = title[4:].strip()
-        if group in GROUPS:
-            known[group] = "\n\n".join(filter(None, (known.get(group), body.strip())))
-        else:
-            other.append(section.strip())
-    result = [head.strip()] if head.strip() else []
-    for group in GROUPS:
-        body = known.get(group, "")
-        new_entries = [entry for entry in draft.get(group, []) if entry not in body.splitlines()]
-        if body or new_entries:
-            content = "\n".join(filter(None, (body, "\n".join(new_entries))))
-            result.append(f"### {group}\n\n{content}")
-    return "\n\n".join(result + other)
-
-
 def _changelog(original: str, target: str, draft: dict[str, list[str]]) -> tuple[str, str]:
-    if re.search(rf"(?m)^## \[{re.escape(target)}\](?:[ \t]|$)", original):
+    if re.search(rf"(?m)^## \[{re.escape(target)}\](?:[ \t]|\r?$)", original):
         raise KitError(f"CHANGELOG.md already has a section for {target}")
     unreleased = UNRELEASED.search(original)
+    entry = f"## [{target}] - {dt.date.today().isoformat()}"
+    newline = "\r\n" if original.partition("\n")[0].endswith("\r") else "\n"
+    if unreleased and unreleased[1].strip():
+        # Move the hand-written body as-is, including its line endings and spacing.
+        entry += newline + unreleased[1]
+        updated = original[:unreleased.start(1)] + newline + entry + original[unreleased.end():]
+        return entry, updated
     if unreleased:
         before, after = original[:unreleased.start()], original[unreleased.end():]
     else:
         section = re.search(r"(?m)^## ", original)
         start = section.start() if section else len(original)
         before, after = original[:start], original[start:]
-    body = _changelog_body(unreleased[1] if unreleased else "", draft)
-    entry = f"## [{target}] - {dt.date.today().isoformat()}"
-    if body:
-        entry += "\n\n" + body
-    updated = before.rstrip() + "\n\n## [Unreleased]\n\n" + entry + "\n"
+    for group in GROUPS:
+        if entries := draft.get(group):
+            entry += newline * 2 + f"### {group}" + newline * 2 + newline.join(entries)
+    updated = before.rstrip() + newline * 2 + "## [Unreleased]" + newline * 2 + entry + newline
     if after:
-        updated += "\n" + after.lstrip("\n")
+        updated += newline + after.lstrip("\r\n")
     return entry, updated
 
 
@@ -408,7 +393,7 @@ def _write_release(root: Path, updates: dict[Path, str], changelog: Path, text: 
         for path, contents in doc_updates.items():
             path.write_text(contents, encoding="utf-8", newline="")
         writing_changelog = True
-        changelog.write_text(text)
+        changelog.write_text(text, encoding="utf-8", newline="")
     except (OSError, KitError, KeyboardInterrupt):
         for path, contents in originals.items():
             path.write_bytes(contents)
@@ -456,7 +441,7 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
 
     crate_path = member[0].parent if member else None
     changelog = (crate_path or root) / "CHANGELOG.md"
-    original = changelog.read_text() if changelog.is_file() else "# Changelog\n\n## [Unreleased]\n"
+    original = changelog.read_bytes().decode("utf-8") if changelog.is_file() else "# Changelog\n\n## [Unreleased]\n"
     unreleased = UNRELEASED.search(original)
     draft, breaking, feature = _draft(root, tag, crate_path=crate_path)
     breaking |= bool(unreleased and re.search(r"(?m)^\s*[-*] \*\*Breaking:\*\*", unreleased[1]))
@@ -514,7 +499,9 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
                 policy = after
 
     print(f"Release {prefix}v{proposed}" + (f" (from v{base})" if base else " (first release)"))
-    print("\n" + entry)
+    print("\n" + entry.rstrip("\r\n"))
+    if unreleased and unreleased[1].strip():
+        print("\nCHANGELOG: kept the hand-written Unreleased entries")
     if breaking:
         print("\nAdd a migration note with before and after examples.")
 

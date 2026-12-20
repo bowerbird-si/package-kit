@@ -55,6 +55,7 @@ class ReleaseTests(GeneratedTestCase):
         git(["tag", "adapter/v0.2.4"], root)
         self.commit_after_edit(root, "feat(api)!: use the new interface")
         self.commit_after_edit(root, "fix: validate input\n\nBREAKING CHANGE: the old input is rejected")
+        (root / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n \t\n")
         before = manifest.read_bytes()
         with patch.object(go_proxy, "base_refusal", return_value=None), \
              patch.object(ci, "required_bump", return_value="patch"), contextlib.redirect_stdout(io.StringIO()) as out:
@@ -65,12 +66,33 @@ class ReleaseTests(GeneratedTestCase):
         self.assertEqual(manifest.read_bytes(), before)
         changelog = (root / "CHANGELOG.md").read_text()
         self.assertIn("## [Unreleased]\n\n## [0.3.0]", changelog)
-        self.assertIn("- The package scaffold.", changelog)
         self.assertIn("- **Breaking:** use the new interface", changelog)
         self.assertIn("### Fixed\n\n- **Breaking:** validate input", changelog)
 
+    def test_release_moves_handwritten_unreleased_body_verbatim(self):
+        root = self.generate()
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v0.2.4"], root)
+        self.commit_after_edit(root, "fix: an internal change")
+        changelog = root / "CHANGELOG.md"
+        for heading, newline in ((b"## [Unreleased]", b"\n"), (b"## Unreleased", b"\r\n")):
+            with self.subTest(heading=heading), patch.object(go_proxy, "base_refusal", return_value=None), \
+                 patch.object(ci, "required_bump", return_value="patch"), contextlib.redirect_stdout(io.StringIO()) as out:
+                header = newline.join((b"# Changelog", b"", heading, b""))
+                body = newline.join((b"", b"### Fixed", b"", b"- A user-facing fix.  ", b"", b"### Added",
+                                     b"", b"- A documented feature.", b" \t", b""))
+                past = newline.join((b"## [0.2.4] - 2026-12-01", b"", b"Earlier notes.", b""))
+                changelog.write_bytes(header + body + past)
+                self.assertEqual(release.main(root, apply=True, target=None), 0)
+                final = changelog.read_bytes()
+                dated = header + newline + b"## [0.2.5] - "
+                self.assertTrue(final.startswith(dated))
+                self.assertEqual(final[len(dated) + len(b"YYYY-MM-DD") + len(newline):], body + past)
+                self.assertIn("CHANGELOG: kept the hand-written Unreleased entries", out.getvalue())
+
     def test_go_draft_and_semver_comparison_share_the_fallback_base(self):
         root = self.generate()
+        (root / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n")
         self.commit(root, "chore: scaffold")
         git(["tag", "v0.2.3"], root)
         self.commit_after_edit(root, "feat: add a helper")
@@ -90,6 +112,7 @@ class ReleaseTests(GeneratedTestCase):
 
     def test_first_release_lists_features_and_breaking_fixes_but_not_ordinary_fixes(self):
         root = self.generate()
+        (root / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n")
         self.commit(root, "chore: scaffold")
         self.commit_after_edit(root, "fix: correct input handling")
         self.commit_after_edit(root, "feat: add a helper")

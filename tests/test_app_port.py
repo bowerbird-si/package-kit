@@ -8,10 +8,11 @@ import shutil
 import subprocess
 import tarfile
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
-from urllib.parse import urlencode
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from helpers import PackageTestCase, UPSTREAM, commit, put, replace
@@ -236,11 +237,16 @@ class AppPortTests(PackageTestCase):
                     patch.object(release_target, "git", return_value='[package]\nkind = "app-port"\n'))
                 image_present = stack.enter_context(patch.object(app_release, "image_present", return_value=bool(public)))
                 stack.enter_context(patch.object(app_release, "image_bundles", return_value=[]))
+                public_image = stack.enter_context(patch.object(app_release, "require_public_image"))
                 output = stack.enter_context(patch.object(workflow, "_output"))
                 drafts = []
                 workflow.recover(root, VERSION)
                 self.assertEqual({key: output.call_args.kwargs[key] for key in expected}, expected)
                 changelog_git.assert_called_once_with(["show", f"{HEAD}:kit.toml"], root, env={"PATH": "/usr/bin:/bin"})
+                if public:
+                    public_image.assert_called_once_with(app["image"], VERSION)
+                else:
+                    public_image.assert_not_called()
                 output.reset_mock()
                 image_present.reset_mock()
 
@@ -480,6 +486,73 @@ class AppPortTests(PackageTestCase):
             self.assertEqual(github.return_value.call_args_list[1].args, (f"git/tags/{tag_sha}",))
 
 
+class PublicImageTests(unittest.TestCase):
+    manifest = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}'
+    image = {"name": f"ghcr.io/{REPO}", "digest": "sha256:" + hashlib.sha256(manifest).hexdigest()}
+    token_url = "https://ghcr.io/token"
+    manifest_url = f"https://ghcr.io/v2/{REPO}/manifests/{VERSION}"
+
+    def setUp(self):
+        build_opener = self.enterContext(patch.object(app_release.urllib.request, "build_opener"))
+        self.open = build_opener.return_value.open
+        self.sleep = self.enterContext(patch.object(app_release.time, "sleep"))
+        self.enterContext(patch.dict(os.environ, {"GH_TOKEN": "read-token", "GITHUB_TOKEN": "workflow-token",
+                                                  "GITHUB_ACTOR": "github-actions"}))
+
+    @staticmethod
+    def response(data):
+        reply = io.BytesIO(data)
+        reply.length = 0
+        return nullcontext(reply)
+
+    def test_public_version_uses_only_anonymous_credentials(self):
+        self.open.side_effect = [self.response(b'{"token":"anonymous"}'), self.response(self.manifest)]
+        app_release.require_public_image(self.image, VERSION)
+        token_call, manifest_call = self.open.call_args_list
+        token_request, manifest_request = token_call.args[0], manifest_call.args[0]
+        self.assertEqual(token_request.full_url.split("?")[0], self.token_url)
+        self.assertEqual(parse_qs(urlsplit(token_request.full_url).query),
+                         {"scope": [f"repository:{REPO}:pull"], "service": ["ghcr.io"]})
+        self.assertIsNone(token_request.get_header("Authorization"))
+        self.assertEqual(manifest_request.full_url, self.manifest_url)
+        self.assertEqual(manifest_request.get_method(), "GET")
+        self.assertEqual(manifest_request.get_header("Authorization"), "Bearer anonymous")
+        self.assertIn(app_release.INDEX, manifest_request.get_header("Accept"))
+        self.assertIn(app_release.MANIFEST, manifest_request.get_header("Accept"))
+        for request_call in (token_call, manifest_call):
+            self.assertEqual(request_call.kwargs["timeout"], 5)
+        self.sleep.assert_not_called()
+
+    def test_http_denials_at_either_endpoint_explain_how_to_recover(self):
+        for endpoint in (self.token_url, self.manifest_url):
+            for status in (401, 403, 404):
+                with self.subTest(endpoint=endpoint, status=status):
+                    def respond(request, *, timeout):
+                        if request.full_url.startswith(endpoint):
+                            raise HTTPError(request.full_url, status, "denied", {}, None)
+                        return self.response(b'{"token":"anonymous"}')
+
+                    self.open.side_effect = respond
+                    self.sleep.reset_mock()
+                    with self.assertRaises(KitError) as caught:
+                        app_release.require_public_image(self.image, VERSION)
+                    self.assertIn(f"HTTP {status}", str(caught.exception))
+                    self.assertIn(f"https://github.com/orgs/bowerbird-si/packages/container/{NAME}/settings",
+                                  str(caught.exception))
+                    self.assertIn("set the package visibility to Public, then re-run the release with recover=true",
+                                  str(caught.exception))
+                    self.assertEqual(self.sleep.call_count, 3)
+
+    def test_retries_when_the_manifest_is_not_yet_visible(self):
+        self.open.side_effect = [
+            self.response(b'{"token":"first"}'), HTTPError(self.manifest_url, 404, "missing", {}, None),
+            self.response(b'{"token":"second"}'), self.response(self.manifest),
+        ]
+        app_release.require_public_image(self.image, VERSION)
+        self.sleep.assert_called_once_with(15)
+        self.assertEqual(self.open.call_args.args[0].get_header("Authorization"), "Bearer second")
+
+
 class AppReleaseTests(PackageTestCase):
     def setUp(self):
         super().setUp()
@@ -581,6 +654,7 @@ class AppReleaseTests(PackageTestCase):
                 self.receipt, self.binding)
         with patch.object(workflow, "_release_assets", return_value={self.archive_name}), \
              patch.object(app_release, "registry_index") as lookup, \
+             patch.object(app_release, "require_public_image") as public_image, \
              patch.object(workflow, "_matching_attestation") as attest:
             lookup.return_value = None
             self.assertTrue(workflow._app_recovery_needed(*args))
@@ -593,8 +667,13 @@ class AppReleaseTests(PackageTestCase):
             attest.side_effect = [True, False]
             self.assertTrue(workflow._app_recovery_needed(*args))
             self.assertEqual(attest.call_args.kwargs["subject"], self.image["name"])
-            attest.side_effect = [True, True]
+            public_image.assert_not_called()
+            attest.side_effect = [True, True, True, True]
+            public_image.side_effect = [KitError("image is private"), None]
+            with self.assertRaisesRegex(KitError, "image is private"):
+                workflow._app_recovery_needed(*args)
             self.assertFalse(workflow._app_recovery_needed(*args))
+            self.assertEqual(public_image.call_count, 2)
 
     def test_reads_matching_oci_bundle_from_fallback_referrers_tag(self):
         def raw(doc):

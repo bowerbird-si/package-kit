@@ -37,6 +37,7 @@ def changelog_notes(root, version, crate_name=None):
 
 
 def _changelog_notes(changelog, version):
+    changelog = changelog.replace("\r\n", "\n")
     pattern = rf"(?m)^## \[{re.escape(version)}\](?=[ \t]|$).*$"
     headings = list(re.finditer(pattern, changelog))
     heading = None
@@ -668,8 +669,12 @@ def _app_recovery_needed(api, root, tag, record, notes, assets, index, app, rece
         subject = path.name if path.name in app["archives"] else None
         if not _matching_attestation(api, root, tag, path, receipt, binding, subject=subject):
             return True
-    return bool(image and not _matching_attestation(api, root, tag, index, receipt, binding,
-                                                    subject=image["name"], bundles=app_release.image_bundles(api, image)))
+    if image:
+        if not _matching_attestation(api, root, tag, index, receipt, binding, subject=image["name"],
+                                     bundles=app_release.image_bundles(api, image)):
+            return True
+        app_release.require_public_image(image, receipt["version"])
+    return False
 
 
 def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=None, receipt=None, app=False, recovering=False):
@@ -950,6 +955,8 @@ def package_stage(root, args):
                 _output(finalize="false")
                 print(f"All enabled channels for {tag} are already published and attested.")
                 return
+            if app["image"]:
+                app_release.require_public_image(app["image"], args.target)
             if binaries:
                 checksums = args.artifacts.with_name(args.artifacts.name + ".binaries.sha256")
                 checksums.write_text("".join(f"{app['archives'][path.name]}  {path.name}\n" for path in binaries))

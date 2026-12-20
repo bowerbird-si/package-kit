@@ -747,6 +747,7 @@ class WorkflowTests(GeneratedTestCase):
              patch.object(workflow, "_app_assets", return_value=(binaries, self.scratch / "index.json")), \
              patch.object(workflow.app_release, "image_present", return_value=True), \
              patch.object(workflow.app_release, "image_bundles", return_value=[]), \
+             patch.object(workflow.app_release, "require_public_image") as public_image, \
              patch.object(workflow, "_matching_attestation", return_value=True):
             workflow.recover(fixture.root, "0.1.0")
             recovered = fixture.output()
@@ -768,6 +769,8 @@ class WorkflowTests(GeneratedTestCase):
                 workflow.package_stage(fixture.root, args)
                 self.assertEqual(fixture.output()["finalize"], "false")
                 self.assertNotIn("predicate", fixture.output())
+            self.assertEqual(public_image.call_count, 2)
+            public_image.assert_called_with(fixture.app["image"], "0.1.0")
 
     def test_recovery_rejects_tag_failure_before_receipt_upload_or_claim(self):
         fixture = self._recovery_fixture()

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
 import shutil
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path, PurePosixPath
@@ -37,6 +39,8 @@ METADATA_LIMIT = 1024**2
 LAYOUT = "image.oci.tar"
 INDEX = "application/vnd.oci.image.index.v1+json"
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+MANIFEST_ACCEPT = (f"{INDEX}, {MANIFEST}, application/vnd.docker.distribution.manifest.list.v2+json,"
+                   " application/vnd.docker.distribution.manifest.v2+json")
 OCI_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -364,7 +368,7 @@ def check_archives(directory, archive_digests):
     return paths
 
 
-def _registry_request(url, authorization, *, accept=None, redirect=False):
+def _registry_request(url, authorization, *, accept=None, redirect=False, timeout=30):
     headers = {"User-Agent": "bowerbird-kit", "Cache-Control": "no-cache"}
     if accept:
         headers["Accept"] = accept
@@ -373,7 +377,7 @@ def _registry_request(url, authorization, *, accept=None, redirect=False):
         request.add_unredirected_header("Authorization", authorization)
     # GHCR blob downloads can redirect to signed storage URLs. Never forward our credential.
     opener = urllib.request.build_opener() if redirect else urllib.request.build_opener(crate_upload.NoRedirect())
-    with opener.open(request, timeout=30) as reply:
+    with opener.open(request, timeout=timeout) as reply:
         return crate_upload._response_bytes(reply, METADATA_LIMIT)
 
 
@@ -382,6 +386,21 @@ def _missing_package(api):
     name = api.repo.partition("/")[2]
     return request_json(f"https://api.github.com/orgs/bowerbird-si/packages/container/{name}",
                         token=api.token) is None
+
+
+def _request_registry_token(repo, scope, authorization, *, timeout=30):
+    params = urlencode({"service": "ghcr.io", "scope": f"repository:{repo}:{scope}"})
+    data = json.loads(_registry_request(f"https://ghcr.io/token?{params}", authorization, timeout=timeout))
+    token = data.get("token") if isinstance(data, dict) else None
+    if not isinstance(token, str) or not token or any(char.isspace() for char in token):
+        raise ValueError("GHCR did not return a registry token")
+    return f"Bearer {token}"
+
+
+def _registry_manifest_digest(repo, reference, token, *, timeout=30):
+    data = _registry_request(f"https://ghcr.io/v2/{repo}/manifests/{reference}", token,
+                             accept=MANIFEST_ACCEPT, timeout=timeout)
+    return f"sha256:{hashlib.sha256(data).hexdigest()}"
 
 
 def _registry_token(api, name, *, writing=False):
@@ -393,16 +412,14 @@ def _registry_token(api, name, *, writing=False):
     if api.token:
         auth = "Basic " + base64.b64encode(f"{actor}:{api.token}".encode()).decode()
     scope = "pull,push" if writing else "pull"
-    params = urlencode({"service": "ghcr.io", "scope": f"repository:{repo}:{scope}"})
     try:
-        token = json.loads(_registry_request(f"https://ghcr.io/token?{params}", auth))["token"]
+        return _request_registry_token(repo, scope, auth)
     except urllib.error.HTTPError as error:
         # GHCR can deny a token before the package exists. Only treat this as missing
         # when the GitHub Packages API also finds no package under the same credential.
         if error.code in (401, 403, 404) and _missing_package(api):
             return None
         raise KitError(f"GHCR authentication failed (HTTP {error.code})") from error
-    return f"Bearer {token}"
 
 
 def _registry_read(repo, path, token, *, accept=None, redirect=False):
@@ -419,15 +436,36 @@ def registry_index(api, name, reference, *, writing=False):
     token = _registry_token(api, name, writing=writing)
     if token is None:
         return None
-    accept = (f"{INDEX}, {MANIFEST}, application/vnd.docker.distribution.manifest.list.v2+json,"
-              " application/vnd.docker.distribution.manifest.v2+json")
     try:
-        data = _registry_request(f"https://ghcr.io/v2/{api.repo}/manifests/{reference}", token, accept=accept)
+        return _registry_manifest_digest(api.repo, reference, token)
     except urllib.error.HTTPError as error:
         if error.code == 404 or error.code in (401, 403) and _missing_package(api):
             return None
         raise KitError(f"could not check GHCR manifest (HTTP {error.code})") from error
-    return f"sha256:{hashlib.sha256(data).hexdigest()}"
+
+
+def require_public_image(image, version):
+    """Check that an anonymous pull sees the receipt-bound version tag."""
+    repo = image["name"].removeprefix("ghcr.io/")
+    for delay in (0, 15, 15, 15):
+        if delay:
+            time.sleep(delay)
+        try:
+            token = _request_registry_token(repo, "pull", None, timeout=5)
+            digest = _registry_manifest_digest(repo, version, token, timeout=5)
+        except urllib.error.HTTPError as error:
+            failure = f"HTTP {error.code}"
+            error.close()
+        except (OSError, http.client.HTTPException, ValueError):
+            failure = "no valid response from GHCR"
+        else:
+            if digest != image["digest"]:
+                raise KitError(f"{image['name']}:{version} points at a different digest ({digest})")
+            return
+    name = repo.partition("/")[2]
+    raise KitError(f"{image['name']}:{version} could not be pulled anonymously ({failure}). "
+                   f"In https://github.com/orgs/bowerbird-si/packages/container/{name}/settings, "
+                   "set the package visibility to Public, then re-run the release with recover=true")
 
 
 def image_bundles(api, image):

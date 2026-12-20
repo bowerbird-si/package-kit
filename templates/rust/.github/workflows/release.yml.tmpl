@@ -434,7 +434,12 @@ jobs:
           ref: ${{ env.KIT_SHA }}
           path: kit
           persist-credentials: false
+{{#app_image}}
+      - name: Check the verified archives and public image
+{{/app_image}}
+{{^app_image}}
       - name: Download and check the verified archives
+{{/app_image}}
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
