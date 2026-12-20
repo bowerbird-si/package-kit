@@ -5,6 +5,8 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.31] - 2026-12-20
+
 ### Fixed
 
 - Release preparation moves hand-written Unreleased entries verbatim and drafts entries from commits
