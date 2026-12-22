@@ -336,17 +336,24 @@ class IssueTests(unittest.TestCase):
 
             left = None
 
+            def rust_case(root, env, case, requirements, releases):
+                (Path(env["CARGO_TARGET_DIR"]) / "debug").mkdir(parents=True)
+                case.status, case.framework_ref = "pass", HEAD if case.case == "head" else "0.2.1"
+
             def advisories(root, scratch, env, case, language):
                 # Earlier cases' checkouts and build output are gone before the next case starts.
                 nonlocal left
-                left = sorted(path.name for path in scratch.iterdir() if path.name in ("head", "latest", "lowest"))
+                left = sorted(path.name for path in scratch.iterdir() if path.name in ("head", "latest", "lowest", "target"))
                 case.status = "pass"
 
             with patch.dict(fleet.os.environ, {"GITHUB_TOKEN": "unavailable-to-package"}), \
                  patch.object(fleet, "command", side_effect=clone), \
+                 patch.object(fleet, "rust_requirements", return_value={"0.2"}), \
+                 patch.object(fleet, "run_rust", side_effect=rust_case) as rust, \
                  patch.object(fleet, "run_advisories", side_effect=advisories), \
                  patch.object(fleet, "request_json") as request:
                 entry, failed = fleet.run_package(str(repo))
+            self.assertEqual(rust.call_count, 3)
             self.assertEqual(left, [])
             request.assert_not_called()
             self.assertFalse(failed)

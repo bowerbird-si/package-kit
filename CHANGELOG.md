@@ -5,6 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The central daily run removes the shared Cargo build output after each check, so a large package no longer
+  fills the runner's disk and ends without a result.
+
 ## [0.3.31] - 2026-12-20
 
 ### Fixed
