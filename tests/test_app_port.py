@@ -294,6 +294,7 @@ class AppPortTests(PackageTestCase):
         for call in [*child.call_args_list, kit_child.call_args]:
             self.assertEqual(call.kwargs["env"], {"PATH": "/usr/bin:/bin"})
 
+    @patch.dict(os.environ, GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main")
     def test_image_stages_are_available_to_recovery(self):
         root = self.generate()
         options = ("--root", str(root), "release", "publish", "--recover", "--version", VERSION,
