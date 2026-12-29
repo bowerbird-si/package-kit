@@ -452,7 +452,12 @@ def _go_bump(root: Path, baselines: dict[Path, GoBaseline]) -> str | None:
         errors = re.search(r"(?m)^(?:# diagnostics|## errors in (?:base|release) version:)", result.stdout)
         reported_break = ("Incompatible changes were detected." in result.stdout
                           or (changed_path and "Base module path is different from release." in result.stdout))
-        if errors or (result.returncode and not (breaking and reported_break)):
+        # Our release tags the commit while the push run on main is still checking it. gorelease then names
+        # the new tag as the most recent version; the comparison itself is complete.
+        tagged_meanwhile = (os.environ.get("GITHUB_EVENT_NAME") == "push"
+                            and "Can only suggest a release version when compared against the most recent version"
+                            in result.stdout)
+        if errors or (result.returncode and not (breaking and reported_break) and not tagged_meanwhile):
             raise KitError(f"gorelease could not complete the comparison for {module.relative_to(root)}")
         if baseline.version.startswith("v0."):
             bumps.append("minor" if breaking else "patch")

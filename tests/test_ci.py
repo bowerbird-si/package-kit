@@ -279,6 +279,25 @@ class CITests(GeneratedTestCase):
              patch.object(ci, "_go_tool", return_value=subprocess.CompletedProcess([], 0, report, "")):
             self.assertEqual(ci.required_bump(root), "minor")
 
+    def test_gorelease_accepts_a_release_tag_that_lands_during_the_push_run(self):
+        root = self.generate()
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v0.1.0"], root)
+        summary = ("# summary\nCannot suggest a release version.\nCan only suggest a release version when compared "
+                   "against the most recent version of this major: v0.2.0.\n")
+        cases = (("push", summary, "patch"), ("workflow_dispatch", summary, None),
+                 ("push", "# diagnostics\nbroken\n" + summary, None), ("push", "", None))
+        for event, report, bump in cases:
+            with self.subTest(event=event, report=report), \
+                 patch.dict(os.environ, {"GITHUB_EVENT_NAME": event}), \
+                 patch.object(go_proxy, "base_refusal", return_value=None), \
+                 patch.object(ci, "_go_tool", return_value=subprocess.CompletedProcess([], 1, report, "")):
+                if bump:
+                    self.assertEqual(ci.required_bump(root), bump)
+                else:
+                    with self.assertRaisesRegex(KitError, "could not complete the comparison"):
+                        ci.required_bump(root)
+
     def test_unavailable_semver_report_is_advisory_only_on_prs(self):
         root = self.generate()
         with patch.object(ci, "required_bump", side_effect=KitError("baseline unavailable")):
