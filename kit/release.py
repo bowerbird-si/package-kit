@@ -475,7 +475,8 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
         artifacts = [crate_name] if crate_name else [
             m["package"]["name"] for _, m in members if oss_check.publishable(m)
         ]
-    doc_updates = installs.release_updates(root, cfg.language, artifacts, cfg.name, proposed)
+    doc_updates = installs.release_updates(root, cfg.language, artifacts, cfg.name, proposed,
+                                           image=bool(cfg.app and cfg.app.image))
     first_package_release = previous is None
     if first_package_release and member:
         _, workspace = oss_check.cargo_manifests(root)
@@ -510,7 +511,7 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
     for path in updates:
         print(f"  {path.relative_to(root)} (package versions and inter-crate dependencies)")
     for path in doc_updates:
-        print(f"  {path.relative_to(root)} (registry installs)")
+        print(f"  {path.relative_to(root)} (install instructions)")
     if listing is not None:
         print("  kit.toml ([readme] listed = true)")
     if policy is not None:

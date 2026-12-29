@@ -7,12 +7,23 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from kit import ci, go_proxy, release
+from kit import ci, go_proxy, installs, release
 from kit.util import KitError, git
 from test_ci import GeneratedTestCase
 
 
 class ReleaseTests(GeneratedTestCase):
+    def test_image_versions_in_nested_docs_after_first_release(self):
+        root = self.generate()
+        page = root / "docs/guides/image.md"
+        page.parent.mkdir(parents=True)
+        image = "ghcr.io/bowerbird-si/demo:"
+        other = f"{image}latest {image}0.1.0-rc {image}0.1.0@sha256:abc ghcr.io/bowerbird-si/other:0.1.0"
+        page.write_text(f"`{image}0.1.0`\ndocker run {image}0.1.0 migrate\n{other}")
+        self.assertEqual(installs.release_updates(root, "rust", [], "demo", "0.2.0"), {})
+        self.assertEqual(installs.release_updates(root, "rust", [], "demo", "0.2.0", image=True),
+                         {page: f"`{image}0.2.0`\ndocker run {image}0.2.0 migrate\n{other}"})
+
     def test_bump_arithmetic_table(self):
         for base, breaking, feature, want in [
             ("0.2.4", True, False, "0.3.0"),

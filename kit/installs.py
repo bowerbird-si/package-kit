@@ -74,8 +74,9 @@ def stale(text: str, language: str, name: str, version: str) -> list[str]:
     return replacements
 
 
-def release_updates(root: Path, language: str, artifacts: list[str], repo: str, version: str) -> dict[Path, str]:
-    if not artifacts:
+def release_updates(root: Path, language: str, artifacts: list[str], repo: str, version: str,
+                    *, image: bool = False) -> dict[Path, str]:
+    if not artifacts and not image:
         return {}
 
     def refuse_symlink(path: Path) -> None:
@@ -96,6 +97,10 @@ def release_updates(root: Path, language: str, artifacts: list[str], repo: str, 
         if path.is_file():
             before = path.read_bytes().decode("utf-8")
             after = rewrite(before, language, artifacts, repo, version)
+            if image and path.suffix == ".md":
+                name = f"ghcr.io/bowerbird-si/{repo}:"
+                after = re.sub(rf"{COMMAND}{re.escape(name)}[0-9]+\.[0-9]+\.[0-9]+(?![\w.@+-])",
+                               name + version, after)
             if after != before:
                 updates[path] = after
     return updates
