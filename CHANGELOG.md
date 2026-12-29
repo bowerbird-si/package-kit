@@ -5,7 +5,18 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+## [0.3.32] - 2026-12-30
+
+### Added
+
+- Go and Rust packages can publish the next patch of an older line from a protected
+  `release/X.Y` branch. See the release skill for branch and environment setup.
+
 ### Fixed
+
+- Release preparation updates versioned app image references in Markdown guides.
+- Generated licence notices cover third-party code and data.
+- Go push checks accept a completed comparison when the release tag lands during the run.
 
 - The central daily run removes the shared Cargo build output after each check, so a large package no longer
   fills the runner's disk and ends without a result.
