@@ -378,7 +378,7 @@ class WorkflowTests(GeneratedTestCase):
                 with patch.object(FakeGitHub, "__call__", side_effect=request), \
                      patch.object(api, "pages", side_effect=[iter([draft]), iter([]), iter(final_assets)]), \
                      patch.object(api, "upload_release_asset", create=True, side_effect=upload) as upload_asset, \
-                     patch.object(workflow, "_require_current_main"), \
+                     patch.object(workflow, "_require_current_head"), \
                      patch.object(workflow, "_tag_object", return_value="b" * 40):
                     if error:
                         with self.assertRaisesRegex(KitError, error):

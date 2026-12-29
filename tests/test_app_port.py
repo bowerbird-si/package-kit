@@ -226,7 +226,7 @@ class AppPortTests(PackageTestCase):
                     "_matching_attestation": True, "_registry_ready": ([], set()),
                 }.items():
                     stack.enter_context(patch.object(workflow, name, return_value=result))
-                for name in ("_require_current_main", "_require_ancestor", "_require_verified_attempt",
+                for name in ("_require_current_head", "_require_ancestor", "_require_verified_attempt",
                              "_original_artifacts", "_run_artifact_digest", "_bundle", "_require_published_crates",
                              "_download_app", "_changelog_notes", "git"):
                     stack.enter_context(patch.object(workflow, name))
@@ -288,7 +288,7 @@ class AppPortTests(PackageTestCase):
                   "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "dummy", "ACTIONS_ID_TOKEN_REQUEST_URL": "dummy",
                   "GIT_CONFIG_COUNT": "1"}
         with patch.dict(os.environ, values, clear=True), patch.object(workflow, "git", side_effect=[HEAD, ""]) as child, \
-             patch.object(workflow, "_dispatch"), patch.object(workflow, "_require_current_main"), \
+             patch.object(workflow, "_dispatch"), patch.object(workflow, "_require_current_head"), \
              patch.object(workflow, "kit_commit", return_value=cfg.kit_commit) as kit_child:
             workflow._candidate(root, HEAD, publish=True)
         for call in [*child.call_args_list, kit_child.call_args]:

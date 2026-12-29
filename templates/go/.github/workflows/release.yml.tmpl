@@ -1,4 +1,4 @@
-# Managed by kit upgrade. Dispatch from main after the release PR is merged and green.
+# Managed by kit upgrade. Dispatch from main or a protected release/X.Y branch after the release PR is merged and green.
 name: Release
 
 on:
@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   verify:
-    if: inputs.recover == false && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: inputs.recover == false && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/') && github.ref_protected)) && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -163,7 +163,7 @@ jobs:
             --commit "$VERIFIED_COMMIT"
 
   recover:
-    if: inputs.recover && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: inputs.recover && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/') && github.ref_protected)) && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:

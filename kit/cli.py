@@ -8,6 +8,7 @@
     kit parity regenerate|check|sync|badge     the PHP parity contract (ports)
     kit upgrade [--adopt --lang L --kind K]    move the package to this kit's commit
     kit release [--apply] [--version X.Y.Z]    prepare a release: version, changelog, tag plan
+    kit release --line X.Y [--apply]          prepare a support patch
     kit release --setup [--apply]             check or create release protection settings
     kit release verify --version X.Y.Z        check a committed release candidate
     kit release bootstrap --version X.Y.Z --token-file PATH
@@ -102,6 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
                                        "artifacts", "image", "image-attest", "release"], default="release", help=argparse.SUPPRESS)
     p.add_argument("--run-id", help="GitHub release run ID for bootstrap")
     p.add_argument("--token-file", type=Path, help="mode-0600 crates.io bootstrap token file")
+    p.add_argument("--line", help="prepare a patch for an older support line (X.Y)")
     p.add_argument("--version", dest="target", help="the version to release (default: proposed)")
     p.add_argument("--crate", dest="crate_name", help="the publishable member of an independent Rust workspace")
 
@@ -207,8 +209,10 @@ def dispatch(args) -> int:
     if cmd == "release":
         from . import release, release_workflow
         if args.setup or args.release_action or args.recover:
+            if args.line is not None:
+                raise KitError("--line is only for release preparation")
             return release_workflow.main(root, args)
-        return release.main(root, apply=args.apply, target=args.target, crate_name=args.crate_name or None)
+        return release.main(root, apply=args.apply, target=args.target, crate_name=args.crate_name or None, line=args.line)
     if cmd == "stats":
         import json
         from . import stats

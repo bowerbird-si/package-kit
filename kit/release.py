@@ -35,6 +35,30 @@ def bump_version(base: str, bump: str) -> str:
     return f"{major}.{minor}.{patch + 1}"
 
 
+SUPPORT_BRANCH = re.compile(r"release/((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))")
+
+
+def support_patch(root, line, prefixes, *, exclude_version=None, go_bases=None):
+    """Require the actual last tag, even when a stale branch cannot see it in its history."""
+    if not SUPPORT_BRANCH.fullmatch(f"release/{line}"):
+        raise KitError("expected a support line in X.Y form")
+    patches = set()
+    for prefix in prefixes:
+        tags = ci._stable_tags(root, prefix, exclude_version, merged=False)
+        latest = next(tags, None)
+        if not latest or _version(latest[len(prefix) + 1:])[:2] <= _version(f"{line}.0")[:2]:
+            raise KitError(f"release/{line} must be an older published line")
+        tag = next((t for t in tags if t.startswith(f"{prefix}v{line}.")), None)
+        if not tag or ci.latest_tag(root, prefix, exclude_version=exclude_version) != tag:
+            raise KitError(f"release/{line} must be based on the last tag of that line")
+        if go_bases is not None and not any(b.tag == tag for b in go_bases.values()):
+            raise KitError(f"Go comparison requires the support line base {tag}")
+        patches.add(bump_version(tag[len(prefix) + 1:], "patch"))
+    if len(patches) != 1:
+        raise KitError("all modules must have the same support line base")
+    return patches.pop()
+
+
 def _commit_bump(base: str, breaking: bool, feature: bool) -> str:
     major, _, _ = _version(base)
     if breaking:
@@ -402,14 +426,14 @@ def _write_release(root: Path, updates: dict[Path, str], changelog: Path, text: 
         raise
 
 
-def main(root: Path, apply: bool, target: str | None, crate_name: str | None = None) -> int:
+def main(root: Path, apply: bool, target: str | None, crate_name: str | None = None, *, line=None) -> int:
     try:
-        return _release(root, apply, target, crate_name)
+        return _release(root, apply, target, crate_name, line=line)
     except (OSError, ValueError, KeyError) as error:
         raise KitError(f"kit release: {error}") from error
 
 
-def _release(root: Path, apply: bool, target: str | None, crate_name: str | None = None) -> int:
+def _release(root: Path, apply: bool, target: str | None, crate_name: str | None = None, *, line=None) -> int:
     from . import release_target, stats
     if (root / "kit.toml").is_symlink():
         raise KitError("kit.toml must not be a symlink")
@@ -439,6 +463,17 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
         if initial is None and members:
             initial = oss_check._field(members[0][1], top, "version")
 
+    branch = git(["branch", "--show-current"], root)
+    if match := SUPPORT_BRANCH.fullmatch(branch):
+        if line is not None and line != match[1]:
+            raise KitError("support line differs from the checked out branch")
+        line = match[1]
+    if line is not None:
+        patch = support_patch(root, line, prefixes if modules else [prefix], go_bases=go_bases if modules else None)
+        if target is not None and target != patch:
+            raise KitError(f"release/{line} requires the next patch {patch}")
+        target = patch
+
     crate_path = member[0].parent if member else None
     changelog = (crate_path or root) / "CHANGELOG.md"
     original = changelog.read_bytes().decode("utf-8") if changelog.is_file() else "# Changelog\n\n## [Unreleased]\n"
@@ -446,7 +481,7 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
     draft, breaking, feature = _draft(root, tag, crate_path=crate_path)
     breaking |= bool(unreleased and re.search(r"(?m)^\s*[-*] \*\*Breaking:\*\*", unreleased[1]))
     if cfg.language == "go":
-        api_bump = ci.required_bump(root, go_bases=go_bases)
+        api_bump = ci.required_bump(root, go_bases=go_bases, backport=line is not None)
     else:
         api_bump = ci.required_bump(root, crate_name=crate_name)
     if not base and api_bump and cfg.language == "rust":
@@ -486,8 +521,8 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
         )
     listing = _listing_update(cfg.path) if first_package_release else None
 
-    line = security_policy.minor_line(proposed)
-    new_line = previous is None or security_policy.minor_line(previous) != line
+    proposed_line = security_policy.minor_line(proposed)
+    new_line = previous is None or security_policy.minor_line(previous) != proposed_line
     if new_line:
         security = root / "SECURITY.md"
         if security.is_symlink():
@@ -511,7 +546,7 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
     for path in updates:
         print(f"  {path.relative_to(root)} (package versions and inter-crate dependencies)")
     for path in doc_updates:
-        print(f"  {path.relative_to(root)} (install instructions)")
+        print(f"  {path.relative_to(root)} (registry installs)")
     if listing is not None:
         print("  kit.toml ([readme] listed = true)")
     if policy is not None:
@@ -521,7 +556,7 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
                   "in the release PR (see the versioning skill).")
     elif crate_name and new_line:
         print(f"SECURITY.md lists supported lines for the package; update it by hand if "
-              f"{crate_name} {line} changes support.")
+              f"{crate_name} {proposed_line} changes support.")
     if updates and (root / "Cargo.lock").is_file():
         print("  Cargo.lock (workspace package versions)")
 
@@ -535,9 +570,10 @@ def _release(root: Path, apply: bool, target: str | None, crate_name: str | None
             if incorrect:
                 print(f"  Update module paths and imports to /v{major} before tagging.")
     print(f"\nOpen a pull request titled chore(release): v{proposed} and fast-forward it after CI passes.")
-    print("After merge and release environment setup, dispatch on main:")
+    destination = f"release/{line}" if line else "main"
+    print(f"After merge and release environment setup, dispatch on {destination}:")
     selector = f" -f crate={crate_name}" if crate_name else ""
-    print(f"  gh workflow run release.yml --ref main -f version={proposed}{selector}")
+    print(f"  gh workflow run release.yml --ref {destination} -f version={proposed}{selector}")
     if apply:
         if listing is not None:
             doc_updates[cfg.path] = listing

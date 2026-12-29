@@ -248,9 +248,46 @@ def environment_status(api):
     return env, policies
 
 
-def main_only(policies):
-    return policies is not None and [(policy["name"], policy.get("type")) for policy in policies] == [
-        ("main", "branch")]
+def _support_protected(api, branch):
+    """Check both rulesets with admin visibility before accepting a deployment policy."""
+    encoded = quote(branch, safe="")
+    info = api(f"branches/{encoded}")
+    if not info or info.get("name") != branch or info.get("protected") is not True:
+        return False
+    rules = list(api.pages(f"rules/branches/{encoded}"))
+    enforced = set()
+    restricted = set()
+    for identifier in {rule["ruleset_id"] for rule in rules}:
+        settings = api(f"rulesets/{identifier}")
+        if not settings or settings.get("enforcement") != "active":
+            continue
+        actors = settings.get("bypass_actors")
+        for rule in rules:
+            if rule["ruleset_id"] != identifier:
+                continue
+            if actors == []:
+                if rule["type"] == "required_status_checks" and not any(
+                        check.get("context") == CI_CHECK and check.get("integration_id") == GITHUB_ACTIONS_APP
+                        for check in rule["parameters"]["required_status_checks"]):
+                    continue
+                enforced.add(rule["type"])
+            elif actors and all(actor["actor_type"] == "RepositoryRole" and actor["actor_id"] == 5
+                                for actor in actors):
+                restricted.add(rule["type"])
+    return ({"non_fast_forward", "deletion", "required_status_checks"} <= enforced
+            and {"creation", "update"} <= restricted)
+
+
+def _allowed_branch(api, policy):
+    from .release import SUPPORT_BRANCH
+    name = policy["name"]
+    return policy.get("type") == "branch" and (
+        name == "main" or bool(SUPPORT_BRANCH.fullmatch(name) and _support_protected(api, name)))
+
+
+def _allowed_policies(api, policies):
+    return (any(p["name"] == "main" for p in policies or [])
+            and all(_allowed_branch(api, p) for p in policies))
 
 
 def has_reviewers(env):
@@ -259,8 +296,8 @@ def has_reviewers(env):
 
 def require_environment(api):
     env, policies = environment_status(api)
-    if not env or not main_only(policies):
-        raise KitError("the release environment must allow only main; run kit release --setup")
+    if not env or not _allowed_policies(api, policies):
+        raise KitError("the release environment must allow only main and protected support branches; run kit release --setup")
     if has_reviewers(env):
         raise KitError("the release environment has required reviewers; run kit release --setup")
 
@@ -282,10 +319,10 @@ def report_environment(api, apply):
         else:
             print("Set the release environment to selected branches and tags.")
             print("  " + gh_json(api.repo, ENVIRONMENT, "PUT", put))
-    if not main_only(policies):
-        print("Restrict deployments to the main branch.")
+    if not _allowed_policies(api, policies):
+        print("Restrict deployments to main and protected support branches.")
         for policy in policies or []:
-            if (policy["name"], policy.get("type")) != ("main", "branch"):
+            if not _allowed_branch(api, policy):
                 print(f"  gh api --method DELETE repos/{api.repo}/{POLICIES}/{policy['id']}")
         if not any((policy["name"], policy.get("type")) == ("main", "branch") for policy in policies or []):
             body = {"name": "main", "type": "branch"}
@@ -298,9 +335,10 @@ def report_environment(api, apply):
     if env and has_reviewers(env):
         print("Remove required reviewers from the release environment.")
         return False
-    if main_only(policies):
-        print("GitHub environment: release allows only main.")
-    return main_only(policies)
+    if not _allowed_policies(api, policies):
+        return False
+    print("GitHub environment: release allows " + ", ".join(p["name"] for p in policies) + ".")
+    return True
 
 
 def report_ruleset(api, apply):

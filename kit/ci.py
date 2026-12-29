@@ -43,10 +43,11 @@ def latest_tag(root: Path, prefix: str = "", *, exclude_version: str | None = No
     return next(_stable_tags(root, prefix, exclude_version), None)
 
 
-def _stable_tags(root: Path, prefix: str, exclude_version: str | None) -> Iterator[str]:
+def _stable_tags(root: Path, prefix: str, exclude_version: str | None, *, merged: bool = True) -> Iterator[str]:
     if not git(["rev-parse", "--verify", "HEAD"], root, check=False):
         return
-    tags = git(["tag", "--merged", "HEAD", "--list", f"{prefix}v*", "--sort=-version:refname"], root)
+    scope = ["--merged", "HEAD"] if merged else []
+    tags = git(["tag", *scope, "--list", f"{prefix}v*", "--sort=-version:refname"], root)
     for tag in tags.splitlines():
         version = tag[len(prefix) + 1:]
         if STABLE_VERSION.fullmatch(version) and version != exclude_version:
@@ -440,7 +441,7 @@ def go_baselines(root: Path, *, exclude_version: str | None = None) -> dict[Path
     return baselines
 
 
-def _go_bump(root: Path, baselines: dict[Path, GoBaseline]) -> str | None:
+def _go_bump(root: Path, baselines: dict[Path, GoBaseline], *, backport: bool = False) -> str | None:
     bumps = []
     for module, baseline in baselines.items():
         result = _go_tool(GORELEASE, module, f"-base={baseline.argument}", capture=True)
@@ -454,10 +455,11 @@ def _go_bump(root: Path, baselines: dict[Path, GoBaseline]) -> str | None:
                           or (changed_path and "Base module path is different from release." in result.stdout))
         # Our release tags the commit while the push run on main is still checking it. gorelease then names
         # the new tag as the most recent version; the comparison itself is complete.
-        tagged_meanwhile = (os.environ.get("GITHUB_EVENT_NAME") == "push"
-                            and "Can only suggest a release version when compared against the most recent version"
-                            in result.stdout)
-        if errors or (result.returncode and not (breaking and reported_break) and not tagged_meanwhile):
+        # On a support line a newer minor is already published by design.
+        no_suggestion = ((backport or os.environ.get("GITHUB_EVENT_NAME") == "push")
+                         and "Can only suggest a release version when compared against the most recent version"
+                         in result.stdout)
+        if errors or (result.returncode and not (breaking and reported_break) and not no_suggestion):
             raise KitError(f"gorelease could not complete the comparison for {module.relative_to(root)}")
         if baseline.version.startswith("v0."):
             bumps.append("minor" if breaking else "patch")
@@ -467,7 +469,7 @@ def _go_bump(root: Path, baselines: dict[Path, GoBaseline]) -> str | None:
 
 
 def required_bump(root: Path, *, exclude_version: str | None = None, crate_name: str | None = None,
-                  go_bases: dict[Path, GoBaseline] | None = None) -> str | None:
+                  go_bases: dict[Path, GoBaseline] | None = None, backport: bool = False) -> str | None:
     """Return the largest API bump required under the kit's 0.x policy."""
     cfg = config.load(root)
     try:
@@ -488,7 +490,7 @@ def required_bump(root: Path, *, exclude_version: str | None = None, crate_name:
         else:
             if go_bases is None:
                 go_bases = go_baselines(root, exclude_version=exclude_version)
-            bump = _go_bump(root, go_bases)
+            bump = _go_bump(root, go_bases, backport=backport)
     except (OSError, ValueError, KeyError, tarfile.TarError) as error:
         raise KitError(f"semver comparison failed: {error}") from error
     if bump:

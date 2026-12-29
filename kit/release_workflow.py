@@ -101,14 +101,28 @@ def go_tags(root, version, repo=None):
     return tags
 
 
+def _branch():
+    # A local bootstrap always uses main, regardless of the caller's checkout.
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return "main"
+    ref = os.environ.get("GITHUB_REF", "")
+    if ref == "refs/heads/main":
+        return "main"
+    branch = ref.removeprefix("refs/heads/")
+    if branch != ref and release.SUPPORT_BRANCH.fullmatch(branch):
+        if os.environ.get("GITHUB_REF_PROTECTED") != "true":
+            raise KitError("support branch must be protected")
+        return branch
+    raise KitError("publishing requires a workflow_dispatch run on main or release/X.Y")
+
+
 def _dispatch(repo, head):
-    if (os.environ.get("GITHUB_ACTIONS"), os.environ.get("GITHUB_EVENT_NAME"), os.environ.get("GITHUB_REF")) != (
-            "true", "workflow_dispatch", "refs/heads/main"):
-        raise KitError("publishing requires a workflow_dispatch run on main")
+    if (os.environ.get("GITHUB_ACTIONS"), os.environ.get("GITHUB_EVENT_NAME")) != ("true", "workflow_dispatch"):
+        raise KitError("publishing requires a workflow_dispatch run on main or release/X.Y")
     if os.environ.get("GITHUB_SHA") != head or not re.fullmatch(r"[0-9a-f]{40}", head):
         raise KitError("HEAD differs from the dispatched or verified commit")
     if os.environ.get("GITHUB_REPOSITORY", "").lower() != repo or (
-            os.environ.get("GITHUB_WORKFLOW_REF") != f"{repo}/.github/workflows/release.yml@refs/heads/main"):
+            os.environ.get("GITHUB_WORKFLOW_REF") != f"{repo}/.github/workflows/release.yml@refs/heads/{_branch()}"):
         raise KitError("release workflow must run in the package repository")
 
 
@@ -124,22 +138,33 @@ def _candidate(root, expected=None, *, publish=False):
             raise KitError("HEAD differs from the dispatched or verified commit")
         if cfg.kit_commit != kit_commit(env=env):
             raise KitError("the checked out kit differs from the kit.toml pin")
-        if publish:
+        if publish or _branch() != "main":
             # The release environment's branch policy is enforced by GitHub on each job that names it;
             # `kit release --setup` checks its configuration. Runs don't read it.
-            _require_current_main(release_setup.GitHub(repo, root, public=True), head)
+            _require_current_head(release_setup.GitHub(repo, root, public=True), head)
     if git(["status", "--porcelain", "--untracked-files=all"], root, env=env):
         raise KitError("release checks require a clean, committed package checkout")
     return cfg, head, repo
 
 
-def _require_current_main(api, head):
-    ref = api("git/ref/heads/main")
-    if not ref or ref["object"]["sha"] != head:
-        raise KitError("main no longer points to the verified commit")
+def _require_current_head(api, head):
+    branch = _branch()
+    if branch == "main":
+        ref = api("git/ref/heads/main")
+        current = ref and ref["object"]["sha"]
+    else:
+        info = api(f"branches/{quote(branch, safe='')}")
+        if not info or info.get("name") != branch or info.get("protected") is not True:
+            raise KitError(f"{branch} must be protected")
+        current = info["commit"]["sha"]
+    if current != head:
+        raise KitError(f"{branch} no longer points to the verified commit")
 
 
 def _check_bump(root, language, version, prefixes, notes, crate_name=None):
+    branch = _branch()
+    backport = branch != "main"
+    go_bases = None
     selection = {"crate_name": crate_name} if crate_name else {}
     if language == "go":
         head = git(["rev-parse", "HEAD"], root)
@@ -149,8 +174,14 @@ def _check_bump(root, language, version, prefixes, notes, crate_name=None):
             if tagged and tagged != head:
                 raise KitError(f"{target} already points to a different commit")
         go_bases = ci.go_baselines(root, exclude_version=version)
+    if backport:
+        line = branch.removeprefix("release/")
+        patch = release.support_patch(root, line, prefixes, exclude_version=version, go_bases=go_bases)
+        if version != patch:
+            raise KitError(f"{branch} requires the next patch {patch}")
+    if language == "go":
         tag, base = release._go_changelog_base(go_bases)
-        api_bump = ci.required_bump(root, exclude_version=version, go_bases=go_bases)
+        api_bump = ci.required_bump(root, exclude_version=version, go_bases=go_bases, backport=backport)
     else:
         tags = []
         for prefix in prefixes:
@@ -554,14 +585,13 @@ def _check_recovery_release(api, tag):
 
 SLSA_PROVENANCE = "https://slsa.dev/provenance/v1"
 RECOVERY_PROVENANCE = "https://github.com/bowerbird-si/package-kit/attestations/release-recovery/v1"
-MAIN_REF = "refs/heads/main"
 
 
 def _verified_provenance(api, path, bundle_file, predicate_type, *, commit=None):
-    identity = f"https://github.com/{api.repo}/{oss_check.RELEASE_WORKFLOW}@{MAIN_REF}"
+    identity = f"https://github.com/{api.repo}/{oss_check.RELEASE_WORKFLOW}@refs/heads/{_branch()}"
     command = ["gh", "attestation", "verify", str(path.resolve()), "--hostname", "github.com",
                "--bundle", str(bundle_file), "--repo", api.repo, "--cert-identity", identity,
-               "--source-ref", MAIN_REF, "--predicate-type", predicate_type, "--format", "json"]
+               "--source-ref", f"refs/heads/{_branch()}", "--predicate-type", predicate_type, "--format", "json"]
     if commit is not None:
         command.extend(["--source-digest", commit, "--signer-digest", commit])
     # The API client may have a write token. gh receives only the bundles and no credentials.
@@ -595,7 +625,7 @@ def _matches_release_provenance(result, root, tag, receipt, binding):
         predicate = statement["predicate"]
         commit, repo = receipt["commit"], receipt["repo"]
         if statement["predicateType"] == SLSA_PROVENANCE:
-            return any(dependency["uri"] == f"git+https://github.com/{repo}@{MAIN_REF}"
+            return any(dependency["uri"] == f"git+https://github.com/{repo}@refs/heads/{_branch()}"
                        and dependency["digest"]["gitCommit"] == commit
                        for dependency in predicate["buildDefinition"]["resolvedDependencies"])
         if statement["predicateType"] != RECOVERY_PROVENANCE or (
@@ -689,7 +719,7 @@ def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=
         if not record["draft"]:
             if record.get("immutable"):
                 raise KitError(f"immutable GitHub release {tag} is missing assets")
-            _require_current_main(api, dispatch or head)
+            _require_current_head(api, dispatch or head)
             if binding:
                 _tag_receipt(tag, _require_tag(api, tag, head), binding)
         for path in artifacts:
@@ -702,7 +732,7 @@ def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=
             _release_assets(api, tag, current, notes, artifacts)
             print(f"GitHub release: https://github.com/{api.repo}/releases/tag/{tag}")
             return
-        _require_current_main(api, dispatch or head)
+        _require_current_head(api, dispatch or head)
         annotated = _require_tag(api, tag, head)
         if binding:
             _tag_receipt(tag, annotated, binding)
@@ -715,7 +745,10 @@ def _github_release(api, tag, notes, artifacts, head, *, dispatch=None, binding=
             raise KitError(f"GitHub release {tag} is no longer a stable draft")
         if _release_assets(api, tag, draft, notes, artifacts) != {path.name for path in artifacts}:
             raise KitError(f"GitHub release {tag} is missing expected assets")
-        api(endpoint, method="PATCH", body={"draft": False, "prerelease": False})
+        publication = {"draft": False, "prerelease": False}
+        if _branch() != "main":
+            publication["make_latest"] = "false"
+        api(endpoint, method="PATCH", body=publication)
     elif binding and not app:
         _require_attestations(api, api.root, tag, artifacts, receipt, binding)
     print(f"GitHub release: https://github.com/{api.repo}/releases/tag/{tag}")
@@ -772,7 +805,7 @@ def upload(args, *, root=None):
     api = release_setup.GitHub(repo, None, public=True)
     crate_name = getattr(args, "crate_name", None) or None
     tag = release_target.tag(args.target, crate_name)
-    _require_current_main(api, dispatch)
+    _require_current_head(api, dispatch)
     binding = _receipt_binding()
     _tag_receipt(tag, _require_tag(api, tag, args.commit), binding)
     attempt = os.environ.get("TAG_ATTEMPT", "")
@@ -808,7 +841,7 @@ def upload(args, *, root=None):
     if ready and not token:
         raise KitError("the crates.io OIDC action did not provide a token")
     for archive in ready:
-        _require_current_main(api, dispatch)
+        _require_current_head(api, dispatch)
         _tag_receipt(tag, _require_tag(api, tag, args.commit), binding)
         registry.publish(archive, token)
     if blocked:
@@ -824,7 +857,7 @@ def package_stage(root, args):
         cfg, dispatch, repo = _recovery_dispatch(root, commit=args.commit)
         head = args.commit
         api = release_setup.GitHub(repo, root)
-        _require_current_main(api, dispatch)
+        _require_current_head(api, dispatch)
         _require_ancestor(root, head, dispatch)
         binding = _receipt_binding()
         _tag_receipt(tag, _require_tag(api, tag, head), binding)
@@ -857,7 +890,7 @@ def package_stage(root, args):
             else:
                 _tag_receipt(candidate, annotated, binding)
         for candidate in missing:
-            _require_current_main(api, head)
+            _require_current_head(api, head)
             _tag(api, candidate, head, binding)
             # A newly created ref may not be visible on the first read.
             _tag_receipt(candidate, _require_tag(api, candidate, head, delays=(1, 2, 4, 8, 15)), binding)
@@ -915,7 +948,7 @@ def package_stage(root, args):
             _check_recovery_release(api, tag)
 
         def guard():
-            _require_current_main(api, dispatch or head)
+            _require_current_head(api, dispatch or head)
             _tag_receipt(tag, _require_tag(api, tag, head), binding)
 
         guard()
@@ -987,7 +1020,7 @@ def package_stage(root, args):
             artifacts = [args.artifacts / f"source-{tag}.tar.gz"]
             if set(args.artifacts.iterdir()) != set(artifacts) or _sha(artifacts[0]) != args.digest:
                 raise KitError("source archive differs from the attested archive")
-        _require_current_main(api, dispatch or head)
+        _require_current_head(api, dispatch or head)
         _github_release(api, tag, notes, artifacts, head, dispatch=dispatch, binding=binding, receipt=receipt,
                         **({"app": True, "recovering": recovering} if app else {}))
 
@@ -1005,12 +1038,13 @@ def _read_token(path):
 
 
 def _release_run(api, repo, run_id, operation):
+    branch = "main" if operation == "bootstrap" else _branch()
     run_record = api(f"actions/runs/{run_id}")
     if not run_record or (
             str(run_record["id"]), run_record["event"], run_record["head_branch"], run_record["path"],
             run_record["repository"]["full_name"].lower(), run_record["head_repository"]["full_name"].lower()
-    ) != (run_id, "workflow_dispatch", "main", oss_check.RELEASE_WORKFLOW, repo, repo):
-        raise KitError(f"{operation} requires a release.yml dispatch on main of this repository")
+    ) != (run_id, "workflow_dispatch", branch, oss_check.RELEASE_WORKFLOW, repo, repo):
+        raise KitError(f"{operation} requires a release.yml dispatch on {branch} of this repository")
     head = run_record["head_sha"]
     attempt = str(run_record["run_attempt"])
     if not re.fullmatch(r"[0-9a-f]{40}", head) or not ID.fullmatch(attempt):
@@ -1262,7 +1296,7 @@ def _check_published_release(api, tag, record, notes, artifacts, receipt, bindin
 def recover(root, version, crate_name=None):
     cfg, dispatch, repo = _recovery_dispatch(root)
     public = release_setup.GitHub(repo, root, public=True)
-    _require_current_main(public, dispatch)
+    _require_current_head(public, dispatch)
     tag = release_target.tag(version, crate_name)
     annotated = _require_tag(public, tag)
     binding = _tag_receipt(tag, annotated)
@@ -1298,7 +1332,7 @@ def recover(root, version, crate_name=None):
                 app = manifest["app"]
                 if not cfg.app or (app["image"] and not cfg.app.image):
                     channel = "image-enabled " if app["image"] else ""
-                    raise KitError(f"recover this app release with an {channel}app-port release workflow on main")
+                    raise KitError(f"recover this app release with an {channel}app-port release workflow on {_branch()}")
                 # The app Recover job uses contents: write so this lists drafts, unlike Push image.
                 record = _check_recovery_release(api, tag)
                 _download_app(api, receipt, app, directory, original=original)
@@ -1382,7 +1416,7 @@ def bootstrap(root, args):
     if not isinstance(run_id, str) or not ID.fullmatch(run_id):
         raise KitError("could not identify the release run; pass --run-id")
     head, latest_attempt = _bootstrap_run(api, repo, run_id, kit_pin)
-    _require_current_main(api, head)
+    _require_current_head(api, head)
     public = release_setup.GitHub(repo, None, public=True)
     binding = _tag_receipt(tag, _require_tag(public, tag, head))
     with tempfile.TemporaryDirectory() as temp:
@@ -1418,13 +1452,13 @@ def _bootstrap_publish(api, repo, head, args, archives):
         print("All verified versions are already available on crates.io.")
         release_setup.after_bootstrap(repo, [])
         return
-    _require_current_main(api, head)
+    _require_current_head(api, head)
     tag = release_target.tag(args.target, getattr(args, "crate_name", None) or None)
     _require_tag(api, tag, head)
     public = release_setup.GitHub(repo, None, public=True)
     token = _read_token(args.token_file)
     for archive in ready:
-        _require_current_main(public, head)
+        _require_current_head(public, head)
         _require_tag(public, tag, head)
         registry.publish(archive, token)
     release_setup.after_bootstrap(repo, [archive.name for archive in ready])
@@ -1453,6 +1487,9 @@ def main(root, args):
         if args.apply or not args.target:
             raise KitError(f"kit release {args.release_action} requires --version")
         release._version(args.target)
+        if os.environ.get("GITHUB_ACTIONS") == "true" and _branch() != "main":
+            if args.release_action == "bootstrap" or _branch() != "release/" + args.target.rsplit(".", 1)[0]:
+                raise KitError("release version must match the support branch")
         if args.release_action == "verify":
             if args.artifacts:
                 verify(root, args.target, args.artifacts.resolve(), crate_name)

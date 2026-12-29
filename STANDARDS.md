@@ -443,8 +443,11 @@ Not breaking:
 - The **latest minor** gets fixes.
 - When a framework minor forces a breaking package release, the previous line gets **security fixes for
   three months**. `SECURITY.md` lists each supported line with its end date.
-- A fix for an older line is released from a branch made from that line's last tag, reviewed like any
-  change, and checked against that line's previous release.
+- Release only the next patch from a protected `release/X.Y` branch based on that line's last tag.
+  Restrict creation and updates to repository administrators. Require the same package CI as on
+  `main` and review the fix against the line's previous release. Allow only the exact branch in the
+  release environment alongside `main` and any other protected support lines. Record the patch in
+  the changelog on `main` too. Keep the newest line as the latest GitHub release.
 - **Yank** (Rust) or **retract** (Go) only versions that are unsafe or badly broken, and only after a
   fixed version is out. Name every affected crate and version; for Go, put the `retract` directive (with
   its reason) in the module's newest release and keep it in later ones. Publish the exact upgrade step
