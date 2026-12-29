@@ -138,6 +138,13 @@ class ReadmeTests(PackageTestCase):
         self.assertEqual(entry["license"], expression)
         self.assertEqual(readme.write(root, cfg), [])
 
+    def test_go_translated_code_licence(self):
+        root, _ = self.package("go", "original")
+        replace(root, "kit.toml", "[package]", '[package]\nlicense = "MIT AND BSD-3-Clause"')
+        line = readme.generate(root, config.load(root))["licence"]
+        self.assertIn("[NOTICE](NOTICE) and [LICENSES/](LICENSES/) for third-party licences.", line)
+        self.assertNotIn("bundled data", line)
+
     def test_go_bundled_licence_migrates_an_old_scaffold(self):
         root, _ = self.package("go", "original")
         replace(root, "README.md",

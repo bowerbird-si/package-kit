@@ -444,7 +444,7 @@ def generate(root: Path, cfg: KitToml) -> dict[str, str]:
     if licence == "MIT":
         out["licence"] = MIT_LICENCE_LINE
     elif licence:
-        out["licence"] = f"Licence: `{licence}`. The [MIT licence](LICENSE) covers the code."
+        out["licence"] = f"Licence: `{licence}`. See the [MIT licence](LICENSE)."
 
         def notices(path: Path) -> str:
             notice = (path / "NOTICE").as_posix()
@@ -456,11 +456,11 @@ def generate(root: Path, cfg: KitToml) -> dict[str, str]:
             return f"[NOTICE]({notice}) and [LICENSES/]({texts})"
 
         if len(crates) <= 1:
-            out["licence"] += f" See {notices(crates[0][1] if crates else Path('.'))} for bundled data."
+            out["licence"] += f" See {notices(crates[0][1] if crates else Path('.'))} for third-party licences."
         else:
             out["licence"] += "\n\n" + "\n".join(
                 f"- `{name}`: `{' AND '.join(('MIT', *ids))}`"
-                + (f". See {notices(path)} for bundled data." if ids else ".")
+                + (f". See {notices(path)} for third-party licences." if ids else ".")
                 for name, path, ids in crates
             )
     if cfg.is_port and (root / "parity.toml").is_file():
