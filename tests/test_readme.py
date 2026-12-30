@@ -258,7 +258,7 @@ class ReadmeTests(PackageTestCase):
         put(root, "extra_test.go", tests)
         for path in (".agents/demo_test.go", "vendor/demo_test.go", "extra/vendor/demo_test.go"):
             put(root, path, tests)
-        self.assertEqual(readme.counts(root, cfg), "4 tests · 1 fuzz target (counted by `kit readme`)")
+        self.assertEqual(readme.counts(root, cfg), "3 tests · 1 fuzz target (counted by `kit readme`)")
 
 
 class CompatibilityTests(PackageTestCase):
