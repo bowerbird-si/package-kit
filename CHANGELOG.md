@@ -5,6 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The kit's own checks and the central daily run use Bowerbird runners. The daily run starts in the evening and
+  checks three packages at a time.
+
 ### Fixed
 
 - The central daily run checks more than 256 packages in separate batches and reconciles issues once.

@@ -2,7 +2,7 @@ name: Central daily package run
 
 on:
   schedule:
-    - cron: '23 4 * * *'
+    - cron: '23 20 * * *'  # GitHub starts it up to nine hours late; either way it runs at night
   workflow_dispatch:
 
 permissions: {}
@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   discover:
-    runs-on: ubuntu-24.04
+    runs-on: bowerbird-ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -41,17 +41,17 @@ jobs:
           path: ${{ runner.temp }}/packages.json
           if-no-files-found: error
 
-  # Keep the six-job limit across batches. A failed batch still lets the next one run.
+  # Keep the three-job limit across batches. A failed batch still lets the next one run.
   run1:
     needs: discover
     if: ${{ needs.discover.outputs.matrix != '[]' }}
-    runs-on: ubuntu-24.04
+    runs-on: bowerbird-ubuntu-24.04-4cpu
     timeout-minutes: ${{ matrix.language == 'go' && 90 || 60 }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 3  # 12 of the shared runner server's vCPUs
       matrix:
         include: ${{ fromJSON(needs.discover.outputs.matrix)[0] }}
     name: Check ${{ matrix.repo }}
@@ -94,13 +94,13 @@ jobs:
   run2:
     needs: [discover, run1]
     if: ${{ !cancelled() && needs.discover.result == 'success' && fromJSON(needs.discover.outputs.matrix)[1] != null }}
-    runs-on: ubuntu-24.04
+    runs-on: bowerbird-ubuntu-24.04-4cpu
     timeout-minutes: ${{ matrix.language == 'go' && 90 || 60 }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 3  # 12 of the shared runner server's vCPUs
       matrix:
         include: ${{ fromJSON(needs.discover.outputs.matrix)[1] }}
     name: Check ${{ matrix.repo }}
@@ -111,13 +111,13 @@ jobs:
   run3:
     needs: [discover, run2]
     if: ${{ !cancelled() && needs.discover.result == 'success' && fromJSON(needs.discover.outputs.matrix)[2] != null }}
-    runs-on: ubuntu-24.04
+    runs-on: bowerbird-ubuntu-24.04-4cpu
     timeout-minutes: ${{ matrix.language == 'go' && 90 || 60 }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 3  # 12 of the shared runner server's vCPUs
       matrix:
         include: ${{ fromJSON(needs.discover.outputs.matrix)[2] }}
     name: Check ${{ matrix.repo }}
@@ -128,13 +128,13 @@ jobs:
   run4:
     needs: [discover, run3]
     if: ${{ !cancelled() && needs.discover.result == 'success' && fromJSON(needs.discover.outputs.matrix)[3] != null }}
-    runs-on: ubuntu-24.04
+    runs-on: bowerbird-ubuntu-24.04-4cpu
     timeout-minutes: ${{ matrix.language == 'go' && 90 || 60 }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 3  # 12 of the shared runner server's vCPUs
       matrix:
         include: ${{ fromJSON(needs.discover.outputs.matrix)[3] }}
     name: Check ${{ matrix.repo }}
@@ -145,7 +145,7 @@ jobs:
   report:
     needs: [discover, run1, run2, run3, run4]
     if: always() && needs.discover.result == 'success' && needs.discover.outputs.matrix != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: bowerbird-ubuntu-24.04
     timeout-minutes: 30  # paced issue writes and secondary rate-limit backoff
     permissions:
       contents: read

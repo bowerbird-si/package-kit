@@ -60,6 +60,9 @@ class AppImagePinTests(unittest.TestCase):
             self.assert_smoke_manifests(response.read(app_release.METADATA_LIMIT + 1))
 
 
+ACTIONLINT_CONFIG = Path(__file__).parents[1] / ".github/actionlint.yaml"
+
+
 class AppPortTests(PackageTestCase):
     def generate(self):
         root = self.scratch / NAME
@@ -319,7 +322,8 @@ class AppPortTests(PackageTestCase):
             projects = (root, without_image, self.package("rust", "original")[0], self.package("go", "original")[0])
         for root in projects:
             with self.subTest(root=root.name):
-                result = subprocess.run([str(tool), str(root / oss_check.RELEASE_WORKFLOW)], cwd=root,
+                result = subprocess.run([str(tool), "-config-file", str(ACTIONLINT_CONFIG),
+                                         str(root / oss_check.RELEASE_WORKFLOW)], cwd=root,
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
