@@ -1,0 +1,5 @@
+# The Bowerbird runner labels our workflows use; actionlint knows only GitHub's own.
+self-hosted-runner:
+  labels:
+    - bowerbird-ubuntu-24.04
+    - bowerbird-ubuntu-24.04-4cpu

@@ -1527,7 +1527,9 @@ class WorkflowTests(GeneratedTestCase):
         for language in ("rust", "go"):
             with self.subTest(language=language):
                 root = self.generate(language)
-                result = subprocess.run([str(actionlint), str(root / oss_check.RELEASE_WORKFLOW)], cwd=root,
+                labels = Path(__file__).parents[1] / ".github/actionlint.yaml"
+                result = subprocess.run([str(actionlint), "-config-file", str(labels),
+                                         str(root / oss_check.RELEASE_WORKFLOW)], cwd=root,
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
