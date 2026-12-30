@@ -7,6 +7,9 @@ All notable changes to the package kit. The format follows
 
 ### Fixed
 
+- New Go packages no longer export a hard-coded `Version`. The quick start imports the
+  package without requiring a version constant.
+
 - The central daily run checks more than 256 packages in separate batches and reconciles issues once.
 
 - Local and pull request checks accept completed Go comparisons on older support lines

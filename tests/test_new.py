@@ -25,6 +25,17 @@ class RenderTests(unittest.TestCase):
 
 
 class GenerateTests(PackageTestCase):
+    def test_go_quick_start_builds_without_a_version_api(self):
+        for kind in ("original", "port"):
+            with self.subTest(kind=kind), patch.object(new, "latest_go_patch", return_value=""):
+                root, _ = self.package("go", kind)
+                example = (root / "example_test.go").read_text()
+                self.assertIn(example.rstrip(), (root / "README.md").read_text())
+                self.assertIn('_ "github.com/bowerbird-si/laravel-go-demo"', example)
+                self.assertIn("// Output: demo", example)
+                for source in root.glob("*.go"):
+                    self.assertNotIn("Version", source.read_text(), source.name)
+
     def test_prefixed_port_descriptions_are_rendered_once(self):
         for lang, description in (
             ("go", "Go port of mews/captcha: Generate demo values"),

@@ -284,13 +284,13 @@ QUICKSTART_GO = """package {{go_package}}_test
 import (
 \t"fmt"
 
-\t"{{module}}"
+\t_ "{{module}}"
 )
 
 // The quick start: the README shows this example, and CI runs it.
 func Example() {
-\tfmt.Println({{go_package}}.Version != "")
-\t// Output: true
+\tfmt.Println("{{go_package}}")
+\t// Output: {{go_package}}
 }
 """
 
