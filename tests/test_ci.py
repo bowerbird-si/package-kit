@@ -298,6 +298,32 @@ class CITests(GeneratedTestCase):
                     with self.assertRaisesRegex(KitError, "could not complete the comparison"):
                         ci.required_bump(root)
 
+    def test_go_support_line_semver(self):
+        root = self.generate()
+        self.commit(root, "chore: scaffold")
+        git(["tag", "v0.2.0"], root)
+        (root / "next.go").write_text("package demo\n")
+        self.commit(root, "feat: next minor")
+        git(["tag", "v0.3.0"], root)
+        git(["checkout", "--detach", "v0.2.0"], root)
+        changelog = root / "CHANGELOG.md"
+        summary = ("Can only suggest a release version when compared against the most recent "
+                   "version of this major: v0.3.0.\n")
+        result = subprocess.CompletedProcess([], 1, summary, "")
+        with patch.object(go_proxy, "base_refusal", return_value=None), \
+             patch.object(ci, "_go_tool", return_value=result):
+            changelog.write_text("## [0.3.1] - 2026-12-30\n")
+            with self.assertRaisesRegex(KitError, "could not complete"):
+                ci._semver(root)
+            changelog.write_text("## [0.2.1] - 2026-12-30\n")
+            for event in ("", "pull_request"):
+                with patch.dict(os.environ, {"GITHUB_EVENT_NAME": event}):
+                    result.stdout = "## compatible changes\n" + summary
+                    ci._semver(root)
+                    result.stdout = "## incompatible changes\n" + summary
+                    with self.assertRaisesRegex(KitError, "requires a minor bump"):
+                        ci._semver(root)
+
     def test_unavailable_semver_report_is_advisory_only_on_prs(self):
         root = self.generate()
         with patch.object(ci, "required_bump", side_effect=KitError("baseline unavailable")):

@@ -5,6 +5,11 @@ All notable changes to the package kit. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Local and pull request checks accept completed Go comparisons on older support lines
+  when gorelease cannot suggest a version. Changes that require more than a patch fail.
+
 ## [0.3.32] - 2026-12-30
 
 ### Added

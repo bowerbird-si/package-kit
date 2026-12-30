@@ -498,15 +498,34 @@ def required_bump(root: Path, *, exclude_version: str | None = None, crate_name:
     return bump
 
 
+def _go_support_line(root: Path) -> bool:
+    from .stats import latest_release
+
+    if config.load(root).language != "go" or not (release := latest_release(root)):
+        return False
+    line = tuple(map(int, release["version"].split(".")[:2]))
+    # A newer minor lives outside the support branch's ancestry.
+    modules = go_modules(root)
+    for module in modules:
+        prefix = go_tag_prefix(root, module)
+        latest = next(_stable_tags(root, prefix, None, merged=False), None)
+        if not latest or line >= _go_version_key(latest[len(prefix):])[:2]:
+            return False
+    return bool(modules)
+
+
 def _semver(root: Path) -> None:
     try:
-        required_bump(root)
+        backport = _go_support_line(root)
+        bump = required_bump(root, backport=backport)
     except SkipStep:
         raise
     except KitError as error:
         if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
             raise
         raise SkipStep(f"semver report unavailable: {error}") from error
+    if backport and bump in ("minor", "major"):
+        raise KitError(f"Go support lines allow only patches, but the API requires a {bump} bump")
 
 
 def _rust_msrv(root: Path) -> None:
