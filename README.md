@@ -152,9 +152,12 @@ This is the only scheduled job for the packages. It checks each public package t
 `kit.toml`. It tests framework head, latest and lowest, scans dependencies for advisories
 and measures how far the package is behind the kit.
 
-Each package runs in its own job with read-only access and no secrets. A separate job reads
-the JSON results and manages grouped issues in this repository. The reporting job runs only
-kit code.
+Each package runs in its own job with read-only access and no secrets. The workflow runs
+up to four batches of 256 packages in sequence, with six jobs at a time. Discovery fails
+if more than 1,024 packages need checks. Other packages and later batches continue after
+a failed check. One reporting job runs only kit code. It checks the results against the
+complete discovery list, fails if a result is missing and manages grouped issues in this
+repository.
 
 Run a package locally and preview the issue plan:
 

@@ -7,6 +7,8 @@ All notable changes to the package kit. The format follows
 
 ### Fixed
 
+- The central daily run checks more than 256 packages in separate batches and reconciles issues once.
+
 - Local and pull request checks accept completed Go comparisons on older support lines
   when gorelease cannot suggest a version. Changes that require more than a patch fail.
 

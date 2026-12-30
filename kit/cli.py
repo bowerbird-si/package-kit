@@ -116,6 +116,7 @@ def build_parser() -> argparse.ArgumentParser:
     fleet = p.add_subparsers(dest="action", required=True)
     p = fleet.add_parser("discover", help="print the package matrix")
     p.add_argument("--packages", nargs="*", help="limit to these repositories")
+    p.add_argument("--manifest", type=Path, help="save discovery here and print batches for Actions")
     p = fleet.add_parser("run", help="check a public package or a local Git checkout")
     p.add_argument("repo")
     p.add_argument("--out", type=Path, required=True, help="write the result to this JSON file")

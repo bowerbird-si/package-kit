@@ -40,7 +40,8 @@ CASES = {"head", "latest", "lowest", "advisories"}
 STATUSES = {"pass", "fail", "unused-patch", "behind-head", "error", "skipped"}
 MAX_RESULT = 256 * 1024
 MAX_LOG = 4000
-MAX_RESULTS = 256  # GitHub's matrix job limit.
+MATRIX_LIMIT = 256
+MAX_RESULTS = 4 * MATRIX_LIMIT  # Four sequential check matrices in fleet.yml.
 
 
 def request_json(url: str, *, method: str = "GET", data=None, token: str = ""):
@@ -148,15 +149,33 @@ def discover(api: GitHub, packages: list[str] | None) -> list[dict]:
         if (repo["private"] or repo["archived"] or not REPO.fullmatch(name)
                 or (selected and name.casefold() not in selected)):
             continue
-        branch = urllib.parse.urlencode({"ref": repo["default_branch"]})
-        file = api.request(f"/repos/{name}/contents/kit.toml?{branch}", missing_ok=True)
-        if file is not None:
+        # One Contents request per package would exhaust the workflow token at 1,000 repos.
+        # Read public files without credentials. Confirm misses through the API before skipping.
+        ref = urllib.parse.quote(repo["default_branch"], safe="/")
+        try:
+            with urllib.request.urlopen(f"https://raw.githubusercontent.com/{name}/refs/heads/{ref}/kit.toml",
+                                        timeout=30) as response:
+                raw = response.read(MAX_RESULT)
+        except OSError:
+            branch = urllib.parse.urlencode({"ref": repo["default_branch"]})
+            file = api.request(f"/repos/{name}/contents/kit.toml?{branch}", missing_ok=True)
+            if file is None:
+                continue
             if file.get("encoding") != "base64" or file.get("size", MAX_RESULT) >= MAX_RESULT:
                 raise KitError(f"{name}: unsupported kit.toml")
-            matrix.append({"repo": name, **package_pin(base64.b64decode(file["content"]))})
-    if len(matrix) > MAX_RESULTS:
-        raise KitError("package count exceeds the GitHub Actions matrix limit")
+            raw = base64.b64decode(file["content"])
+        if len(raw) >= MAX_RESULT:
+            raise KitError(f"{name}: unsupported kit.toml")
+        matrix.append({"repo": name, **package_pin(raw)})
     return sorted(matrix, key=lambda row: row["repo"])
+
+
+def batches(rows: list[dict]) -> list[list[dict]]:
+    """Pass only job inputs to Actions. The report uses the full discovery manifest."""
+    if len(rows) > MAX_RESULTS:
+        raise KitError(f"more than {MAX_RESULTS} packages: add another check matrix to fleet.yml")
+    jobs = [{"repo": row["repo"], "language": row["language"]} for row in rows]
+    return [jobs[start:start + MATRIX_LIMIT] for start in range(0, len(jobs), MATRIX_LIMIT)]
 
 
 def rust_requirements(root: Path) -> set[str]:
@@ -612,12 +631,12 @@ def strict_json(raw: bytes):
     return json.loads(raw, object_pairs_hook=unique_keys)
 
 
-def read_json(path: Path):
+def read_json(path: Path, limit: int = MAX_RESULT):
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError("expected a regular file")
     with path.open("rb") as file:
-        raw = file.read(MAX_RESULT + 1)
-    if len(raw) > MAX_RESULT:
+        raw = file.read(limit + 1)
+    if len(raw) > limit:
         raise ValueError("file exceeds the size limit")
     return strict_json(raw)
 
@@ -671,7 +690,7 @@ def validate_result(result) -> dict:
 
 
 def read_matrix(path: Path) -> dict[str, dict]:
-    matrix = read_json(path)
+    matrix = read_json(path, 1024 * 1024)
     if type(matrix) is not list or len(matrix) > MAX_RESULTS:
         raise ValueError("invalid discovery matrix")
     rows = {}
@@ -761,6 +780,21 @@ def group_problems(results: list[dict], lags: dict | None = None) -> dict[str, d
 
 
 def issue_body(key: str, problem: dict) -> str:
+    body = detailed_issue_body(key, problem)
+    if len(body) <= 65536:
+        return body
+    # Keep one issue and its original marker even when the linked checklist no longer fits.
+    packages = sorted(problem["packages"])
+    lines = [body.splitlines()[0], "", f"Affected packages ({len(packages)})", ""]
+    lines.extend(f"- {repo.split('/')[1]}" for repo in packages)
+    compact = "\n".join(lines) + "\n"
+    if len(compact) <= 65536:
+        return compact
+    return (f"{lines[0]}\n\n{len(packages)} packages affected. "
+            "See the central daily run for the full list.\n")
+
+
+def detailed_issue_body(key: str, problem: dict) -> str:
     if key.startswith("framework-minor:"):
         _, language, minor = key.split(":")
         lines = [f"<!-- fleet-key: {key} -->", "",
@@ -850,6 +884,9 @@ def report(args) -> int:
         print(f"fleet: {error}", file=sys.stderr)
     problems = group_problems(results, lags)
     if args.apply:
+        for key, problem in sorted(problems.items()):
+            for repo in sorted(problem["packages"]):
+                print(f"{key}: {repo}")
         if results or problems:
             if not token:
                 raise KitError("fleet report --apply needs GITHUB_TOKEN")
@@ -870,8 +907,11 @@ def report(args) -> int:
 def main(args) -> int:
     try:
         if args.action == "discover":
-            print(json.dumps(discover(GitHub(os.environ.get("GITHUB_TOKEN", "")), args.packages),
-                             separators=(",", ":")))
+            rows = discover(GitHub(os.environ.get("GITHUB_TOKEN", "")), args.packages)
+            if args.manifest:
+                args.manifest.write_text(json.dumps(rows, separators=(",", ":")))
+                rows = batches(rows)
+            print(json.dumps(rows, separators=(",", ":")))
             return 0
         if args.action == "run":
             result, failed = run_package(args.repo)

@@ -14,7 +14,7 @@ concurrency:
 jobs:
   discover:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: read
     outputs:
@@ -31,12 +31,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          matrix=$(python3 bin/kit fleet discover)
+          matrix=$(python3 bin/kit fleet discover --manifest "$RUNNER_TEMP/packages.json")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
-  run:
+      - name: Save the complete package list
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: discovery
+          path: ${{ runner.temp }}/packages.json
+          if-no-files-found: error
+
+  # Keep the six-job limit across batches. A failed batch still lets the next one run.
+  run1:
     needs: discover
-    if: needs.discover.outputs.matrix != '[]'
+    if: ${{ needs.discover.outputs.matrix != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.language == 'go' && 90 || 60 }}
     permissions:
@@ -45,11 +53,11 @@ jobs:
       fail-fast: false
       max-parallel: 6
       matrix:
-        include: ${{ fromJSON(needs.discover.outputs.matrix) }}
+        include: ${{ fromJSON(needs.discover.outputs.matrix)[0] }}
     name: Check ${{ matrix.repo }}
     env:
       PACKAGE_REPO: ${{ matrix.repo }}
-    steps:
+    steps: &check-package
       - name: Check out the kit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,8 +91,59 @@ jobs:
           path: ${{ runner.temp }}/result.json
           if-no-files-found: error
 
+  run2:
+    needs: [discover, run1]
+    if: ${{ !cancelled() && needs.discover.result == 'success' && fromJSON(needs.discover.outputs.matrix)[1] != null }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.language == 'go' && 90 || 60 }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include: ${{ fromJSON(needs.discover.outputs.matrix)[1] }}
+    name: Check ${{ matrix.repo }}
+    env:
+      PACKAGE_REPO: ${{ matrix.repo }}
+    steps: *check-package
+
+  run3:
+    needs: [discover, run2]
+    if: ${{ !cancelled() && needs.discover.result == 'success' && fromJSON(needs.discover.outputs.matrix)[2] != null }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.language == 'go' && 90 || 60 }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include: ${{ fromJSON(needs.discover.outputs.matrix)[2] }}
+    name: Check ${{ matrix.repo }}
+    env:
+      PACKAGE_REPO: ${{ matrix.repo }}
+    steps: *check-package
+
+  run4:
+    needs: [discover, run3]
+    if: ${{ !cancelled() && needs.discover.result == 'success' && fromJSON(needs.discover.outputs.matrix)[3] != null }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.language == 'go' && 90 || 60 }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include: ${{ fromJSON(needs.discover.outputs.matrix)[3] }}
+    name: Check ${{ matrix.repo }}
+    env:
+      PACKAGE_REPO: ${{ matrix.repo }}
+    steps: *check-package
+
   report:
-    needs: [discover, run]
+    needs: [discover, run1, run2, run3, run4]
     if: always() && needs.discover.result == 'success' && needs.discover.outputs.matrix != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30  # paced issue writes and secondary rate-limit backoff
@@ -99,6 +158,12 @@ jobs:
           path: .bowerbird-kit
           persist-credentials: false
 
+      - name: Download the complete package list
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: discovery
+          path: ${{ runner.temp }}
+
       - name: Download package results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -109,8 +174,6 @@ jobs:
       - name: Reconcile fleet issues
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FLEET_MATRIX: ${{ needs.discover.outputs.matrix }}
         run: |
-          printf '%s\n' "$FLEET_MATRIX" > "$RUNNER_TEMP/fleet-matrix.json"
           python3 .bowerbird-kit/bin/kit fleet report "$RUNNER_TEMP/fleet-results" \
-            --matrix "$RUNNER_TEMP/fleet-matrix.json" --apply
+            --matrix "$RUNNER_TEMP/packages.json" --apply

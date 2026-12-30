@@ -29,6 +29,71 @@ def result(repo=CAPTCHA):
     return {"schema": 2, "repo": repo, "language": "rust", "cases": cases, "kit_pin": None}
 
 
+class BatchTests(unittest.TestCase):
+    def test_discovery_batches_cover_every_package_once(self):
+        for count, sizes in [(0, []), (1, [1]), (255, [255]), (256, [256]), (257, [256, 1]),
+                             (1000, [256, 256, 256, 232])]:
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as directory:
+                rows = [{"repo": f"bowerbird-si/pkg-{i:04}", "language": "go" if i % 2 else "rust",
+                         "kit_version": "0.1.0", "kit_commit": HEAD} for i in range(count)]
+                manifest = Path(directory) / "packages.json"
+                args = Namespace(action="discover", packages=None, manifest=manifest)
+                with patch.object(fleet, "discover", return_value=rows), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(fleet.main(args), 0)
+                matrices = json.loads(out.getvalue())
+                self.assertLessEqual(len(matrices), 4)
+                self.assertEqual(list(map(len, matrices)), sizes)
+                self.assertEqual([job for matrix in matrices for job in matrix],
+                                 [{"repo": row["repo"], "language": row["language"]} for row in rows])
+                self.assertEqual(list(fleet.read_matrix(manifest).values()), rows)
+
+    def test_overflow_fails_before_scheduling_partial_coverage(self):
+        with self.assertRaisesRegex(fleet.KitError, "another check matrix"):
+            fleet.batches([{"repo": CAPTCHA, "language": "rust"}] * 1025)
+
+    def test_report_fails_when_last_batch_is_missing(self):
+        rows = [{"repo": f"bowerbird-si/pkg-{i}", "language": "rust",
+                 "kit_version": "0.1.0", "kit_commit": HEAD} for i in range(257)]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "packages.json"
+            manifest.write_text(json.dumps(rows))
+            for row in rows[:-1]:
+                artifact = root / ("fleet-" + row["repo"].split("/")[1])
+                artifact.mkdir()
+                (artifact / "result.json").write_text(json.dumps(result(row["repo"])))
+            args = Namespace(matrix=manifest, results_dir=root, apply=True)
+            with patch.dict(fleet.os.environ, {"GITHUB_TOKEN": "test"}), \
+                 patch.object(fleet, "kit_lags", return_value=({}, [])), \
+                 patch.object(fleet, "sync_issues", return_value=[]) as sync, \
+                 contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(fleet.report(args), 1)
+            self.assertIn("fleet-pkg-256", stderr.getvalue())
+            self.assertFalse(sync.call_args.kwargs["complete"])
+
+    def test_public_discovery_confirms_missing_files(self):
+        api = fleet.GitHub()
+        repos = [{"full_name": name, "default_branch": "main", "private": False, "archived": False}
+                 for name in (CAPTCHA, FORMAT)]
+        raw = f'[package]\nlanguage="rust"\n[kit]\nversion="0.1.0"\ncommit="{HEAD}"'.encode()
+        with patch.object(api, "pages", return_value=repos), \
+             patch.object(fleet.urllib.request, "urlopen", side_effect=[io.BytesIO(raw), OSError()]), \
+             patch.object(api, "request", return_value=None) as request:
+            self.assertEqual([row["repo"] for row in fleet.discover(api, None)], [CAPTCHA])
+            request.assert_called_once_with(f"/repos/{FORMAT}/contents/kit.toml?ref=main", missing_ok=True)
+
+    def test_large_group_updates_one_existing_issue(self):
+        problem = {"title": "Kit upgrades overdue",
+                   "packages": {f"bowerbird-si/laravel-go-package-{i}": "behind" for i in range(1000)}}
+        issue = {"number": 7, "body": "<!-- fleet-key: kit-lag -->\nold\n"}
+        plan = fleet.issue_plan({fleet.KIT_LAG: problem}, [issue], complete=True, lags_complete=True)
+        self.assertEqual([item["action"] for item in plan], ["update"])
+        self.assertLessEqual(len(plan[0]["body"]), 65536)
+        issue["body"] = plan[0]["body"]
+        self.assertIn("laravel-go-package-999", issue["body"])
+        self.assertEqual(fleet.issue_plan({fleet.KIT_LAG: problem}, [issue], complete=True, lags_complete=True), [])
+
+
 class ResultTests(unittest.TestCase):
     def test_strict_schema(self):
         for key, value in (("schema", True), ("repo", "other-org/anything"), ("cases", []),
